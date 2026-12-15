@@ -16,9 +16,9 @@ questions are in
 The incubation package (brainstorm, market research, brief, OST, PRD) is in
 `_bmad-output/planning-artifacts/`; consult it before implementing anything, per
 the org `AGENTS.md` BMAD rules. No application code exists yet and no stack has
-been chosen (`STACK=none` at bootstrap). Candidate shape from the brief: a mobile app (Android first, Bedrock
-share-sheet + Shizuku power mode), a desktop companion for migrations, and a
-cloud backend for storage and versioning.
+been chosen (`STACK=none` at bootstrap). Candidates from the brief: Android app (Kotlin,
+share-sheet + Shizuku), desktop companion, cloud backend for storage/versioning.
+`.github/` holds the org-standard workflow stubs and the Copilot pointer file.
 
 ## Local Development Commands
 
@@ -46,10 +46,14 @@ When the stack is chosen, replace this section and update `ci.yml`,
 
 - **Naming (Minecraft Usage Guidelines).** The brand is WorldChest. "Minecraft"
   appears only as a secondary title ("backup for Minecraft worlds"), never in the
-  brand, domain, handles or package names. Every listing and site carries the
-  NOT AN OFFICIAL MINECRAFT PRODUCT disclaimer.
-- **Minors' data.** Storing kids' worlds is COPPA / GDPR-K territory: design
-  parent-consent flows and data handling before any backend stores user content.
+  brand, domain, handles or package names. Every listing, site, and user-facing
+  surface must carry the NOT AN OFFICIAL MINECRAFT PRODUCT disclaimer.
+- **Minors' data.** Storing kids' worlds is COPPA / GDPR-K territory: treat any
+  stored world data as a minor's data and design parent-consent flows and data
+  handling before any backend stores user content.
+- **Language instruction files.** No language-specific instruction files are
+  deployed to `.github/instructions/` yet (`STACK=none`); add them with the stack
+  per the Copilot Instructions Standard.
 - **Frameworks are vendored, not installed.** BMAD and other agent frameworks
   come from `combsmith/.github-private` or `software-factory` as `git subtree`;
   never run `npx bmad-method install` here.
