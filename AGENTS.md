@@ -16,9 +16,9 @@ questions are in
 The incubation package (brainstorm, market research, brief, OST, PRD) is in
 `_bmad-output/planning-artifacts/`; consult it before implementing anything, per
 the org `AGENTS.md` BMAD rules. No application code exists yet and no stack has
-been chosen (`STACK=none` at bootstrap). Candidate shape from the brief: a mobile app (Android first, Bedrock
-share-sheet + Shizuku power mode), a desktop companion for migrations, and a
-cloud backend for storage and versioning.
+been chosen (`STACK=none` at bootstrap). Candidates from the brief: Android app (Kotlin,
+share-sheet + Shizuku), desktop companion, cloud backend for storage/versioning.
+`.github/` holds the org-standard workflow stubs and the Copilot pointer file.
 
 ## Local Development Commands
 
