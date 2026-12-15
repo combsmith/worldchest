@@ -47,9 +47,14 @@ When the stack is chosen, replace this section and update `ci.yml`,
 - **Naming (Minecraft Usage Guidelines).** The brand is WorldChest. "Minecraft"
   appears only as a secondary title ("backup for Minecraft worlds"), never in the
   brand, domain, handles or package names. Every listing and site carries the
-  NOT AN OFFICIAL MINECRAFT PRODUCT disclaimer.
+  NOT AN OFFICIAL MINECRAFT PRODUCT disclaimer. Keep the NOT AN OFFICIAL
+  MINECRAFT PRODUCT disclaimer on any user-facing surface.
 - **Minors' data.** Storing kids' worlds is COPPA / GDPR-K territory: design
   parent-consent flows and data handling before any backend stores user content.
+  Treat any stored world data as a minor's data (COPPA / GDPR-K).
+- **Language instruction files.** No language-specific instruction files are
+  deployed to `.github/instructions/` yet (`STACK=none`); add them with the stack
+  per the Copilot Instructions Standard.
 - **Frameworks are vendored, not installed.** BMAD and other agent frameworks
   come from `combsmith/.github-private` or `software-factory` as `git subtree`;
   never run `npx bmad-method install` here.
