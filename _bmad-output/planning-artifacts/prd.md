@@ -116,7 +116,7 @@ are the programme's own procedures, written at the light end of the scope dial.
   not tested in this programme.
 - **Include/skip file set** — the list of files to copy and the account/settings files to
   omit so a restored Library loads without crashing (POC comment).
-- **Fake door** — a page on `worldchest.app` that describes the Family plan and offers a
+- **Fake door** — a page on `worldchest.combsmith.com` that describes the Family plan and offers a
   waitlist, without taking payment or delivering anything.
 - **Waitlist sign-up** — an adult visitor who leaves an email address on the Fake door.
 - **Conversion threshold** — the waitlist-sign-ups-per-visitor rate the Decider writes down
@@ -163,9 +163,9 @@ devices]`. Nothing in §4.1–§4.6 builds any of it. Each test maps to one row 
 Fake door that measures intent to sign up, and Parent interviews that establish whether the
 loss incident is real and what parents already pay for. Realises UJ-2 and UJ-4.
 
-#### FR-1: Fake door on worldchest.app
+#### FR-1: Fake door on worldchest.combsmith.com
 
-The Decider can publish a Fake door for the Family plan at `worldchest.app` and count visitors
+The Decider can publish a Fake door for the Family plan at `worldchest.combsmith.com` and count visitors
 and Waitlist sign-ups.
 
 **Consequences (testable):**
