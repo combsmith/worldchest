@@ -12,7 +12,8 @@ rewound to an earlier save without any technical work.
 research, decision brief, opportunity–solution tree and PRD live in
 [`_bmad-output/planning-artifacts/`](./_bmad-output/planning-artifacts/) (seeded
 from [combsmith/incubator discussion #5](https://github.com/combsmith/incubator/discussions/5);
-working name BlockVault; brand decision 2026-10-19: WorldChest, `worldchest.app`).
+working name BlockVault; brand decision 2026-10-19: WorldChest; canonical domain
+[worldchest.combsmith.com](https://worldchest.combsmith.com/) standardized 2026-12-23).
 The brief's recommendation is to buy evidence first; the PRD scopes that work.
 The stack is not chosen yet; CI runs the org baseline checks until it is.
 

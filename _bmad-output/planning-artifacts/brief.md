@@ -82,7 +82,7 @@ discovery. Detail: [`market-research.md`](market-research.md); tree: [`ost.md`](
 
 | # | Assumption | If wrong… | Cheapest test | Result |
 |---|-----------|-----------|---------------|--------|
-| 1 | Parents will pay a recurring ~$5/mo Family plan for world backup, even though Realms and a $0.99 app exist [ASSUMPTION] | No business, only a free utility | Fake-door "Family plan — join waitlist" page on worldchest.app, plus 5 parent problem interviews (recent device change, lost worlds, what they paid for) | — |
+| 1 | Parents will pay a recurring ~$5/mo Family plan for world backup, even though Realms and a $0.99 app exist [ASSUMPTION] | No business, only a free utility | Fake-door "Family plan — join waitlist" page on worldchest.combsmith.com, plus 5 parent problem interviews (recent device change, lost worlds, what they paid for) | — |
 | 2 | A non-technical parent can complete Shizuku power-mode setup unaided | Automatic backup reaches only technical families, and conversion collapses | Hallway test: 3 non-technical parents follow a draft onboarding script on their own Android phone; measure completion and time | — |
 | 3 | The `.mcworld` share-sheet baseline works on current Bedrock mobile (Android 15, iOS) | No zero-setup tier, so iOS and non-power users get nothing | 1-day spike: export and re-import a world through the share-sheet on one Android 15 and one iOS device | — |
 | 4 | The Mojang EULA/Usage Guidelines allow a paid third-party backup service for user worlds | Takedown or store rejection | 1-hour read of the EULA and Usage Guidelines, plus a written question to Mojang brand/legal | — |
