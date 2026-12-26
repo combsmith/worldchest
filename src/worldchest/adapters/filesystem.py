@@ -104,51 +104,66 @@ def _collect_validated_world_ids(files: Mapping[str, bytes]) -> tuple[dict[str, 
     return validated, world_ids
 
 
-def _stage_existing_worlds(
-    base_dir: Path,
+def _has_existing_worlds(target_dir: Path) -> bool:
+    if os.path.islink(target_dir):
+        raise UnsafeArchiveError(f"Refusing symlinked worlds directory: {target_dir}")
+    return target_dir.is_dir() and any(target_dir.iterdir())
+
+
+def _promote_staged_tree(
+    target_dir: Path,
+    new_tree: Path,
     *,
-    is_direct_worlds_dir: bool,
-    timestamp_tag: str,
-) -> Path | None:
-    target_dir = base_dir if is_direct_worlds_dir else base_dir / _WORLDS_DIR_NAME
-    if not target_dir.exists() or not any(target_dir.iterdir()):
-        return None
-    staged_path = base_dir.parent / f"{base_dir.name}_pre_worldchest_{timestamp_tag}"
-    if staged_path.exists():
-        raise DeviceAccessError(f"Staged backup directory already exists: {staged_path}")
-    shutil.move(str(target_dir), str(staged_path))
-    if is_direct_worlds_dir:
-        base_dir.mkdir(parents=True, exist_ok=True)
-    return staged_path
+    had_existing: bool,
+    staged_path: Path,
+) -> None:
+    """Rotate the current worlds tree aside and promote the fully built replacement."""
+    if had_existing:
+        shutil.move(str(target_dir), str(staged_path))
+    elif target_dir.is_dir():
+        target_dir.rmdir()
+    try:
+        os.replace(new_tree, target_dir)
+    except BaseException:
+        if had_existing and not target_dir.exists():
+            with contextlib.suppress(OSError):
+                shutil.move(str(staged_path), str(target_dir))
+        raise
+
+
+def _copy_world_tree(entry: Path, dest_root: Path, base_resolved: Path) -> None:
+    def _walk_error(exc: OSError) -> None:
+        raise DeviceAccessError(f"Failed to read directory '{exc.filename}': {exc}") from exc
+
+    for dirpath, dirnames, filenames in os.walk(entry, followlinks=False, onerror=_walk_error):
+        current = Path(dirpath)
+        for child in sorted(dirnames) + sorted(filenames):
+            if (current / child).is_symlink():
+                raise UnsafeArchiveError(f"Refusing symlink inside world: {current / child}")
+        for filename in sorted(filenames):
+            source_file = current / filename
+            dest_file = dest_root / entry.name / source_file.relative_to(entry)
+            try:
+                _write_file_atomic(dest_file, source_file, base_resolved)
+            except OSError as exc:
+                raise DeviceAccessError(f"Failed to preserve file '{source_file}': {exc}") from exc
 
 
 def _restore_unselected_worlds(
-    staged_backup_path: Path,
-    worlds_root: Path,
+    source_root: Path,
+    dest_root: Path,
     selected_world_ids: set[str],
     base_resolved: Path,
 ) -> set[str]:
     preserved_ids: set[str] = set()
-    for entry in sorted(staged_backup_path.iterdir()):
+    for entry in sorted(source_root.iterdir()):
         if entry.name in selected_world_ids:
             continue
         if entry.is_symlink():
-            raise UnsafeArchiveError(f"Refusing symlinked staged world directory: {entry}")
+            raise UnsafeArchiveError(f"Refusing symlinked world directory: {entry}")
         if not entry.is_dir():
             continue
-        for dirpath, dirnames, filenames in os.walk(entry, followlinks=False):
-            current = Path(dirpath)
-            for dirname in sorted(dirnames):
-                child_dir = current / dirname
-                if child_dir.is_symlink():
-                    raise UnsafeArchiveError(f"Refusing symlink inside staged world: {child_dir}")
-            for filename in sorted(filenames):
-                source_file = current / filename
-                if source_file.is_symlink():
-                    raise UnsafeArchiveError(f"Refusing symlink inside staged world: {source_file}")
-                rel_inner = source_file.relative_to(entry)
-                dest_file = worlds_root / entry.name / rel_inner
-                _write_file_atomic(dest_file, source_file, base_resolved)
+        _copy_world_tree(entry, dest_root, base_resolved)
         preserved_ids.add(entry.name)
     return preserved_ids
 
@@ -169,6 +184,40 @@ def _verify_restored_worlds(
             raise DeviceAccessError(
                 f"Restore verification failed: missing preserved world {world_id}"
             )
+
+
+def _build_and_promote(
+    worlds_root: Path,
+    validated: Mapping[str, bytes],
+    world_ids: set[str],
+    *,
+    had_existing: bool,
+    staged_path: Path,
+    preserve_unselected: bool,
+) -> set[str]:
+    """Build and verify the full replacement tree in a sibling dir, then promote it."""
+    worlds_root.parent.mkdir(parents=True, exist_ok=True)
+    new_tree = Path(tempfile.mkdtemp(dir=worlds_root.parent, prefix=".worldchest-restore-"))
+    try:
+        new_resolved = new_tree.resolve()
+        for safe_rel, payload in validated.items():
+            if safe_rel.startswith(_WORLDS_PREFIX):
+                _write_file_atomic(
+                    new_tree / safe_rel.removeprefix(_WORLDS_PREFIX), payload, new_resolved
+                )
+        preserved_ids: set[str] = set()
+        if preserve_unselected and had_existing:
+            preserved_ids = _restore_unselected_worlds(
+                worlds_root, new_tree, world_ids, new_resolved
+            )
+        _verify_restored_worlds(new_tree, world_ids, preserved_ids)
+        _promote_staged_tree(
+            worlds_root, new_tree, had_existing=had_existing, staged_path=staged_path
+        )
+    except BaseException:
+        shutil.rmtree(new_tree, ignore_errors=True)
+        raise
+    return preserved_ids
 
 
 class FilesystemWorldAdapter:
@@ -267,22 +316,26 @@ class FilesystemWorldAdapter:
                     f"Direct minecraftWorlds target cannot accept non-world path: {non_world[0]!r}"
                 )
 
-        staged_backup_path = _stage_existing_worlds(
-            base_dir,
-            is_direct_worlds_dir=is_direct_worlds_dir,
-            timestamp_tag=valid_tag,
-        )
-        base_resolved = base_dir.resolve()
-        for safe_rel, payload in validated.items():
-            target_rel = safe_rel.removeprefix(_WORLDS_PREFIX) if is_direct_worlds_dir else safe_rel
-            _write_file_atomic(base_dir / target_rel, payload, base_resolved)
-
         worlds_root = base_dir if is_direct_worlds_dir else base_dir / _WORLDS_DIR_NAME
-        preserved_ids: set[str] = set()
-        if preserve_unselected and staged_backup_path is not None:
-            preserved_ids = _restore_unselected_worlds(
-                staged_backup_path, worlds_root, world_ids, base_resolved
-            )
+        base_resolved = base_dir.resolve()
+        had_existing = _has_existing_worlds(worlds_root)
+        staged_path = base_dir.parent / f"{base_dir.name}_pre_worldchest_{valid_tag}"
+        if had_existing and staged_path.exists():
+            raise DeviceAccessError(f"Staged backup directory already exists: {staged_path}")
 
+        # Non-world files (packs, etc.) live outside the worlds tree being promoted.
+        if not is_direct_worlds_dir:
+            for safe_rel, payload in validated.items():
+                if not safe_rel.startswith(_WORLDS_PREFIX):
+                    _write_file_atomic(base_dir / safe_rel, payload, base_resolved)
+
+        preserved_ids = _build_and_promote(
+            worlds_root,
+            validated,
+            world_ids,
+            had_existing=had_existing,
+            staged_path=staged_path,
+            preserve_unselected=preserve_unselected,
+        )
         _verify_restored_worlds(worlds_root, world_ids, preserved_ids)
-        return str(staged_backup_path) if staged_backup_path is not None else None
+        return str(staged_path) if had_existing else None

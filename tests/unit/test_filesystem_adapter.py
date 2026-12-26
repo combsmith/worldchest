@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import pytest
 
+from worldchest.adapters import filesystem
 from worldchest.adapters.filesystem import FilesystemWorldAdapter
 from worldchest.domain.models import DeviceAccessError, UnsafeArchiveError, WorldChestError
 
@@ -446,3 +447,71 @@ def test_restore_ancestor_symlink_creates_nothing_outside_root(tmp_path: Path) -
             timestamp_tag="t1",
         )
     assert list(outside.iterdir()) == []
+
+
+def test_restore_failure_leaves_existing_worlds_untouched(tmp_path: Path) -> None:
+    root = tmp_path / "com.mojang"
+    _write_file(root / "minecraftWorlds" / "OLD" / "level.dat", _encode_level_dat("OLD"))
+    real_write = filesystem._write_file_atomic
+    calls: list[Path] = []
+
+    def flaky(dest: Path, data: bytes | Path, base: Path) -> None:
+        calls.append(dest)
+        if dest.name == "level.dat":
+            raise OSError("disk full")
+        real_write(dest, data, base)
+
+    files = {
+        "minecraftWorlds/NEW/db/a.ldb": b"x",
+        "minecraftWorlds/NEW/level.dat": _encode_level_dat("NEW"),
+    }
+    with (
+        patch.object(filesystem, "_write_file_atomic", side_effect=flaky),
+        pytest.raises(OSError, match="disk full"),
+    ):
+        FilesystemWorldAdapter.restore_to_com_mojang_dir(root, files, timestamp_tag="t1")
+    assert (root / "minecraftWorlds" / "OLD" / "level.dat").is_file()
+    assert not (root / "minecraftWorlds" / "NEW").exists()
+    assert [p.name for p in root.iterdir()] == ["minecraftWorlds"]
+    assert [p.name for p in tmp_path.iterdir()] == ["com.mojang"]
+
+
+def test_restore_rejects_symlinked_worlds_directory(tmp_path: Path) -> None:
+    external = tmp_path / "external"
+    _write_file(external / "EXT" / "level.dat", _encode_level_dat("EXT"))
+    root = tmp_path / "com.mojang"
+    root.mkdir()
+    (root / "minecraftWorlds").symlink_to(external, target_is_directory=True)
+    with pytest.raises(UnsafeArchiveError, match="symlinked worlds"):
+        FilesystemWorldAdapter.restore_to_com_mojang_dir(
+            root,
+            {"minecraftWorlds/W1/level.dat": _encode_level_dat("W1")},
+            timestamp_tag="t2",
+            preserve_unselected=True,
+        )
+    assert (external / "EXT" / "level.dat").is_file()
+
+
+def test_restore_preserve_propagates_unreadable_world_subdir(tmp_path: Path) -> None:
+    root = tmp_path / "com.mojang"
+    _write_file(root / "minecraftWorlds" / "W1" / "level.dat", _encode_level_dat("W1"))
+    _write_file(root / "minecraftWorlds" / "W2" / "level.dat", _encode_level_dat("W2"))
+    _write_file(root / "minecraftWorlds" / "W2" / "db" / "a.ldb", b"x")
+    real_scandir = os.scandir
+
+    def deny(path: str) -> object:
+        if str(path).endswith("W2/db"):
+            raise PermissionError(13, "denied", str(path))
+        return real_scandir(path)
+
+    with (
+        patch("os.scandir", side_effect=deny),
+        pytest.raises(DeviceAccessError, match="Failed to read directory"),
+    ):
+        FilesystemWorldAdapter.restore_to_com_mojang_dir(
+            root,
+            {"minecraftWorlds/W1/level.dat": _encode_level_dat("W1")},
+            timestamp_tag="t3",
+            preserve_unselected=True,
+        )
+    assert (root / "minecraftWorlds" / "W2" / "db" / "a.ldb").is_file()
