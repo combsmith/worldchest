@@ -119,7 +119,7 @@ Non-goals for v0.1.0: CombSmith-hosted cloud storage, user accounts/billing, And
 - **Status:** Accepted (`2026-12-25`)
 - **Context:** A local HTTP companion exposes filesystem and `adb` actions to the browser. Without strict controls, malicious websites visited in the same browser could mount CSRF or DNS-rebinding attacks against `localhost`, or clickjack the UI.
 - **Decision:** Implement `web/server.py` over stdlib `http.server.ThreadingHTTPServer` with mandatory hardening:
-  1. **Loopback bind only:** Bind strictly to `127.0.0.1` (or `localhost` / `::1`; non-loopback bind addresses are always refused — v0.1.0 rejects `0.0.0.0` / LAN IPs).
+  1. **Loopback bind only:** Bind strictly to `127.0.0.1` (or `localhost`; non-loopback and IPv6 bind addresses are refused — v0.1.0 rejects `0.0.0.0` / `::1` / LAN IPs).
   2. **Per-process CSRF token:** Generate a 32-byte CSPRNG token (`secrets.token_urlsafe(32)`) per server process, embed it in the rendered HTML bootstrap / meta tag on `GET /`, and require exact constant-time match (`hmac.compare_digest`) via `X-WorldChest-Token` on all mutating endpoints (`POST`).
   3. **Strict `Host` and `Origin` validation:** Allow only `127.0.0.1:<port>` (and `localhost:<port>` matching the bound port) in `Host`, rejecting unknown hosts (blocks DNS rebinding) and rejecting cross-origin `Origin` headers on mutating requests (`403 Forbidden`).
   4. **Security response headers on every response:**
