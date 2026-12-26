@@ -17,7 +17,7 @@ last_updated: 2026-12-26
 
 ## Epic & Story Overview
 
-8 Epics · 23 Stories (`1.1`–`6.2` shipped in `v0.1.0`; `7.1`–`7.4` `in-progress` and `8.1`–`8.3` `pending` for `v0.2.0`) traced to `FR-01`..`FR-18` and `NFR-01`..`NFR-10`. Every story requires TDD (failing test first) and zero runtime third-party dependencies (`src/worldchest/`). `v0.2.0` adds zero cloud/telemetry/billing code and lifts no `CL-13` commercial gate.
+8 Epics · 23 Stories (`1.1`–`6.2` shipped in `v0.1.0`; `7.1`–`7.4` `done` and `8.1`–`8.3` `pending` for `v0.2.0`) traced to `FR-01`..`FR-18` and `NFR-01`..`NFR-10`. Every story requires TDD (failing test first) and zero runtime third-party dependencies (`src/worldchest/`). `v0.2.0` adds zero cloud/telemetry/billing code and lifts no `CL-13` commercial gate.
 
 | Epic | Story | Title | FR(s) | NFR(s) | ADR(s) | Target Module(s) |
 |---|---|---|---|---|---|---|
@@ -37,10 +37,10 @@ last_updated: 2026-12-26
 | 5 | `5.1` | Service Orchestration, Rewind & Criterion `(c)` Receipts | `FR-13`, `FR-14`, `FR-15` | `NFR-01`, `NFR-02`, `NFR-03`, `NFR-10` | `ADR-001`..`ADR-006` | `src/worldchest/app/service.py` |
 | 6 | `6.1` | Parent-Facing CLI & E2E Tests | `FR-03`, `FR-16` | `NFR-01`, `NFR-06`, `NFR-07`, `NFR-08`, `NFR-09`, `NFR-10` | `ADR-006` | `src/worldchest/cli.py`, `src/worldchest/__main__.py` |
 | 6 | `6.2` | Localhost Hardened Web Companion UI/API & E2E Tests | `FR-16` | `NFR-05`, `NFR-06`, `NFR-07`, `NFR-08`, `NFR-09`, `NFR-10` | `ADR-007` | `src/worldchest/web/server.py`, `src/worldchest/web/ui.py` |
-| 7 | `7.1` | Vault Locking, Consent-Revocation Read Gating & Durability | `FR-02` | `NFR-02`, `NFR-03`, `NFR-04`, `NFR-09` | `ADR-001` | `src/worldchest/vault/consent.py`, `src/worldchest/vault/store.py`, `src/worldchest/app/service.py`, `src/worldchest/web/ui.py` |
+| 7 | `7.1` | Vault Locking, Consent-Revocation Read Gating & Durability | `FR-02` | `NFR-02`, `NFR-03`, `NFR-04`, `NFR-09` | `ADR-001` | `src/worldchest/vault/consent.py`, `src/worldchest/vault/store.py`, `src/worldchest/app/service.py`, `src/worldchest/web/server.py`, `src/worldchest/web/ui.py` |
 | 7 | `7.2` | POSIX `dir_fd` + `O_NOFOLLOW` Anchoring & Single-Manifest Binding | `FR-06`, `FR-08` | `NFR-03`, `NFR-04`, `NFR-09` | `ADR-002` | `src/worldchest/vault/_dirfd.py`, `src/worldchest/vault/store.py`, `src/worldchest/app/service.py` |
-| 7 | `7.3` | Streaming Multi-GB Backup, Selective `world_ids` & Skip Telemetry | `FR-05`, `FR-07` | `NFR-01`, `NFR-03`, `NFR-09` | `ADR-002`, `ADR-005` | `src/worldchest/adapters/filesystem.py`, `src/worldchest/vault/store.py`, `src/worldchest/app/service.py`, `src/worldchest/cli.py` |
-| 7 | `7.4` | Whole-Vault Audit, `dataExtractionRules`, Export Guard & 6-Flag Clutter | `FR-08`, `FR-11`, `FR-13`, `FR-14` | `NFR-03`, `NFR-04`, `NFR-09`, `NFR-10` | `ADR-002`, `ADR-004`, `ADR-005` | `src/worldchest/vault/store.py`, `src/worldchest/adapters/adb.py`, `src/worldchest/adapters/mcworld.py`, `src/worldchest/domain/compatibility.py` |
+| 7 | `7.3` | Streaming Multi-GB Backup, Selective `world_ids` & Skip Telemetry | `FR-05`, `FR-07` | `NFR-01`, `NFR-03`, `NFR-09` | `ADR-002`, `ADR-005` | `src/worldchest/adapters/filesystem.py`, `src/worldchest/vault/store.py`, `src/worldchest/app/service.py`, `src/worldchest/cli.py`, `src/worldchest/web/ui.py` |
+| 7 | `7.4` | Whole-Vault Audit, `dataExtractionRules`, Export Guard & 6-Flag Clutter | `FR-08`, `FR-11`, `FR-13`, `FR-14` | `NFR-03`, `NFR-04`, `NFR-09`, `NFR-10` | `ADR-002`, `ADR-004`, `ADR-005` | `src/worldchest/vault/store.py`, `src/worldchest/adapters/adb.py`, `src/worldchest/domain/compatibility.py`, `src/worldchest/app/service.py`, `src/worldchest/cli.py`, `src/worldchest/web/server.py`, `src/worldchest/web/ui.py` |
 | 8 | `8.1` | Read-Only Library Readiness & Bedrock `27.0` Version Audit | `FR-17` | `NFR-01`, `NFR-02`, `NFR-06`, `NFR-09`, `NFR-10` | `ADR-004` | `src/worldchest/domain/audit.py`, `src/worldchest/app/service.py`, `src/worldchest/cli.py`, `src/worldchest/web/` |
 | 8 | `8.2` | Read-Only Snapshot Comparison / Rewind Diff | `FR-18` | `NFR-01`, `NFR-02`, `NFR-06`, `NFR-09`, `NFR-10` | `ADR-004` | `src/worldchest/domain/diff.py`, `src/worldchest/app/service.py`, `src/worldchest/cli.py`, `src/worldchest/web/` |
 | 8 | `8.3` | `v0.2.0` Local-First Hardening Release Verification | `FR-01`..`FR-18` | `NFR-01`..`NFR-10` | `ADR-001`..`ADR-007` | Full package, tests & BMAD status reconciliation |
