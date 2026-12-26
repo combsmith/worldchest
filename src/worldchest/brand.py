@@ -26,7 +26,7 @@ _PROHIBITED_BRAND_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "prohibited 'Minecraft' used inside a domain name or handle",
         re.compile(
-            r"(?:https?://|@)[a-z0-9._-]*minecraft[a-z0-9._-]*\.(?:com|app|net|org|io)\b",
+            r"(?:https?://|@)[a-z0-9._-]*minecraft",
             re.IGNORECASE,
         ),
     ),
