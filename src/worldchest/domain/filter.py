@@ -68,13 +68,13 @@ def _classify_hard_excluded(parts: list[str]) -> FilterDecision | None:
     top_lower = top.lower()
     filename_lower = parts[-1].lower()
 
-    if len(parts) == 1 and top_lower.startswith("ud") and top_lower.endswith(".dat"):
+    if filename_lower.startswith("ud") and filename_lower.endswith(".dat"):
         return FilterDecision(
             included=False,
             reason="Crash-prone account metadata file (ud*.dat)",
             category="crash_account_file",
         )
-    if top_lower == "minecraftpe":
+    if any(part.lower() == "minecraftpe" for part in parts):
         return FilterDecision(
             included=False,
             reason="Crash-prone client settings directory (minecraftpe/)",
@@ -92,7 +92,10 @@ def _classify_hard_excluded(parts: list[str]) -> FilterDecision | None:
             reason="Excluded Marketplace entitlement file (*.ent)",
             category="excluded_entitlement",
         )
-    if top_lower in _EXCLUDED_MOJANG_DIRS:
+    nested_dirs = parts[2:-1] if top_lower == "minecraftworlds" else []
+    if top_lower in _EXCLUDED_MOJANG_DIRS or any(
+        part.lower() in _EXCLUDED_MOJANG_DIRS for part in nested_dirs
+    ):
         return FilterDecision(
             included=False,
             reason=f"Excluded Mojang/Marketplace asset directory ({top}/)",

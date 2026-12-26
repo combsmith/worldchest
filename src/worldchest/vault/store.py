@@ -74,7 +74,7 @@ def _load_json_object(path: Path, description: str) -> dict[str, object]:
     """Load a JSON object from disk, raising WorldChestError on malformed data."""
     try:
         raw: object = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise WorldChestError(f"Corrupt {description} at {path}: {exc}") from exc
     if not isinstance(raw, dict):
         raise WorldChestError(f"Corrupt {description} at {path}: expected a JSON object.")
@@ -210,13 +210,27 @@ class VaultStore:
 
         materialized: dict[str, bytes] = {}
         for entry in manifest.files:
-            split = _split_world_path(entry.relative_path)
+            safe_path = validate_safe_relative_path(entry.relative_path)
+            split = _split_world_path(safe_path)
             if split is None:
                 if selected_worlds is not None or not include_media:
                     continue
             elif selected_worlds is not None and split[0] not in selected_worlds:
                 continue
-            materialized[entry.relative_path] = self.blob_path(entry.content_hash).read_bytes()
+            if safe_path in materialized:
+                raise UnsafeArchiveError(
+                    f"Snapshot {snapshot_id} has colliding normalized path: {safe_path!r}"
+                )
+            data = self.blob_path(entry.content_hash).read_bytes()
+            if (
+                len(data) != entry.size_bytes
+                or hashlib.sha256(data).hexdigest() != entry.content_hash
+            ):
+                raise IntegrityMismatchError(
+                    f"Snapshot {snapshot_id}: blob for {entry.relative_path} changed "
+                    "during materialization"
+                )
+            materialized[safe_path] = data
         return materialized
 
     def record_restore_receipt(
@@ -338,7 +352,7 @@ class VaultStore:
             content_hash = hashlib.sha256(content).hexdigest()
             md5_digest = hashlib.md5(content, usedforsecurity=False).hexdigest()
             target = self.blob_path(content_hash)
-            if target.is_file():
+            if target.is_file() and self._blob_is_intact(target, content_hash, len(content)):
                 deduplicated_bytes += len(content)
             else:
                 atomic_write_bytes(target, content)
@@ -353,6 +367,14 @@ class VaultStore:
                 )
             )
         return entries, newly_stored_bytes, deduplicated_bytes
+
+    @staticmethod
+    def _blob_is_intact(target: Path, content_hash: str, size: int) -> bool:
+        try:
+            data = target.read_bytes()
+        except OSError:
+            return False
+        return len(data) == size and hashlib.sha256(data).hexdigest() == content_hash
 
     def _verify_entry(self, entry: SnapshotFileEntry) -> list[str]:
         blob = self.blob_path(entry.content_hash)

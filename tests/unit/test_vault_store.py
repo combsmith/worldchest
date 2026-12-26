@@ -492,3 +492,45 @@ def test_storage_summary_counts_unique_blobs_and_dedup_savings(tmp_path: Path) -
     assert summary["total_deduplicated_bytes"] == (
         snap1.deduplicated_bytes + snap2.deduplicated_bytes
     )
+
+
+def test_create_snapshot_repairs_corrupt_existing_blob(tmp_path: Path) -> None:
+    store = _make_consented_store(tmp_path)
+    files = _sample_world_files()
+    first = store.create_snapshot(files, source_kind="folder", source_label="t")
+    entry = next(e for e in first.files if e.relative_path.endswith(".ldb"))
+    store.blob_path(entry.content_hash).write_bytes(b"trunc")
+    second = store.create_snapshot(files, source_kind="folder", source_label="t")
+    assert store.verify_snapshot_integrity(second.snapshot_id) == []
+    assert second.newly_stored_bytes == len(files["minecraftWorlds/world-alpha/db/000001.ldb"])
+
+
+def test_invalid_utf8_manifest_is_reported_as_integrity_error(tmp_path: Path) -> None:
+    store = _make_consented_store(tmp_path)
+    manifest = store.create_snapshot(_sample_world_files(), source_kind="folder", source_label="t")
+    (store.vault_dir / "snapshots" / f"{manifest.snapshot_id}.json").write_bytes(b"\xff")
+    errors = store.verify_snapshot_integrity(manifest.snapshot_id)
+    assert errors and "Corrupt snapshot manifest" in errors[0]
+
+
+def test_materialize_rejects_unsafe_persisted_path(tmp_path: Path) -> None:
+    store = _make_consented_store(tmp_path)
+    manifest = store.create_snapshot(_sample_world_files(), source_kind="folder", source_label="t")
+    path = store.vault_dir / "snapshots" / f"{manifest.snapshot_id}.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["files"][0]["relative_path"] = "../../outside"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(UnsafeArchiveError):
+        store.materialize_snapshot_files(manifest.snapshot_id)
+
+
+def test_materialize_rejects_blob_swapped_after_verification(tmp_path: Path) -> None:
+    store = _make_consented_store(tmp_path)
+    manifest = store.create_snapshot(_sample_world_files(), source_kind="folder", source_label="t")
+    entry = manifest.files[0]
+    with (
+        patch.object(VaultStore, "verify_snapshot_integrity", return_value=[]),
+        pytest.raises(IntegrityMismatchError),
+    ):
+        store.blob_path(entry.content_hash).write_bytes(b"swapped")
+        store.materialize_snapshot_files(manifest.snapshot_id)

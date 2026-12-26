@@ -118,3 +118,28 @@ def test_safe_world_cli_arg_prefixes_leading_dash_and_rejects_bad_ids() -> None:
     for bad_id in ("", ".", "..", "a/b", "a\\b", "abc\x00def", "abc\ndef"):
         with pytest.raises(UnsafeArchiveError):
             safe_world_cli_arg(bad_id)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "minecraftWorlds/abc=/ud123.dat",
+        "minecraftWorlds/abc=/minecraftpe/options.txt",
+        "minecraftWorlds/abc=/resource_packs/pack/manifest.json",
+        "minecraftWorlds/abc=/behavior_packs/p/x.json",
+    ],
+)
+def test_nested_excluded_paths_are_skipped(path: str) -> None:
+    assert not classify_com_mojang_path(path).included
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "minecraftWorlds/persona/level.dat",
+        "minecraftWorlds/abc=/world_resource_packs.json",
+        "minecraftWorlds/abc=/level.dat",
+    ],
+)
+def test_ordinary_world_paths_remain_included(path: str) -> None:
+    assert classify_com_mojang_path(path).included

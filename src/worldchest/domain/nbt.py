@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import struct
 from collections.abc import Mapping, Sequence
 
@@ -11,6 +12,9 @@ _HEADER_SIZE = 8
 _MAX_PAYLOAD_BYTES = 16 * 1024 * 1024
 _MAX_DEPTH = 64
 _MAX_STRING_BYTES = 65_535
+_MAX_COLLECTION_LEN = 1_000_000
+
+_LOGGER = logging.getLogger(__name__)
 
 _TAG_END = 0
 _TAG_BYTE = 1
@@ -75,18 +79,33 @@ class _BufferReader:
 
     def _read_string(self) -> str:
         length = self._read_u16()
-        return self._read_bytes(length).decode("utf-8", errors="replace")
+        raw = self._read_bytes(length)
+        try:
+            return raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise UnsafeArchiveError(
+                f"Invalid UTF-8 in NBT string at offset {self._offset - length}: {exc}"
+            ) from exc
+
+    @staticmethod
+    def _check_collection_len(count: int, label: str) -> None:
+        if count > _MAX_COLLECTION_LEN:
+            raise UnsafeArchiveError(
+                f"{label} length {count} exceeds maximum of {_MAX_COLLECTION_LEN}"
+            )
 
     def _read_byte_array(self) -> bytes:
         count = self._read_i32()
         if count < 0:
             raise UnsafeArchiveError(f"Negative TAG_Byte_Array length: {count}")
+        self._check_collection_len(count, "TAG_Byte_Array")
         return self._read_bytes(count)
 
     def _read_typed_array(self, *, elem_size: int, code: str, label: str) -> list[int]:
         count = self._read_i32()
         if count < 0:
             raise UnsafeArchiveError(f"Negative {label} length: {count}")
+        self._check_collection_len(count, label)
         raw = self._read_bytes(count * elem_size)
         if count == 0:
             return []
@@ -99,6 +118,7 @@ class _BufferReader:
         count = self._read_i32()
         if count < 0:
             raise UnsafeArchiveError(f"Negative TAG_List length: {count}")
+        self._check_collection_len(count, "TAG_List")
         if elem_type not in _VALID_LIST_ELEMENT_TAGS:
             raise UnsafeArchiveError(f"Unknown NBT tag id in list: {elem_type}")
         if count == 0:
@@ -260,34 +280,67 @@ def _extract_int(raw: object) -> int | None:
     return raw
 
 
+def _decode_fallback_name(world_files: Mapping[str, bytes]) -> str | None:
+    fallback_bytes = world_files.get("levelname.txt")
+    if fallback_bytes is None:
+        return None
+    try:
+        decoded = fallback_bytes.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        return None
+    return decoded or None
+
+
 def _resolve_level_name(
     world_id: str,
     root: Mapping[str, object],
     world_files: Mapping[str, bytes],
+    warnings: list[str],
 ) -> str:
     raw_name = root.get("LevelName")
+    sibling = _decode_fallback_name(world_files)
     if isinstance(raw_name, str) and raw_name.strip():
+        if sibling is not None and sibling != raw_name.strip():
+            warnings.append(
+                f"World '{world_id}': LevelName {raw_name!r} differs from "
+                f"levelname.txt {sibling!r}; using LevelName."
+            )
         return raw_name
-    fallback_bytes = world_files.get("levelname.txt")
-    if fallback_bytes is not None:
-        decoded = fallback_bytes.decode("utf-8", errors="replace").strip()
-        if decoded:
-            return decoded
+    if sibling is not None:
+        return sibling
     return world_id
 
 
 def extract_world_metadata(world_id: str, world_files: Mapping[str, bytes]) -> WorldMetadata:
-    """Extract typed WorldMetadata from a mapping of world-relative file contents."""
+    """Extract typed WorldMetadata, logging any structured warnings."""
+    metadata, warnings = extract_world_metadata_with_warnings(world_id, world_files)
+    for warning in warnings:
+        _LOGGER.warning("%s", warning)
+    return metadata
+
+
+def extract_world_metadata_with_warnings(
+    world_id: str, world_files: Mapping[str, bytes]
+) -> tuple[WorldMetadata, tuple[str, ...]]:
+    """Extract WorldMetadata plus warnings; corrupt level.dat falls back safely (FR-04)."""
     if "level.dat" not in world_files:
         raise UnsafeArchiveError(f"World '{world_id}' is missing required level.dat")
-    root = parse_bedrock_level_dat(world_files["level.dat"])
-    level_name = _resolve_level_name(world_id, root, world_files)
+    warnings: list[str] = []
+    try:
+        root = parse_bedrock_level_dat(world_files["level.dat"])
+    except UnsafeArchiveError as exc:
+        warnings.append(
+            f"World '{world_id}': level.dat could not be parsed ({exc}); "
+            "falling back to levelname.txt or folder ID."
+        )
+        root = {}
+    level_name = _resolve_level_name(world_id, root, world_files, warnings)
     game_type_raw = _extract_int(root.get("GameType"))
     experiments = root.get("experiments")
     has_experimental_flags = isinstance(experiments, Mapping) and any(
         bool(value) for value in experiments.values()
     )
-    return WorldMetadata(
+    metadata = WorldMetadata(
         world_id=world_id,
         level_name=level_name,
         min_compatible_version=_extract_version(root.get("MinimumCompatibleClientVersion")),
@@ -302,3 +355,4 @@ def extract_world_metadata(world_id: str, world_files: Mapping[str, bytes]) -> W
         is_default_my_world=level_name.strip().lower() == "my world",
         has_experimental_flags=has_experimental_flags,
     )
+    return metadata, tuple(warnings)

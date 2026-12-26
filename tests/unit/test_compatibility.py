@@ -120,3 +120,16 @@ def test_check_restore_compatibility_reports_unverified_worlds() -> None:
     assert report.fully_verified is False
     assert check_restore_compatibility([], None).fully_verified is False
     assert check_restore_compatibility([], target).fully_verified is True
+
+
+def test_find_prunable_worlds_orders_equal_sizes_by_last_played() -> None:
+    def world(world_id: str, played: int | None) -> WorldMetadata:
+        base = _make_world(
+            world_id, "My World", min_version=None, total_bytes=100, is_default_my_world=True
+        )
+        return WorldMetadata(**{**base.__dict__, "last_played_epoch": played})
+
+    ordered = find_prunable_worlds([world("a", 300), world("b", 100), world("c", 200)])
+    assert [w.world_id for w in ordered] == ["b", "c", "a"]
+    missing = find_prunable_worlds([world("a", None), world("b", 5)])
+    assert [w.world_id for w in missing] == ["b", "a"]

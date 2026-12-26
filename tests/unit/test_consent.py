@@ -209,3 +209,24 @@ def test_atomic_write_propagates_temp_file_creation_failure(tmp_path: Path) -> N
         manager.initialize()
 
     assert not manager.is_initialized()
+
+
+def test_invalid_utf8_and_incomplete_vault_metadata_are_rejected(tmp_path: Path) -> None:
+    manager = ParentConsentManager(tmp_path / "vault")
+    manager.vault_dir.mkdir()
+    manager.metadata_path.write_bytes(b"\xff")
+    with pytest.raises(WorldChestError, match="Corrupt vault metadata"):
+        manager.get_vault_metadata()
+    manager.metadata_path.write_text("{}", encoding="utf-8")
+    with pytest.raises(WorldChestError, match="missing"):
+        manager.initialize()
+    assert manager.metadata_path.read_text(encoding="utf-8") == "{}"
+
+
+def test_unsupported_schema_version_is_rejected(tmp_path: Path) -> None:
+    manager = ParentConsentManager(tmp_path / "vault")
+    metadata = manager.initialize()
+    metadata["schema_version"] = 99
+    manager.metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+    with pytest.raises(WorldChestError, match="Unsupported"):
+        manager.get_vault_metadata()

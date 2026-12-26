@@ -14,6 +14,15 @@ from worldchest.brand import BRAND_NAME, OFFICIAL_DISCLAIMER, PUBLISHER_NAME, SU
 from worldchest.domain.models import ConsentRequiredError, ParentConsentRecord, WorldChestError
 
 SCHEMA_VERSION = 1
+_REQUIRED_METADATA_KEYS = (
+    "schema_version",
+    "brand",
+    "publisher",
+    "support_email",
+    "disclaimer",
+    "created_at",
+    "consent",
+)
 
 
 def utc_now_iso() -> str:
@@ -90,13 +99,26 @@ class ParentConsentManager:
             raise WorldChestError(f"Vault is not initialized at {self.vault_dir}.")
         try:
             raw: object = json.loads(self.metadata_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise WorldChestError(f"Corrupt vault metadata at {self.metadata_path}: {exc}") from exc
         if not isinstance(raw, dict):
             raise WorldChestError(
                 f"Corrupt vault metadata at {self.metadata_path}: expected a JSON object."
             )
+        self._validate_metadata(raw)
         return raw
+
+    def _validate_metadata(self, raw: Mapping[str, object]) -> None:
+        missing = [key for key in _REQUIRED_METADATA_KEYS if key not in raw]
+        if missing:
+            raise WorldChestError(
+                f"Corrupt vault metadata at {self.metadata_path}: missing {', '.join(missing)}."
+            )
+        if raw["schema_version"] != SCHEMA_VERSION or isinstance(raw["schema_version"], bool):
+            raise WorldChestError(
+                f"Unsupported vault schema_version {raw['schema_version']!r} at "
+                f"{self.metadata_path}; expected {SCHEMA_VERSION}."
+            )
 
     def get_consent(self) -> ParentConsentRecord | None:
         """Return the stored ParentConsentRecord, or None if uninitialized or revoked."""

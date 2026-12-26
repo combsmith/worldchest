@@ -78,5 +78,10 @@ def find_prunable_worlds(
     """Return small default 'My World' entries suitable for optional parent cleanup."""
     return sorted(
         (world for world in worlds if world.is_default_my_world and world.total_bytes <= max_bytes),
-        key=lambda world: (world.total_bytes, world.world_id),
+        key=lambda world: (
+            world.total_bytes,
+            world.last_played_epoch is None,
+            world.last_played_epoch or 0,
+            world.world_id,
+        ),
     )

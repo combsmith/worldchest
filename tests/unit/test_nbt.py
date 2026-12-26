@@ -256,3 +256,40 @@ def test_extract_version_rejects_oversized_sequence() -> None:
 
     assert _extract_version([1, 2, 3, 4, 5, 6]) is None
     assert _extract_version([1, 2, 3, 4, 5]) is not None
+
+
+def test_invalid_utf8_nbt_string_is_rejected() -> None:
+    body = b"\x08" + _pack_name("LevelName") + struct.pack("<H", 2) + b"\xff\xfe"
+    with pytest.raises(UnsafeArchiveError, match="UTF-8"):
+        parse_bedrock_level_dat(_wrap_level_dat(body))
+
+
+def test_oversized_collection_is_rejected() -> None:
+    body = b"\x09" + _pack_name("L") + b"\x0a" + struct.pack("<i", 1_000_001) + b"\x00" * 1_100_000
+    with pytest.raises(UnsafeArchiveError, match="exceeds maximum"):
+        parse_bedrock_level_dat(_wrap_level_dat(body))
+    byte_array = b"\x07" + _pack_name("B") + struct.pack("<i", 1_000_001)
+    with pytest.raises(UnsafeArchiveError, match="exceeds maximum"):
+        parse_bedrock_level_dat(_wrap_level_dat(byte_array))
+
+
+def test_corrupt_level_dat_falls_back_to_levelname_txt(caplog: pytest.LogCaptureFixture) -> None:
+    meta = extract_world_metadata("w1", {"level.dat": b"\x0a\x00\x00", "levelname.txt": b"Castle"})
+    assert meta.level_name == "Castle"
+    assert meta.min_compatible_version is None
+    assert "could not be parsed" in caplog.text
+
+
+def test_corrupt_level_dat_and_invalid_fallback_uses_world_id() -> None:
+    meta = extract_world_metadata("w1", {"level.dat": b"bad", "levelname.txt": b"\xff\xfe"})
+    assert meta.level_name == "w1"
+
+
+def test_levelname_mismatch_is_logged(caplog: pytest.LogCaptureFixture) -> None:
+    files = {
+        "level.dat": build_bedrock_level_dat(level_name="Castle"),
+        "levelname.txt": b"My World",
+    }
+    meta = extract_world_metadata("w1", files)
+    assert meta.level_name == "Castle"
+    assert "differs from levelname.txt" in caplog.text
