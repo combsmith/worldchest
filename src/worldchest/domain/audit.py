@@ -118,7 +118,16 @@ def audit_world_library(
     total_bytes = sum(world.total_bytes for world in worlds) + sum(
         entry.total_bytes for entry in unreadable_worlds
     )
-    compatibility = check_restore_compatibility(worlds, target_version)
+    base_compat = check_restore_compatibility(worlds, target_version)
+    compatibility = CompatibilityReport(
+        compatible=base_compat.compatible,
+        target_version=base_compat.target_version,
+        issues=base_compat.issues,
+        unverified_world_ids=(
+            *base_compat.unverified_world_ids,
+            *(entry.world_id for entry in unreadable_worlds),
+        ),
+    )
     experimental_world_ids = tuple(
         sorted(world.world_id for world in worlds if world.has_experimental_flags)
     )

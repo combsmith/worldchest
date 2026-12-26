@@ -305,7 +305,7 @@ def test_audit_to_dict_serializes_full_payload_to_json() -> None:
                     "message": report.compatibility.issues[0].message,
                 }
             ],
-            "unverified_world_ids": ["w_unverified"],
+            "unverified_world_ids": ["w_unverified", "w_bad"],
         },
         "clutter": [
             {
@@ -329,3 +329,13 @@ def test_audit_to_dict_serializes_full_payload_to_json() -> None:
     assert isinstance(min_dist, dict)
     min_dist["mutated"] = 99
     assert "mutated" not in report.min_version_distribution
+
+
+def test_audit_unreadable_only_library_is_not_fully_verified() -> None:
+    report = audit_world_library(
+        [],
+        target_version=BedrockVersion((27, 0, 0, 0, 0)),
+        unreadable_worlds=[UnreadableWorldDir(world_id="w_bad", reason="corrupt_level_dat")],
+    )
+    assert report.compatibility.fully_verified is False
+    assert report.compatibility.unverified_world_ids == ("w_bad",)
