@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "worldchest"
-version = "0.1.0"
+version = "0.2.0"
 description = "Backup, restore, and version history for local Minecraft Bedrock worlds (not an official Minecraft product)."
 readme = "README.md"
 license = "MIT"

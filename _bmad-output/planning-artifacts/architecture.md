@@ -2,7 +2,7 @@
 artifact: architecture
 project: worldchest
 version: 0.2.0
-status: active-hardening
+status: done
 last_updated: 2026-12-26
 ---
 
