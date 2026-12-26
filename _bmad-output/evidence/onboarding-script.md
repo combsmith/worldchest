@@ -43,13 +43,13 @@
    - *Samsung Galaxy:* go back to the main **Settings** list and scroll to the very bottom → **Developer options**.
    - *Google Pixel / other Android:* go back to **Settings > System > Developer options**.
 4. **Open Wireless debugging:** scroll down and switch **Wireless debugging** **ON** (tap **Allow** if prompted for this Wi-Fi network). Then tap the **words** *"Wireless debugging"* (not the toggle) to open its page.
-   - *Observer checkpoint: record `pairing_complete_at` when the Wireless debugging page opens and pairing starts.*
 
 ### Part B — Install & Start Shizuku
 
 5. **Install Shizuku:** open the **Google Play Store**, search for **Shizuku** (by Rikka), and install it. Open Shizuku.
 6. **Start pairing:** inside Shizuku, under **"Start via Wireless debugging"**, tap **Pairing**, then tap **Notification options** if asked to allow notifications, and tap **Developer options**.
 7. **Enter the 6-digit pairing code:** on the **Wireless debugging** page, tap **Pair device with pairing code**. Pull down the notification shade at the top of the screen, tap **Enter pairing code** on the Shizuku notification, type the **6-digit code**, and tap **Send**.
+   - *Observer checkpoint: record `pairing_complete_at` when the parent taps **Send** on the 6-digit pairing code.*
 8. **Start the service:** return to the **Shizuku** app and tap **Start**. Stop and show the observer when the top of the screen says **"Shizuku is running"**.
 
 ---

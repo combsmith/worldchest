@@ -51,7 +51,7 @@ Non-goals for v0.1.0: CombSmith-hosted cloud storage, user accounts/billing, And
   1. Store unique file payloads under `blobs/<first2>/<sha256>` (two-hex-character fan-out directory to avoid huge flat directories).
   2. Write blobs idempotently via a sibling temporary file, flush, and atomic `os.replace()` into place; skip copying if the target digest already exists and matches size.
   3. Record both `sha256` (canonical identity & integrity) and `md5` (computed strictly via `hashlib.md5(..., usedforsecurity=False)` for Google Drive / `rclone` parity) in every `snapshots/<id>.json` manifest entry.
-  4. Track `raw_bytes`, `unique_bytes` (new blobs added by this snapshot), and `total_referenced_bytes` (unique digests referenced within the snapshot) so parents see concrete LevelDB deduplication savings.
+  4. Track `raw_bytes`, `new_blob_bytes` (bytes of blobs newly added by this snapshot), and `unique_bytes` (bytes of unique digests referenced within the snapshot) so parents see concrete LevelDB deduplication savings.
 - **Consequences:** Repeated snapshots store only changed SSTables, `MANIFEST-*`, `CURRENT`, `level.dat`, and metadata — keeping multi-version rewind compact. Both local bit-rot checks and external cloud sync parity work deterministically.
 - **Alternatives Considered:** Per-snapshot ZIP archives (rejected: zero cross-version dedup, poor rewind economics); chunk-level CDC/rolling hashes (rejected for v0.1.0: unnecessary complexity when LevelDB `.ldb` files are already immutable).
 
@@ -237,13 +237,13 @@ sequenceDiagram
       ADB->>Dev: Compute/verify post-transfer size & dual hashes
       Dev-->>ADB: Hashes match manifest
     end
-    Svc->>Vault: Write atomic receipts/<id>.json (status: awaiting_in_game_check)
+    Svc->>Vault: Write atomic receipts/<id>.json (criterion_c_status: pending_in_game_check)
     Vault-->>Svc: Receipt persisted
     Svc-->>UI: 200 OK with Receipt & Load Checklist
     UI-->>Parent: Prompt to open each world in Minecraft Bedrock
     Parent->>UI: Confirm world loads in-game (Criterion c)
     UI->>Svc: POST /api/receipts/<id>/confirm-load
-    Svc->>Vault: Update receipts/<id>.json (status: load_verified)
+    Svc->>Vault: Update receipts/<id>.json (criterion_c_status: verified)
     Vault-->>UI: Receipt updated
   end
 ```

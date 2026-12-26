@@ -52,7 +52,7 @@
 - **What would change the verdict to `prohibited`:**
   1. Written objection, cease-and-desist, or store takedown from Mojang / Microsoft, **or**
   2. Expanding product scope to copy, unlock, or redistribute Mojang game files, licensed/encrypted Marketplace content, or add-ons across accounts.
-- **Interaction with `SM-4` (`change-list.md` row `CL-02`):** Under unamended `prd.md §8 SM-4`, `"unclear"` blocks approval indefinitely—and because Mojang states it cannot advise on individual projects, a written inquiry may yield no substantive ruling. Row `CL-02` in [`change-list.md`](./change-list.md) proposes a risk-bounded exit rule (user-created world saves only + full `CL-03` disclosures + no Mojang objection) for Decider sign-off.
+- **Interaction with `SM-4` (`change-list.md` row `CL-02`):** Without a bounded exit rule, `"unclear"` would block approval indefinitely—and because Mojang states it cannot advise on individual projects, a written inquiry may yield no substantive ruling. Row `CL-02` in [`change-list.md`](./change-list.md) (accepted `2026-12-25`) and `prd.md §8 SM-4` now carry a risk-bounded exit rule (user-created world saves only + full `CL-03` disclosures + no Mojang objection).
 
 ---
 
@@ -68,7 +68,7 @@
 >
 > Hello Mojang Brand / Partnerships team,
 >
-> CombSmith LLC is evaluating **WorldChest** (`https://worldchest.combsmith.com/`), an independent, parent-paid cloud backup and version-history utility designed so families do not lose their own locally stored Minecraft Bedrock worlds when switching or losing a phone or tablet.
+> CombSmith LLC is evaluating **WorldChest** (`https://worldchest.combsmith.com/`), an independent, parent-run, local-first backup and version-history utility (the parent owns the storage; nothing is uploaded to any CombSmith endpoint) designed so families do not lose their own locally stored Minecraft Bedrock worlds when switching or losing a phone or tablet.
 >
 > To ensure compliance with the Minecraft EULA and Usage Guidelines:
 > - WorldChest backs up **only** a player's own user-created local world save data. It does not bundle, modify, unlock, or redistribute Minecraft game binaries, updates, Marketplace content, or add-ons.
