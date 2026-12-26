@@ -2,7 +2,7 @@
 artifact: epics
 project: worldchest
 version: 0.2.0
-status: in-progress
+status: done
 last_updated: 2026-12-26
 ---
 
@@ -17,7 +17,7 @@ last_updated: 2026-12-26
 
 ## Epic & Story Overview
 
-8 Epics · 23 Stories (`1.1`–`6.2` shipped in `v0.1.0`; `7.1`–`7.4` `done` and `8.1`–`8.3` `pending` for `v0.2.0`) traced to `FR-01`..`FR-18` and `NFR-01`..`NFR-10`. Every story requires TDD (failing test first) and zero runtime third-party dependencies (`src/worldchest/`). `v0.2.0` adds zero cloud/telemetry/billing code and lifts no `CL-13` commercial gate.
+8 Epics · 23 Stories (`1.1`–`6.2` shipped in `v0.1.0`; `7.1`–`8.3` `done` in `v0.2.0`) traced to `FR-01`..`FR-18` and `NFR-01`..`NFR-10`. Every story requires TDD (failing test first) and zero runtime third-party dependencies (`src/worldchest/`). `v0.2.0` adds zero cloud/telemetry/billing code and lifts no `CL-13` commercial gate.
 
 | Epic | Story | Title | FR(s) | NFR(s) | ADR(s) | Target Module(s) |
 |---|---|---|---|---|---|---|
