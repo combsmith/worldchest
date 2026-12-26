@@ -3,12 +3,20 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
+import stat
+import sys
 import tempfile
-from collections.abc import Mapping
+import threading
+import weakref
+from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
+
+if sys.platform != "win32":
+    import fcntl
 
 from worldchest.brand import BRAND_NAME, OFFICIAL_DISCLAIMER, PUBLISHER_NAME, SUPPORT_EMAIL
 from worldchest.domain.models import (
@@ -21,6 +29,60 @@ from worldchest.domain.models import (
 SCHEMA_VERSION = 1
 _STRING_METADATA_KEYS = ("brand", "publisher", "support_email", "disclaimer", "created_at")
 _REQUIRED_METADATA_KEYS = ("schema_version", *_STRING_METADATA_KEYS, "consent")
+_PROCESS_LOCKS_GUARD = threading.Lock()
+_PROCESS_LOCKS: weakref.WeakValueDictionary[str, threading.RLock] = weakref.WeakValueDictionary()
+_HELD_LOCKS = threading.local()
+
+
+def _get_process_lock(vault_dir: Path) -> threading.RLock:
+    key = os.path.abspath(str(vault_dir))
+    with _PROCESS_LOCKS_GUARD:
+        lock = _PROCESS_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _PROCESS_LOCKS[key] = lock
+        return lock
+
+
+def _get_thread_lock_depths() -> dict[str, int]:
+    depths: object = getattr(_HELD_LOCKS, "depths", None)
+    if not isinstance(depths, dict):
+        depths = {}
+        _HELD_LOCKS.depths = depths
+    return depths
+
+
+def _acquire_flock(vault_dir: Path) -> int | None:
+    if sys.platform == "win32":
+        return None
+    lock_path = vault_dir / ".vault.lock"
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(lock_path, flags, 0o600)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise UnsafeArchiveError(f"Refusing symlinked vault lock file: {lock_path}") from exc
+        raise
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise UnsafeArchiveError(f"Refusing non-regular vault lock file: {lock_path}")
+        with contextlib.suppress(OSError):
+            os.fchmod(fd, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _release_flock(lock_fd: int | None) -> None:
+    if lock_fd is None or sys.platform == "win32":
+        return
+    try:
+        with contextlib.suppress(OSError):
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+    finally:
+        os.close(lock_fd)
 
 
 def _mkdir_private(directory: Path) -> None:
@@ -90,6 +152,30 @@ class ParentConsentManager:
         if self.metadata_path.is_symlink():
             raise UnsafeArchiveError(f"Refusing symlinked vault metadata: {self.metadata_path}")
 
+    @contextlib.contextmanager
+    def vault_lock(self) -> Iterator[None]:
+        """Acquire an exclusive re-entrant process and OS-level lock for this vault."""
+        key = os.path.abspath(str(self.vault_dir))
+        with _get_process_lock(self.vault_dir):
+            depths = _get_thread_lock_depths()
+            depth = depths.get(key, 0)
+            if depth > 0:
+                depths[key] = depth + 1
+                try:
+                    yield
+                finally:
+                    depths[key] = depth
+                return
+            self._check_vault_paths()
+            _mkdir_private(self.vault_dir)
+            lock_fd = _acquire_flock(self.vault_dir)
+            depths[key] = 1
+            try:
+                yield
+            finally:
+                depths.pop(key, None)
+                _release_flock(lock_fd)
+
     def is_initialized(self) -> bool:
         """Return True when vault.json exists on disk."""
         self._check_vault_paths()
@@ -97,26 +183,27 @@ class ParentConsentManager:
 
     def initialize(self) -> dict[str, object]:
         """Create vault subdirectories and vault.json if absent, preserving consent."""
-        self._check_vault_paths()
-        _mkdir_private(self.vault_dir)
-        _mkdir_private(self.vault_dir / "blobs")
-        _mkdir_private(self.vault_dir / "snapshots")
-        _mkdir_private(self.vault_dir / "receipts")
+        with self.vault_lock():
+            self._check_vault_paths()
+            _mkdir_private(self.vault_dir)
+            _mkdir_private(self.vault_dir / "blobs")
+            _mkdir_private(self.vault_dir / "snapshots")
+            _mkdir_private(self.vault_dir / "receipts")
 
-        if self.metadata_path.is_file():
-            return self.get_vault_metadata()
+            if self.metadata_path.is_file():
+                return self.get_vault_metadata()
 
-        metadata: dict[str, object] = {
-            "schema_version": SCHEMA_VERSION,
-            "brand": BRAND_NAME,
-            "publisher": PUBLISHER_NAME,
-            "support_email": SUPPORT_EMAIL,
-            "disclaimer": OFFICIAL_DISCLAIMER,
-            "created_at": utc_now_iso(),
-            "consent": None,
-        }
-        atomic_write_json(self.metadata_path, metadata)
-        return metadata
+            metadata: dict[str, object] = {
+                "schema_version": SCHEMA_VERSION,
+                "brand": BRAND_NAME,
+                "publisher": PUBLISHER_NAME,
+                "support_email": SUPPORT_EMAIL,
+                "disclaimer": OFFICIAL_DISCLAIMER,
+                "created_at": utc_now_iso(),
+                "consent": None,
+            }
+            atomic_write_json(self.metadata_path, metadata)
+            return metadata
 
     def get_vault_metadata(self) -> dict[str, object]:
         """Load and validate vault.json metadata from disk."""
@@ -192,21 +279,23 @@ class ParentConsentManager:
             raise ConsentRequiredError(
                 "A non-empty parent or guardian label is required to record consent."
             )
-        metadata = self.initialize()
-        record = ParentConsentRecord(
-            guardian_confirmed_adult=True,
-            guardian_label=label,
-            consented_at=utc_now_iso(),
-        )
-        metadata["consent"] = record.to_dict()
-        atomic_write_json(self.metadata_path, metadata)
-        return record
+        with self.vault_lock():
+            metadata = self.initialize()
+            record = ParentConsentRecord(
+                guardian_confirmed_adult=True,
+                guardian_label=label,
+                consented_at=utc_now_iso(),
+            )
+            metadata["consent"] = record.to_dict()
+            atomic_write_json(self.metadata_path, metadata)
+            return record
 
     def revoke_consent(self) -> None:
         """Clear active parental consent in vault.json."""
-        metadata = self.initialize()
-        metadata["consent"] = None
-        atomic_write_json(self.metadata_path, metadata)
+        with self.vault_lock():
+            metadata = self.initialize()
+            metadata["consent"] = None
+            atomic_write_json(self.metadata_path, metadata)
 
     def require_consent(self) -> ParentConsentRecord:
         """Return active consent record or fail loud with ConsentRequiredError."""

@@ -240,6 +240,8 @@ def _cmd_doctor(args: argparse.Namespace, service: WorldChestService) -> _Comman
             f"  Storage location: {diag.storage_location.value}",
             f"  External worlds:  {diag.world_count} (readable: {diag.external_worlds_readable})",
         ]
+        if diag.data_extraction_rules is not None:
+            lines.append(f"  Extraction rules: {diag.data_extraction_rules}")
         for warning in diag.warnings:
             lines.append(f"  Warning:          {warning}")
         blocks.append("\n".join(lines))
@@ -286,7 +288,31 @@ def _cmd_scan(args: argparse.Namespace, service: WorldChestService) -> _CommandR
     raw_prunable_bytes = report["prunable_bytes"]
     prunable_bytes = int(raw_prunable_bytes) if isinstance(raw_prunable_bytes, int) else 0
     lines.append(f"Prunable worlds: {len(prunable_ids)} ({_format_bytes(prunable_bytes)})")
+    lines.extend(_format_scan_extras(report))
     return _CommandResult(exit_code=0, data=report, text="\n".join(lines))
+
+
+def _format_scan_extras(report: dict[str, object]) -> list[str]:
+    lines: list[str] = []
+    raw_clutter = report.get("clutter")
+    if isinstance(raw_clutter, list) and raw_clutter:
+        lines.append(f"Clutter findings: {len(raw_clutter)}")
+        for item in raw_clutter:
+            if isinstance(item, dict):
+                flags = item.get("flags")
+                flag_text = (
+                    ", ".join(str(flag) for flag in flags) if isinstance(flags, list) else ""
+                )
+                lines.append(f"  ! {item.get('world_id')}: [{flag_text}]")
+    raw_skipped = report.get("skipped_by_category")
+    if isinstance(raw_skipped, dict) and raw_skipped:
+        lines.append("Skipped by category:")
+        for category, stats in sorted(raw_skipped.items()):
+            if isinstance(stats, dict):
+                count = int(stats["count"]) if isinstance(stats.get("count"), int) else 0
+                byte_val = int(stats["bytes"]) if isinstance(stats.get("bytes"), int) else 0
+                lines.append(f"  - {category}: {count} file(s) ({_format_bytes(byte_val)})")
+    return lines
 
 
 def _cmd_backup(args: argparse.Namespace, service: WorldChestService) -> _CommandResult:
@@ -300,6 +326,7 @@ def _cmd_backup(args: argparse.Namespace, service: WorldChestService) -> _Comman
             note=args.note,
             include_media=args.include_media,
             source_version=source_version,
+            world_ids=args.world_ids,
         )
     else:
         if args.source_version is not None:
@@ -308,6 +335,7 @@ def _cmd_backup(args: argparse.Namespace, service: WorldChestService) -> _Comman
             source_target,
             note=args.note,
             include_media=args.include_media,
+            world_ids=args.world_ids,
         )
     return _CommandResult(
         exit_code=0,
@@ -325,7 +353,49 @@ def _cmd_snapshots(_args: argparse.Namespace, service: WorldChestService) -> _Co
     return _CommandResult(exit_code=0, data=data, text=text)
 
 
+def _format_vault_verify_lines(report: dict[str, object]) -> tuple[list[str], int]:
+    snap_errors = report.get("snapshot_errors")
+    rcpt_errors = report.get("receipt_errors")
+    corrupt_blobs = report.get("corrupt_blobs")
+    misplaced_blobs = report.get("misplaced_blobs")
+    orphaned_blobs = report.get("orphaned_blobs")
+    error_lines: list[str] = []
+    if isinstance(snap_errors, dict):
+        for sid, errs in sorted(snap_errors.items()):
+            error_lines.append(f"  - snapshot {sid}: {errs}")
+    if isinstance(rcpt_errors, dict):
+        for rid, err in sorted(rcpt_errors.items()):
+            error_lines.append(f"  - receipt {rid}: {err}")
+    if isinstance(corrupt_blobs, list):
+        error_lines.extend(f"  - corrupt blob: {item}" for item in corrupt_blobs)
+    if isinstance(misplaced_blobs, list):
+        error_lines.extend(f"  - misplaced blob: {item}" for item in misplaced_blobs)
+    orphan_count = len(orphaned_blobs) if isinstance(orphaned_blobs, list) else 0
+    return error_lines, orphan_count
+
+
 def _cmd_verify(args: argparse.Namespace, service: WorldChestService) -> _CommandResult:
+    if args.verify_all:
+        report = service.verify_vault()
+        error_lines, orphan_count = _format_vault_verify_lines(report)
+        snap_count = report.get("snapshot_count", 0)
+        blob_count = report.get("blob_count", 0)
+        if report.get("ok") is True:
+            text = (
+                f"Vault verified OK ({snap_count} snapshot(s), {blob_count} blob(s), "
+                f"{orphan_count} orphaned blob(s))."
+            )
+            return _CommandResult(exit_code=0, data=report, text=text)
+        summary = f"Vault failed integrity check ({len(error_lines)} issue(s))."
+        detail_lines = [summary, *error_lines, f"Orphaned blobs: {orphan_count}"]
+        return _CommandResult(
+            exit_code=4,
+            data=report,
+            text="\n".join(detail_lines),
+            error_type="IntegrityMismatchError",
+            error_message=summary,
+        )
+
     errors = service.verify_snapshot(args.snapshot)
     data: dict[str, object] = {
         "snapshot_id": args.snapshot,
@@ -366,7 +436,16 @@ def _cmd_import_mcworld(args: argparse.Namespace, service: WorldChestService) ->
 
 
 def _cmd_export_mcworld(args: argparse.Namespace, service: WorldChestService) -> _CommandResult:
-    output = service.export_mcworld(args.snapshot, args.world_id, Path(args.output))
+    target_version = (
+        BedrockVersion.parse(args.target_version) if args.target_version is not None else None
+    )
+    output = service.export_mcworld(
+        args.snapshot,
+        args.world_id,
+        Path(args.output),
+        target_version=target_version,
+        allow_version_override=args.allow_downgrade,
+    )
     data: dict[str, object] = {
         "snapshot_id": args.snapshot,
         "world_id": args.world_id,
@@ -556,9 +635,19 @@ def _register_vault_commands(
 
     _add_subparser(subparsers, "snapshots", "List stored snapshots newest-first.", common)
     verify_parser = _add_subparser(
-        subparsers, "verify", "Verify SHA-256, MD5, and size integrity of a snapshot.", common
+        subparsers,
+        "verify",
+        "Verify SHA-256, MD5, and size integrity of a snapshot or the whole vault.",
+        common,
     )
-    verify_parser.add_argument("--snapshot", required=True, help="Snapshot ID to verify.")
+    verify_group = verify_parser.add_mutually_exclusive_group(required=True)
+    verify_group.add_argument("--snapshot", help="Snapshot ID to verify.")
+    verify_group.add_argument(
+        "--all",
+        action="store_true",
+        dest="verify_all",
+        help="Verify all snapshots, receipts, and sharded blobs across the vault.",
+    )
     _add_subparser(subparsers, "receipts", "List restore receipts newest-first.", common)
 
 
@@ -599,6 +688,12 @@ def _register_transfer_commands(
     backup_parser.add_argument(
         "--source-version", help="Optional Bedrock version for --folder backups (e.g., 26.70)."
     )
+    backup_parser.add_argument(
+        "--world-id",
+        action="append",
+        dest="world_ids",
+        help="Limit backup to specific world ID(s) (repeatable).",
+    )
 
     import_parser = _add_subparser(
         subparsers, "import-mcworld", "Import a .mcworld archive into a new snapshot.", common
@@ -613,6 +708,15 @@ def _register_transfer_commands(
     export_parser.add_argument("--snapshot", required=True, help="Source snapshot ID.")
     export_parser.add_argument("--world-id", required=True, help="World directory ID to export.")
     export_parser.add_argument("--output", required=True, help="Destination .mcworld file path.")
+    export_parser.add_argument(
+        "--target-version",
+        help="Optional target Bedrock version for pre-export downgrade protection.",
+    )
+    export_parser.add_argument(
+        "--allow-downgrade",
+        action="store_true",
+        help="Allow exporting a world newer than --target-version.",
+    )
 
     restore_parser = _add_subparser(
         subparsers,

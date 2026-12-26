@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import secrets
+import stat
 import threading
 import weakref
 from collections.abc import Sequence
@@ -27,8 +28,11 @@ from worldchest.brand import (
 )
 from worldchest.domain.compatibility import (
     CompatibilityReport,
+    UnreadableWorldDir,
+    analyze_clutter,
     check_restore_compatibility,
     find_prunable_worlds,
+    is_blank_world_title,
 )
 from worldchest.domain.models import (
     BedrockVersion,
@@ -43,6 +47,7 @@ from worldchest.domain.models import (
     WorldChestError,
     WorldMetadata,
 )
+from worldchest.domain.nbt import extract_world_metadata, parse_bedrock_level_dat
 from worldchest.vault.store import VaultStore
 
 _MAX_RECEIPT_LABEL_LEN = 200
@@ -80,6 +85,47 @@ def _destination_lock(target_kind: str, target: str) -> threading.Lock:
             lock = threading.Lock()
             _DESTINATION_LOCKS[key] = lock
         return lock
+
+
+def _extract_worlds_from_mapping(
+    files: dict[str, bytes],
+) -> tuple[list[WorldMetadata], list[UnreadableWorldDir], set[str]]:
+    grouped: dict[str, dict[str, bytes]] = {}
+    for rel_path, content in files.items():
+        parts = rel_path.split("/")
+        if len(parts) >= 3 and parts[0].lower() == "minecraftworlds":
+            grouped.setdefault(parts[1], {})["/".join(parts[2:])] = content
+    worlds: list[WorldMetadata] = []
+    unreadable: list[UnreadableWorldDir] = []
+    blank_ids: set[str] = set()
+    for world_id, inner in sorted(grouped.items()):
+        total_bytes = sum(len(payload) for payload in inner.values())
+        level_bytes = inner.get("level.dat")
+        if level_bytes is None:
+            unreadable.append(
+                UnreadableWorldDir(
+                    world_id=world_id,
+                    reason="missing_level_dat",
+                    detail="Missing level.dat",
+                    total_bytes=total_bytes,
+                )
+            )
+            continue
+        try:
+            parsed = parse_bedrock_level_dat(level_bytes)
+            worlds.append(extract_world_metadata(world_id, inner))
+            if is_blank_world_title(parsed, inner.get("levelname.txt")):
+                blank_ids.add(world_id)
+        except (WorldChestError, ValueError) as exc:
+            unreadable.append(
+                UnreadableWorldDir(
+                    world_id=world_id,
+                    reason="corrupt_level_dat",
+                    detail=str(exc),
+                    total_bytes=total_bytes,
+                )
+            )
+    return worlds, unreadable, blank_ids
 
 
 def _timestamp_tag() -> str:
@@ -163,8 +209,13 @@ class WorldChestService:
     def scan_source(self, *, source_kind: str, source_path_or_serial: str) -> dict[str, object]:
         """Inspect worlds in a folder or Android device without writing a snapshot."""
         self.vault.consent.require_consent()
-        worlds = self._read_worlds_for_scan(source_kind, source_path_or_serial)
+        worlds, unreadable, skipped, blank_ids = self._inspect_source_for_scan(
+            source_kind, source_path_or_serial
+        )
         prunable = find_prunable_worlds(worlds)
+        clutter = analyze_clutter(
+            worlds, unreadable_worlds=unreadable, blank_name_world_ids=blank_ids
+        )
         return {
             "source_kind": source_kind,
             "source_label": source_path_or_serial,
@@ -172,29 +223,68 @@ class WorldChestService:
             "worlds": [world.to_dict() for world in worlds],
             "prunable_world_ids": [world.world_id for world in prunable],
             "prunable_bytes": sum(world.total_bytes for world in prunable),
+            "clutter": [finding.to_dict() for finding in clutter],
+            "clutter_count": len(clutter),
+            "unreadable_worlds": [item.to_dict() for item in unreadable],
+            "skipped_by_category": skipped,
         }
 
-    def _read_worlds_for_scan(
+    def _inspect_source_for_scan(
         self, source_kind: str, source_path_or_serial: str
-    ) -> list[WorldMetadata]:
+    ) -> tuple[
+        list[WorldMetadata],
+        list[UnreadableWorldDir],
+        dict[str, dict[str, object]],
+        set[str],
+    ]:
         if source_kind == "folder":
-            return self.filesystem.list_worlds_in_dir(Path(source_path_or_serial))
+            root = Path(source_path_or_serial)
+            worlds, unreadable, skipped = self.filesystem.inspect_worlds_in_dir(root)
+            blank_ids = self._find_blank_title_worlds_in_dir(root, worlds)
+            return worlds, unreadable, skipped, blank_ids
         if source_kind == "adb":
             self._require_adb_device_ready(source_path_or_serial, action="scan")
-            files = self.adb.pull_com_mojang_files(source_path_or_serial, include_media=False)
-            grouped: dict[str, dict[str, bytes]] = {}
-            for rel_path, content in files.items():
-                parts = rel_path.split("/")
-                if len(parts) >= 3 and parts[0].lower() == "minecraftworlds":
-                    grouped.setdefault(parts[1], {})["/".join(parts[2:])] = content
-            from worldchest.domain.nbt import extract_world_metadata
-
-            return [
-                extract_world_metadata(world_id, inner)
-                for world_id, inner in sorted(grouped.items())
-                if "level.dat" in inner
-            ]
+            files, skipped = self.adb.pull_com_mojang_with_telemetry(
+                source_path_or_serial, include_media=False
+            )
+            worlds, unreadable, blank_ids = _extract_worlds_from_mapping(files)
+            return worlds, unreadable, skipped, blank_ids
         raise WorldChestError(f"Unsupported scan source kind: {source_kind!r}")
+
+    @staticmethod
+    def _read_metadata_file_safe(path: Path) -> bytes:
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(path, flags)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise WorldChestError(f"Refusing non-regular metadata file: {path}")
+            with os.fdopen(fd, "rb") as handle:
+                fd = -1
+                return handle.read()
+        finally:
+            if fd >= 0:
+                os.close(fd)
+
+    def _find_blank_title_worlds_in_dir(
+        self, root: Path, worlds: Sequence[WorldMetadata]
+    ) -> set[str]:
+        candidates = {world.world_id for world in worlds if world.level_name == world.world_id}
+        if not candidates:
+            return set()
+        kept_paths, _unreadable, _skipped = self.filesystem.inspect_com_mojang_dir(
+            root, include_media=False
+        )
+        blank_ids: set[str] = set()
+        for world_id in sorted(candidates):
+            level_path = kept_paths.get(f"minecraftWorlds/{world_id}/level.dat")
+            if level_path is None:
+                continue
+            parsed = parse_bedrock_level_dat(self._read_metadata_file_safe(level_path))
+            name_path = kept_paths.get(f"minecraftWorlds/{world_id}/levelname.txt")
+            sibling = self._read_metadata_file_safe(name_path) if name_path is not None else None
+            if is_blank_world_title(parsed, sibling):
+                blank_ids.add(world_id)
+        return blank_ids
 
     def backup_from_folder(
         self,
@@ -203,21 +293,30 @@ class WorldChestService:
         note: str = "",
         include_media: bool = False,
         source_version: BedrockVersion | None = None,
+        world_ids: Sequence[str] | None = None,
     ) -> SnapshotManifest:
         """Create a deduplicated snapshot from a local or parent-synced com.mojang folder."""
         self.vault.consent.require_consent()
-        files = self.filesystem.scan_com_mojang_dir(source_dir, include_media=include_media)
-        return self.vault.create_snapshot(
-            files,
+        kept_paths, _unreadable, _skipped = self.filesystem.inspect_com_mojang_dir(
+            source_dir, include_media=include_media
+        )
+        return self.vault.create_snapshot_from_paths(
+            kept_paths,
             source_kind="folder",
             source_label=str(source_dir),
             source_game_version=source_version,
             note=note,
             include_media=include_media,
+            world_ids=world_ids,
         )
 
     def backup_from_adb(
-        self, serial: str, *, note: str = "", include_media: bool = False
+        self,
+        serial: str,
+        *,
+        note: str = "",
+        include_media: bool = False,
+        world_ids: Sequence[str] | None = None,
     ) -> SnapshotManifest:
         """Stream worlds from an Android device over ADB into a deduplicated snapshot."""
         self.vault.consent.require_consent()
@@ -230,6 +329,7 @@ class WorldChestService:
             source_game_version=diagnosis.minecraft_version,
             note=note,
             include_media=include_media,
+            world_ids=world_ids,
         )
 
     def import_mcworld(
@@ -265,14 +365,32 @@ class WorldChestService:
             include_media=False,
         )
 
-    def export_mcworld(self, snapshot_id: str, world_id: str, output_path: Path) -> Path:
+    def export_mcworld(
+        self,
+        snapshot_id: str,
+        world_id: str,
+        output_path: Path,
+        *,
+        target_version: BedrockVersion | None = None,
+        allow_version_override: bool = False,
+    ) -> Path:
         """Export a single world from a verified snapshot as a .mcworld archive."""
         self.vault.consent.require_consent()
         manifest = self.vault.get_snapshot(snapshot_id)
-        if world_id not in {world.world_id for world in manifest.worlds}:
+        worlds_by_id = {world.world_id: world for world in manifest.worlds}
+        world_meta = worlds_by_id.get(world_id)
+        if world_meta is None:
             raise SnapshotNotFoundError(f"World {world_id!r} not found in snapshot {snapshot_id!r}")
+        if target_version is not None:
+            report = check_restore_compatibility([world_meta], target_version)
+            if not report.compatible and not allow_version_override:
+                messages = "; ".join(issue.message for issue in report.issues)
+                raise VersionIncompatibleError(messages)
         files = self.vault.materialize_snapshot_files(
-            snapshot_id, world_ids=[world_id], include_media=False
+            snapshot_id,
+            world_ids=[world_id],
+            include_media=False,
+            manifest=manifest,
         )
         return export_world_to_mcworld(files, world_id, output_path)
 
@@ -287,6 +405,10 @@ class WorldChestService:
     def verify_snapshot(self, snapshot_id: str) -> list[str]:
         """Verify SHA-256, MD5, and size integrity of every blob in a snapshot."""
         return self.vault.verify_snapshot_integrity(snapshot_id)
+
+    def verify_vault(self) -> dict[str, object]:
+        """Verify all snapshots, receipts, and sharded blobs across the vault."""
+        return self.vault.verify_vault_integrity()
 
     @staticmethod
     def compatibility_warnings(report: CompatibilityReport) -> list[str]:
@@ -315,6 +437,7 @@ class WorldChestService:
         target_version: BedrockVersion | None = None,
         allow_version_override: bool = False,
         verify_integrity: bool = True,
+        include_media: bool | None = None,
     ) -> RestoreReceipt:
         """Restore or rewind a snapshot non-destructively after integrity and version checks."""
         receipt, _report = self.restore_snapshot_with_report(
@@ -325,6 +448,7 @@ class WorldChestService:
             target_version=target_version,
             allow_version_override=allow_version_override,
             verify_integrity=verify_integrity,
+            include_media=include_media,
         )
         return receipt
 
@@ -338,12 +462,13 @@ class WorldChestService:
         target_version: BedrockVersion | None = None,
         allow_version_override: bool = False,
         verify_integrity: bool = True,
+        include_media: bool | None = None,
     ) -> tuple[RestoreReceipt, CompatibilityReport]:
         """Restore a snapshot and return both its receipt and compatibility report."""
         self.vault.consent.require_consent()
         manifest = self.vault.get_snapshot(snapshot_id)
         if verify_integrity:
-            integrity_errors = self.vault.verify_snapshot_integrity(snapshot_id)
+            integrity_errors = self.vault.verify_snapshot_integrity(snapshot_id, _manifest=manifest)
             if integrity_errors:
                 raise IntegrityMismatchError(
                     f"Snapshot {snapshot_id!r} failed integrity check: "
@@ -366,12 +491,13 @@ class WorldChestService:
             )
 
         selected_ids = [world.world_id for world in selected_worlds]
-        include_media = world_ids is None
+        effective_include_media = (world_ids is None) if include_media is None else include_media
         files = self.vault.materialize_snapshot_files(
             snapshot_id,
             world_ids=selected_ids if world_ids is not None else None,
-            include_media=include_media,
+            include_media=effective_include_media,
             verify_integrity=False,
+            manifest=manifest,
         )
         tag = _timestamp_tag()
         with _destination_lock(target_kind, target_path_or_serial):
@@ -389,6 +515,7 @@ class WorldChestService:
                 target_game_version=effective_target_version,
                 world_ids=selected_ids,
                 staged_backup_path=staged_backup_path,
+                _consent_verified=True,
             )
         return receipt, report
 
