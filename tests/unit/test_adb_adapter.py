@@ -695,6 +695,26 @@ def test_adb_carbon_hardening_fixes() -> None:
         )
     assert root_sym_dev.temp_files == {}
 
+    verify_sym_dev = FakeAdbDevice(
+        serial="S24_VSYM",
+        staged_games_dirs={
+            f"{REMOTE_FILES_DIR}/games_pre_worldchest_vsym": {
+                "minecraftWorlds/W1/level.dat": _encode_level_dat("W1"),
+            }
+        },
+        staged_symlinks={
+            f"{REMOTE_FILES_DIR}/games_pre_worldchest_vsym/com.mojang/minecraftWorlds"
+        },
+        files={"minecraftWorlds/W1/level.dat": _encode_level_dat("W1")},
+    )
+    with pytest.raises(DeviceAccessError, match="Verifying preserved worlds"):
+        AdbDeviceAdapter(FakeAdbRunner([verify_sym_dev]))._verify_remote_restored_worlds(
+            "S24_VSYM",
+            expected_world_ids={"W1"},
+            staged_path=f"{REMOTE_FILES_DIR}/games_pre_worldchest_vsym",
+            preserve_unselected=True,
+        )
+
     # 6. Whitespace preserved in _parse_world_listing
     from worldchest.adapters.adb import _parse_world_listing
 

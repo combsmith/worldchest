@@ -418,6 +418,9 @@ class FakeAdbRunner:
         glob_raw = for_part.removeprefix("for d in ").split("; do ", 1)[0].strip()
         staged_worlds = shlex.split(glob_raw)[0].removesuffix("/*")
         staged_root = staged_worlds.removesuffix("/com.mojang/minecraftWorlds")
+        for target in (staged_root, f"{staged_root}/com.mojang", staged_worlds):
+            if target in device.staged_symlinks:
+                return AdbCommandResult(1, b"", b"Refusing symlinked staged root\n")
         source_files = device.staged_games_dirs.get(staged_root)
         if source_files is None:
             return AdbCommandResult(0, b"", b"")
@@ -952,9 +955,11 @@ class AdbDeviceAdapter:
                 ' if [ -d "$d" ]; then if [ ! -L "$d" ]; then'
                 " printf '%s\\n' \"${d##*/}\"; fi; fi; done"
             )
-            staged_res = self._runner.run(["-s", valid_serial, "shell", list_dirs_cmd])
-            if staged_res.returncode == 0:
-                required_ids.update(_parse_world_listing(staged_res.stdout))
+            staged_res = self._run_checked(
+                ["-s", valid_serial, "shell", list_dirs_cmd],
+                context=f"Verifying preserved worlds on {valid_serial}",
+            )
+            required_ids.update(_parse_world_listing(staged_res.stdout))
         if restored_ids != required_ids:
             raise DeviceAccessError(
                 f"Restore verification mismatch on {valid_serial}: "
