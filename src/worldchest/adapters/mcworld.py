@@ -315,7 +315,7 @@ def import_mcworld_bytes(
 
 
 def _open_regular_archive_fd(archive_path: Path) -> int:
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         return os.open(archive_path, flags)
     except OSError as exc:

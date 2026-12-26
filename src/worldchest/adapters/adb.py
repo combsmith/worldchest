@@ -363,7 +363,7 @@ class FakeAdbRunner:
             return AdbCommandResult(0, b"", b"")
         if command.startswith("ls -1 "):
             return self._handle_ls_dir(device, command.removeprefix("ls -1 ").strip())
-        if command.startswith("for d in ") and "printf " in command:
+        if "for d in " in command and "printf " in command:
             return self._handle_list_staged_world_dirs(device, command)
         if command.startswith("rm -f "):
             target = shlex.split(command)[2]
@@ -414,7 +414,8 @@ class FakeAdbRunner:
     def _handle_list_staged_world_dirs(
         self, device: FakeAdbDevice, command: str
     ) -> AdbCommandResult:
-        glob_raw = command.removeprefix("for d in ").split("; do ", 1)[0].strip()
+        for_part = command[command.index("for d in ") :]
+        glob_raw = for_part.removeprefix("for d in ").split("; do ", 1)[0].strip()
         staged_worlds = shlex.split(glob_raw)[0].removesuffix("/*")
         staged_root = staged_worlds.removesuffix("/com.mojang/minecraftWorlds")
         source_files = device.staged_games_dirs.get(staged_root)
@@ -444,6 +445,8 @@ class FakeAdbRunner:
     def _exec_pipeline_step(self, device: FakeAdbDevice, step: str) -> AdbCommandResult:
         if step.startswith("if [ -e "):
             return self._exec_stage_collision_check(device, step)
+        if step.startswith("if [ -L "):
+            return self._exec_staged_root_symlink_check(device, step)
         if step.startswith("if [ -d ") and " mv " in step:
             return self._exec_staged_mv(device, step)
         if step.startswith("if [ -d ") and "cp -R -- " in step:
@@ -483,6 +486,13 @@ class FakeAdbRunner:
         staged_path = shlex.split(staged_raw)[0]
         if staged_path in device.staged_games_dirs:
             return AdbCommandResult(1, b"", b"Staged backup already exists\n")
+        return AdbCommandResult(0, b"", b"")
+
+    def _exec_staged_root_symlink_check(self, device: FakeAdbDevice, step: str) -> AdbCommandResult:
+        target_raw = step.removeprefix("if [ -L ").split(" ]; then ", 1)[0]
+        target_path = shlex.split(target_raw)[0]
+        if target_path in device.staged_symlinks:
+            return AdbCommandResult(1, b"", b"Refusing symlinked staged root\n")
         return AdbCommandResult(0, b"", b"")
 
     def _exec_staged_mv(self, device: FakeAdbDevice, step: str) -> AdbCommandResult:
@@ -664,8 +674,14 @@ def _build_stage_script(
     q_tar = shlex.quote(remote_tar)
     preserve_step = ""
     if preserve_unselected:
+        q_staged_com_mojang = shlex.quote(f"{staged_path}/com.mojang")
         q_staged_worlds = shlex.quote(f"{staged_path}/com.mojang/minecraftWorlds")
         preserve_step = (
+            f' && if [ -L {q_staged} ]; then echo "Refusing symlinked staged dir" >&2; exit 1; fi'
+            f" && if [ -L {q_staged_com_mojang} ]; then"
+            ' echo "Refusing symlinked staged com.mojang" >&2; exit 1; fi'
+            f" && if [ -L {q_staged_worlds} ]; then"
+            ' echo "Refusing symlinked staged minecraftWorlds" >&2; exit 1; fi'
             f" && if [ -d {q_staged_worlds} ]; then for d in {q_staged_worlds}/*; do"
             ' if [ -L "$d" ]; then echo "Refusing symlink in staged world" >&2; exit 1; fi;'
             ' if [ -d "$d" ]; then'
@@ -925,8 +941,13 @@ class AdbDeviceAdapter:
         restored_ids = set(_parse_world_listing(ls_res.stdout))
         required_ids = set(expected_world_ids)
         if preserve_unselected and staged_path is not None:
+            q_staged = shlex.quote(staged_path)
+            q_staged_com_mojang = shlex.quote(f"{staged_path}/com.mojang")
             q_staged_worlds = shlex.quote(f"{staged_path}/com.mojang/minecraftWorlds")
             list_dirs_cmd = (
+                f"if [ -L {q_staged} ]; then exit 1; fi; "
+                f"if [ -L {q_staged_com_mojang} ]; then exit 1; fi; "
+                f"if [ -L {q_staged_worlds} ]; then exit 1; fi; "
                 f"for d in {q_staged_worlds}/*; do"
                 ' if [ -d "$d" ]; then if [ ! -L "$d" ]; then'
                 " printf '%s\\n' \"${d##*/}\"; fi; fi; done"

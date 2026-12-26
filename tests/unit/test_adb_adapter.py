@@ -678,6 +678,23 @@ def test_adb_carbon_hardening_fixes() -> None:
         )
     assert sym_dev.temp_files == {}
 
+    root_sym_dev = FakeAdbDevice(
+        serial="S24_RSYM",
+        games_locked_owner_only=True,
+        files={"minecraftWorlds/W1/level.dat": _encode_level_dat("W1")},
+        staged_symlinks={
+            f"{REMOTE_FILES_DIR}/games_pre_worldchest_rsym/com.mojang/minecraftWorlds"
+        },
+    )
+    with pytest.raises(DeviceAccessError, match="symlink"):
+        AdbDeviceAdapter(FakeAdbRunner([root_sym_dev])).restore_worlds_android15_safe(
+            "S24_RSYM",
+            {"minecraftWorlds/W1/level.dat": _encode_level_dat("W1")},
+            timestamp_tag="rsym",
+            preserve_unselected=True,
+        )
+    assert root_sym_dev.temp_files == {}
+
     # 6. Whitespace preserved in _parse_world_listing
     from worldchest.adapters.adb import _parse_world_listing
 

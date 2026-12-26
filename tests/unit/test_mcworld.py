@@ -329,6 +329,12 @@ def test_read_mcworld_archive_rejects_missing_directory_and_symlink(tmp_path: Pa
     with pytest.raises(UnsafeArchiveError, match="symlink"):
         read_mcworld_archive(link)
 
+    if hasattr(os, "mkfifo"):
+        fifo = tmp_path / "pipe.mcworld"
+        os.mkfifo(fifo)
+        with pytest.raises(UnsafeArchiveError, match="regular file"):
+            read_mcworld_archive(fifo)
+
 
 def test_export_world_to_mcworld_round_trips_and_writes_atomically(tmp_path: Path) -> None:
     level_dat = _encode_level_dat("Exported Village")
