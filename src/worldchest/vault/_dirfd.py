@@ -223,6 +223,12 @@ def read_bounded_regular_file_at(
     return data if len(data) <= max_bytes else None
 
 
+def stat_regular_file_size_at(handle: DirHandle, filename: str, *, display_path: str = "") -> int:
+    """Open a regular file without following symlinks and return its fstat byte size."""
+    with _open_regular_read_at(handle, filename, display_path=display_path) as stream:
+        return os.fstat(stream.fileno()).st_size
+
+
 def read_regular_file_stat_and_hashes_at(
     handle: DirHandle,
     filename: str,

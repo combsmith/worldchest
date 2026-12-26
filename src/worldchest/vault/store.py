@@ -179,6 +179,28 @@ def _is_manifest_world_blank(
     return is_blank_world_title(parsed, levelname_bytes)
 
 
+def _verify_oversized_blob_entry_at(blobs_fd: _dirfd.DirHandle, entry: SnapshotFileEntry) -> None:
+    try:
+        shard_fd = _dirfd.open_subdir_fd(blobs_fd, entry.content_hash[:2])
+        try:
+            disk_size = _dirfd.stat_regular_file_size_at(
+                shard_fd,
+                entry.content_hash,
+                display_path=f"{entry.content_hash[:2]}/{entry.content_hash}",
+            )
+        finally:
+            _dirfd.close_dir_handle(shard_fd)
+    except OSError as exc:
+        raise IntegrityMismatchError(
+            f"Stored metadata blob for {entry.relative_path!r} could not be read: {exc}"
+        ) from exc
+    if disk_size != entry.size_bytes:
+        raise IntegrityMismatchError(
+            f"Stored metadata blob for {entry.relative_path!r} size mismatch "
+            f"(expected {entry.size_bytes}, got {disk_size})"
+        )
+
+
 def _is_manifest_level_dat_corrupt(
     blobs_fd: _dirfd.DirHandle, meta_entries: Mapping[str, SnapshotFileEntry]
 ) -> bool:
@@ -186,7 +208,7 @@ def _is_manifest_level_dat_corrupt(
     if level_entry is None:
         return False
     if level_entry.size_bytes > _MAX_LEVEL_DAT_BYTES:
-        # Metadata beyond the parser's maximum size cannot be a valid level.dat.
+        _verify_oversized_blob_entry_at(blobs_fd, level_entry)
         return True
     try:
         level_bytes = _read_bounded_blob_entry_at(blobs_fd, level_entry, _MAX_LEVEL_DAT_BYTES)
@@ -194,8 +216,14 @@ def _is_manifest_level_dat_corrupt(
         raise IntegrityMismatchError(
             f"Stored metadata blob for {level_entry.relative_path!r} could not be read: {exc}"
         ) from exc
-    if level_bytes is None:
-        return False
+    if (
+        level_bytes is None
+        or len(level_bytes) != level_entry.size_bytes
+        or hashlib.sha256(level_bytes).hexdigest() != level_entry.content_hash
+    ):
+        raise IntegrityMismatchError(
+            f"Stored metadata blob for {level_entry.relative_path!r} failed size/hash verification"
+        )
     try:
         parse_bedrock_level_dat(level_bytes)
     except (WorldChestError, ValueError):
@@ -542,13 +570,17 @@ class VaultStore:
             for world in manifest.worlds
             if world.min_compatible_version is None and world.last_opened_version is None
         }
-        return self._scan_manifest_worlds(manifest, candidates, _is_manifest_level_dat_corrupt)
+        return self._scan_manifest_worlds(
+            manifest, candidates, _is_manifest_level_dat_corrupt, require_blobs=True
+        )
 
     def _scan_manifest_worlds(
         self,
         manifest: SnapshotManifest,
         candidates: set[str],
         check: Callable[[_dirfd.DirHandle, Mapping[str, SnapshotFileEntry]], bool],
+        *,
+        require_blobs: bool = False,
     ) -> set[str]:
         meta_by_world: dict[str, dict[str, SnapshotFileEntry]] = {}
         for entry in manifest.files:
@@ -564,6 +596,10 @@ class VaultStore:
             if isinstance(blobs_fd, str):
                 raise UnsafeArchiveError(blobs_fd)
             if blobs_fd is None:
+                if require_blobs:
+                    raise IntegrityMismatchError(
+                        f"Stored metadata blobs directory is missing: {self._blobs_dir}"
+                    )
                 return matched
             try:
                 for world_id, meta_entries in meta_by_world.items():

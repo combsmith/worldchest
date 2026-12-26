@@ -845,3 +845,39 @@ def test_find_corrupt_level_dat_world_ids_flags_oversized_level_dat(tmp_path: Pa
         source_label="t",
     )
     assert store.find_corrupt_level_dat_world_ids(snap) == {"w_big"}
+
+    # Size mismatch, missing blob, and symlink on oversized blob must still fail loud.
+    big_entry = next(e for e in snap.files if e.relative_path.endswith("w_big/level.dat"))
+    big_blob = store.blob_path(big_entry.content_hash)
+    big_blob.write_bytes(b"short")
+    with pytest.raises(IntegrityMismatchError, match="size mismatch"):
+        store.find_corrupt_level_dat_world_ids(snap)
+    big_blob.unlink()
+    with pytest.raises(IntegrityMismatchError, match="could not be read"):
+        store.find_corrupt_level_dat_world_ids(snap)
+    outside = tmp_path / "outside_big.dat"
+    outside.write_bytes(oversized)
+    big_blob.symlink_to(outside)
+    with pytest.raises(UnsafeArchiveError, match="symlink"):
+        store.find_corrupt_level_dat_world_ids(snap)
+    big_blob.unlink()
+
+    # Corrupt-candidate blob tampered (expanded/hash mismatch) fails loud.
+    tamper_store = _make_consented_store(tmp_path / "tamper")
+    tamper_snap = tamper_store.create_snapshot(
+        {"minecraftWorlds/w_bad/level.dat": b"corrupt"},
+        source_kind="folder",
+        source_label="t",
+    )
+    bad_entry = next(e for e in tamper_snap.files if e.relative_path.endswith("w_bad/level.dat"))
+    bad_blob = tamper_store.blob_path(bad_entry.content_hash)
+    bad_blob.write_bytes(b"different-bytes")
+    with pytest.raises(IntegrityMismatchError, match="size/hash verification"):
+        tamper_store.find_corrupt_level_dat_world_ids(tamper_snap)
+
+    # Missing vault/blobs directory itself fails loud for find_corrupt_level_dat_world_ids.
+    bad_blob.unlink()
+    bad_blob.parent.rmdir()
+    (tamper_store.vault_dir / "blobs").rmdir()
+    with pytest.raises(IntegrityMismatchError, match="blobs directory is missing"):
+        tamper_store.find_corrupt_level_dat_world_ids(tamper_snap)
