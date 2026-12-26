@@ -39,7 +39,7 @@ Check on the household iPad or iPhone whether `On My iPad/iPhone > Minecraft > g
 
 ## 3. Cross-Version Newer-to-Older Check & POC NBT Desk Read (`#63`, `CL-05(b),(c)`)
 
-Checks downgrade compatibility ahead of Bedrock `27.0` (`Compact Block Storage` previewed in `27.0.22`, Q1 2027). Implemented in `WorldChest v0.1.0` as `FR-04` (`level.dat` NBT parser) and `FR-13` (`MinimumCompatibleClientVersion` pre-restore guard).
+Checks downgrade compatibility ahead of Bedrock `27.0` (`Compact Block Storage` previewed in `27.0.22`, Q1 2027). Specified for `WorldChest v0.1.0` (`status: ready-for-dev`) as `FR-04` (`level.dat` NBT parser) and `FR-13` (`MinimumCompatibleClientVersion` pre-restore guard).
 
 | Check Item | Method | Result | Notes |
 |---|---|---|---|
@@ -50,7 +50,7 @@ Checks downgrade compatibility ahead of Bedrock `27.0` (`Compact Block Storage` 
 
 ## 4. `ALLOW_BACKUP` & Google One Device-Backup Check (`CL-09`, `#46`)
 
-10-minute factual desk/ADB check verifying what Android cloud Auto Backup (25 MB app cap) and device-to-device (D2D) transfer actually carry for `com.mojang.minecraftpe` before finalizing `EFR-1` Fake-Door positioning copy. Automated detection is also implemented in `WorldChest v0.1.0` (`FR-11` `worldchest doctor`).
+10-minute factual desk/ADB check verifying what Android cloud Auto Backup (25 MB app cap) and device-to-device (D2D) transfer actually carry for `com.mojang.minecraftpe` before finalizing `EFR-1` Fake-Door positioning copy. Automated detection is specified for `WorldChest v0.1.0` (`status: ready-for-dev`, `FR-11` `worldchest doctor`).
 
 ### Commands to Run (Owner, Android 15 Device Connected)
 
@@ -73,5 +73,5 @@ adb shell dumpsys package com.mojang.minecraftpe | grep -E "flags=|pkgFlags=|ALL
 ## 5. Summary Roll-Up (Update `brief.md §6` Row 3 After Execution)
 
 - **Physical device runs executed as of `2026-12-25`:** `0` (`[PENDING PHYSICAL DEVICE RUN]`)
-- **Automated coverage note:** `WorldChest v0.1.0` provides unit-tested `.mcworld` import/export (`FR-09`), binary `level.dat` NBT parsing (`FR-04`), downgrade blocking (`FR-13`), and `ALLOW_BACKUP` flag parsing (`FR-11`) — none of which substitute for the physical Android 15 + iOS device run recorded here.
+- **Automated coverage note:** Planned unit-tested coverage in `WorldChest v0.1.0` (`status: ready-for-dev`) covers `.mcworld` import/export (`FR-09`), binary `level.dat` NBT parsing (`FR-04`), downgrade blocking (`FR-13`), and `ALLOW_BACKUP` flag parsing (`FR-11`) — none of which substitute for the physical Android 15 + iOS device run recorded here.
 - **`brief.md §6` row 3 updated?** `[PENDING PHYSICAL DEVICE RUN]`

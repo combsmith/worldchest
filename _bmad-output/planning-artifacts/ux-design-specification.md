@@ -80,7 +80,7 @@ Required on **every** view and state (setup gate, active workspace, empty states
 
 **Goal:** Ensure an adult parent/guardian explicitly acknowledges local-only storage, encryption responsibility, and parent-only operation before any world data is accessed.
 
-1. Parent launches `worldchest web` (opens `http://127.0.0.1:<port>`) and sees the permanent disclaimer banner, brand header, and the **Adult Setup & Vault** card (`data-testid="consent-form"`).
+1. Parent launches `worldchest serve` (opens `http://127.0.0.1:<port>`) and sees the permanent disclaimer banner, brand header, and the **Adult Setup & Vault** card (`data-testid="consent-form"`).
 2. Reassurance bullets state plainly: *"Your worlds stay on this computer"*, *"CombSmith never receives your files or any child's information"*, *"Backups leave out Marketplace/add-on files and crash-prone cache files"*.
 3. OS encryption guidance card prompts parent to confirm their storage choice:
    - `os_managed` (recommended): macOS FileVault, Windows BitLocker, or Linux LUKS enabled.
@@ -89,7 +89,7 @@ Required on **every** view and state (setup gate, active workspace, empty states
 4. Parent checks two required boxes:
    - *"I am an adult parent or guardian (not a child)."*
    - *"I understand WorldChest stores backups locally in the folder I choose and sends nothing to CombSmith."*
-5. Parent clicks **Save & Continue** (`POST /api/consent`). Inline confirmation appears in an `aria-live="polite"` status region, and the main Backup, Devices, Snapshots, and Receipts tabs unlock. Attempting to trigger `/api/backup`, `/api/mcworld/import`, or `/api/restore` before step 5 fails cleanly with an accessible prompt focusing the consent card.
+5. Parent clicks **Save & Continue** (`data-testid="grant-consent-btn"`, `POST /api/consent`), or can later click **Revoke Consent** (`data-testid="revoke-consent-btn"`, `POST /api/consent` with `{"revoke": true}`). Inline confirmation appears in an `aria-live="polite"` status region, and the main Backup, Devices, Snapshots, and Receipts tabs unlock. Attempting to trigger `/api/scan`, `/api/backup`, `/api/mcworld/import`, `/api/snapshots/{id}/worlds/{world_id}/mcworld`, or `/api/restore` before step 5 (or after revoking consent) fails cleanly with `403` and an accessible prompt focusing the consent card.
 
 ### Flow 2: Guided Device Diagnostics & Wireless Pairing
 
@@ -138,7 +138,7 @@ Required on **every** view and state (setup gate, active workspace, empty states
 4. Clicking **Restore Selected Worlds** calls `POST /api/restore`. If any selected world is `incompatible` and override is unchecked, server returns `409 Conflict`, and UI presents a calm warning dialog explaining why the world was held back with two options:
    - **Skip incompatible world(s) and restore the rest** (recommended default).
    - **Explicitly override risk** (checkbox with clear *"This world may crash or fail to open on an older version"* text).
-5. All restores are **non-destructive**: existing world IDs on the target are never overwritten (conflicts receive a safe unique folder ID and are noted in the receipt), and Android 14/15 `fuse-bpf` pre-creation runs invisibly behind the scenes. Each world also exposes a **Download `.mcworld`** link for single-world fallback (`GET /api/snapshots/{id}/worlds/{world_id}/mcworld`).
+5. All restores are **non-destructive**: any pre-existing worlds directory is rotated to a timestamped backup folder (`<dir>_pre_worldchest_<timestamp>` locally, or `files/games_pre_worldchest_<timestamp>` over ADB) and recorded as `staged_backup_path` in the receipt; existing data is never deleted (`rm -rf`), and Android 14/15 `am force-stop`, `fuse-bpf` directory creation, safe `./<world_id>` extraction, and `chmod -R g+rwX` run invisibly behind the scenes. Each world also exposes a **Download `.mcworld`** link for single-world fallback (`GET /api/snapshots/{id}/worlds/{world_id}/mcworld`).
 
 ### Flow 5: Rewind & Criterion `(c)` In-Game Load Confirmation Checklist
 
@@ -148,11 +148,9 @@ Required on **every** view and state (setup gate, active workspace, empty states
 2. After restore completes, the UI scrolls smoothly (if motion allowed) to **Restore Receipts & Load Check** (`data-testid="load-verification-list"`).
 3. Receipt header distinctly separates two facts:
    - Badge 1: **Checksums & inventory match** (`SHA-256 + MD5 OK`) — does *not* complete verification.
-   - Badge 2: **In-game check status:** `Waiting for you to open worlds in Minecraft` (`pending_in_game_check`) → changes to `All worlds confirmed loading` (`verified`) only when every restored world is marked **Loaded OK**.
-4. Checklist table lists every restored world (`source_world_id` → `restored_world_id`, `level_name`), with accessible controls:
-   - **Loaded OK** radio/button
-   - **Failed to load** radio/button (reveals plain optional note field to record error message for support at `support@combsmith.com`)
-5. Parent clicks **Save Load Check** (`POST /api/receipts/{id}/confirm-load`), persisting the durable receipt (`receipts/<id>.json`). If any world is marked `failed`, status highlights `failed` with next steps to rewind to an earlier snapshot or contact `support@combsmith.com`.
+   - Badge 2: **In-game check status:** `Waiting for you to open worlds in Minecraft` (`verified_world_ids` incomplete) → changes to `All worlds confirmed loading` only when every restored `world_id` is checked and saved in `verified_world_ids`.
+4. Checklist table lists every restored world (`world_id`) and `staged_backup_path`, with accessible per-world confirmation checkboxes (`Loaded OK`).
+5. Parent clicks **Save Load Check** (`data-testid="confirm-load-btn"`, `POST /api/receipts/{id}/confirm-load` with `{"verified_world_ids": [...]}`), persisting the durable receipt (`receipts/<id>.json`). If any world fails to open, leave it unchecked, rewind to an earlier snapshot, or contact `support@combsmith.com`.
 
 ---
 
@@ -179,22 +177,26 @@ Every E2E test selector below is a stable contract shared between `src/worldches
 |---|---|---|
 | `official-disclaimer` | Persistent top compliance banner | Verifies full Mojang disclaimer text is rendered on every load |
 | `publisher-footer` | Persistent footer element | Verifies `CombSmith LLC` and `support@combsmith.com` are visible |
-| `consent-form` | Adult consent & vault setup form | Drives Flow 1 adult confirmation & encryption mode selection |
-| `consent-adult-checkbox` | Checkbox inside `consent-form` | Adult parent/guardian confirmation toggle |
+| `status-live-region` | `aria-live="polite"` status banner | Announces scan, backup, verify, restore, and save confirmations |
+| `status-summary` | Vault & consent summary card | Displays initialization status, consent state, and storage metrics |
+| `consent-form` | Adult consent & vault setup form | Drives Flow 1 adult confirmation & revocation |
+| `guardian-label-input` | Text input inside `consent-form` | Adult parent/guardian label (`guardian_label`) |
+| `adult-confirm-checkbox` | Checkbox inside `consent-form` | Adult parent/guardian confirmation toggle (`guardian_confirmed_adult`) |
 | `consent-local-checkbox` | Checkbox inside `consent-form` | Local-only zero-custody acknowledgement toggle |
-| `consent-submit-btn` | Submit button inside `consent-form` | Calls `POST /api/consent` |
+| `grant-consent-btn` | Primary button inside `consent-form` | Calls `POST /api/consent` to record consent |
+| `revoke-consent-btn` | Secondary button inside `consent-form` | Calls `POST /api/consent` with `{"revoke": true}` |
 | `device-wizard` | Device diagnostics & Wireless Pairing section | Displays `adb` doctor state, Samsung `Auto Blocker` & Family Link help |
 | `adb-doctor-refresh-btn` | Button inside `device-wizard` | Re-runs `GET /api/adb/doctor` |
-| `adb-pair-form` | Wireless Debugging pairing form | Submits `host_port` and 6-digit code to `POST /api/adb/pair` |
+| `adb-pair-form` | Wireless Debugging pairing form | Submits `host_port` and 6-digit `pairing_code` to `POST /api/adb/pair` |
+| `backup-form` | Source scan & backup form | Selects source kind, path/serial, note, and opt-in media toggle |
 | `scan-btn` | Source scan trigger button | Calls `POST /api/scan` to preview worlds & safety filter counts |
 | `clutter-review` | `"My World"` clutter review panel | Lists default/blank/duplicate/corrupt/tiny world flags |
 | `backup-btn` | Create Backup primary button | Calls `POST /api/backup` and triggers dedup summary |
-| `dedup-savings` | Snapshot dedup summary banner | Displays raw bytes, new stored bytes, and dedup percentage |
+| `dedup-savings` | Snapshot dedup summary banner | Displays total bytes, newly stored bytes, and deduplicated bytes |
 | `mcworld-import-form` | `.mcworld` single-world import form | Calls `POST /api/mcworld/import` |
 | `snapshots-list` | Vault snapshots list container | Lists snapshots with verify, rewind, and `.mcworld` export actions |
 | `restore-form` | Safe non-destructive restore & rewind form | Selects snapshot, destination, target version, override checkbox |
 | `compat-warning` | Downgrade incompatibility alert | Shown when `MinimumCompatibleClientVersion` blocks a restore (`409`) |
 | `restore-submit-btn` | Submit button inside `restore-form` | Calls `POST /api/restore` |
-| `load-verification-list` | Restore receipts & Criterion `(c)` checklist | Shows checksum badge, inventory match, and per-world load checkboxes |
+| `load-verification-list` | Restore receipts & Criterion `(c)` checklist | Shows staged backup path and per-world load checkboxes |
 | `confirm-load-btn` | Save Load Check button | Calls `POST /api/receipts/{id}/confirm-load` |
-| `status-live-region` | `aria-live="polite"` status banner | Announces scan, backup, verify, restore, and save confirmations |

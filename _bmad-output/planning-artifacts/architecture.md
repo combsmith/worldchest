@@ -38,7 +38,7 @@ Non-goals for v0.1.0: CombSmith-hosted cloud storage, user accounts/billing, And
 - **Decision:**
   1. WorldChest v0.1.0 operates **100% locally** on a parent-controlled computer, writing vaults solely to a local directory chosen by the parent (which the parent may optionally sync to their own drive or encrypted backup target).
   2. **Zero CombSmith server custody:** WorldChest makes no outbound network calls, ships no telemetry/analytics SDKs, and never transmits world files or child identifiers to CombSmith LLC.
-  3. **Parent-only guardian consent model:** A versioned adult acknowledgement (`consent` in `vault.json`) records only an adult confirmation flag, consent schema version, and UTC timestamp — zero child names, ages, emails, or account identifiers. Mutating operations (`scan` optional; `backup`, `import`, `restore` mandatory) fail closed until valid adult consent exists.
+  3. **Parent-only guardian consent model:** A versioned adult acknowledgement (`consent` in `vault.json`) records `guardian_confirmed_adult`, `guardian_label`, UTC `consented_at`, and `policy_version` — zero child names, ages, emails, or account identifiers. Every data-accessing operation (`scan`, `backup`, `import-mcworld`, `export-mcworld`, `restore`/`rewind`) fails closed with `ConsentRequiredError` (HTTP `403`) until valid adult consent exists. Parents may revoke consent at any time (`revoke_consent()`, CLI `worldchest consent --revoke`, Web `POST /api/consent` with `{"revoke": true}`), setting `"consent": null` while leaving existing snapshots intact.
   4. **Delegate at-rest encryption:** WorldChest does **not** implement custom encryption algorithms. Documentation directs parents to enable OS-level full-disk encryption (macOS FileVault, Windows BitLocker, Linux LUKS) or `rclone crypt` when syncing vault folders off-device.
 - **Consequences:** Eliminates cloud hosting cost and server-side minor-data custody for v0.1.0 while keeping an explicit consent gate tested end-to-end. Off-device sync and automated cloud retention are deferred to parent-owned OAuth (`#52`) or post-gate hosted cloud (`#43`).
 - **Alternatives Considered:** Hosted S3/R2/B2 backend (deferred pending `#43` legal/COPPA review); custom AES/Fernet vault encryption with parent passphrase (rejected: password recovery traps cause permanent world loss).
@@ -51,7 +51,7 @@ Non-goals for v0.1.0: CombSmith-hosted cloud storage, user accounts/billing, And
   1. Store unique file payloads under `blobs/<first2>/<sha256>` (two-hex-character fan-out directory to avoid huge flat directories).
   2. Write blobs idempotently via a sibling temporary file, flush, and atomic `os.replace()` into place; skip copying if the target digest already exists and matches size.
   3. Record both `sha256` (canonical identity & integrity) and `md5` (computed strictly via `hashlib.md5(..., usedforsecurity=False)` for Google Drive / `rclone` parity) in every `snapshots/<id>.json` manifest entry.
-  4. Track `raw_bytes`, `new_blob_bytes` (bytes of blobs newly added by this snapshot), and `unique_bytes` (bytes of unique digests referenced within the snapshot) so parents see concrete LevelDB deduplication savings.
+  4. Track `total_bytes` (logical bytes in the snapshot), `newly_stored_bytes` (bytes of blobs newly added by this snapshot), and `deduplicated_bytes` (bytes reused from existing blobs) so parents see concrete LevelDB deduplication savings.
 - **Consequences:** Repeated snapshots store only changed SSTables, `MANIFEST-*`, `CURRENT`, `level.dat`, and metadata — keeping multi-version rewind compact. Both local bit-rot checks and external cloud sync parity work deterministically.
 - **Alternatives Considered:** Per-snapshot ZIP archives (rejected: zero cross-version dedup, poor rewind economics); chunk-level CDC/rolling hashes (rejected for v0.1.0: unnecessary complexity when LevelDB `.ldb` files are already immutable).
 
@@ -79,7 +79,7 @@ Non-goals for v0.1.0: CombSmith-hosted cloud storage, user accounts/billing, And
      - 8-byte little-endian header: `struct.unpack_from("<II", data, 0)` yielding `(storage_version, declared_payload_length)`. Validate `len(data) >= 8` and `declared_payload_length <= len(data) - 8` (strict bounds check).
      - Tags `0..12`: `TAG_End (0)`, `TAG_Byte (1)`, `TAG_Short (2)`, `TAG_Int (3)`, `TAG_Long (4)`, `TAG_Float (5)`, `TAG_Double (6)`, `TAG_Byte_Array (7)`, `TAG_String (8)`, `TAG_List (9)`, `TAG_Compound (10)`, `TAG_Int_Array (11)`, `TAG_Long_Array (12)`.
      - Hard limits against malformed inputs: `MAX_PAYLOAD_BYTES` (16 MiB), `MAX_DEPTH` (64), `MAX_COLLECTION_LEN` (1,000,000 elements), UTF-8 decode with explicit error surfacing.
-  2. Extract typed metadata (`LevelName`, `MinimumCompatibleClientVersion`, `lastOpenedWithVersion`, `LastPlayed`, `GameType`, `StorageVersion`).
+  2. Extract typed metadata (`LevelName` cross-checked against sibling `levelname.txt` with safe fallback when `level.dat` is missing/corrupt, `MinimumCompatibleClientVersion`, `lastOpenedWithVersion`, `LastPlayed`, `GameType`, `StorageVersion`, and experimental gameplay flags from the `experiments` compound exposed as `has_experimental_flags`).
   3. Implement `domain/compatibility.py` comparing `MinimumCompatibleClientVersion` integer tuples (e.g., `(27, 0, 22, 0, 0)`) against target Bedrock version tuples, returning `compatible`, `incompatible` (downgrade blocked unless parent explicitly acknowledges risk), or `unknown` (missing version data — soft warning).
   4. Detect `"My World"` clutter (default `"My World"` title, blank title, duplicate `LevelName` across distinct folder IDs, missing/corrupt `level.dat`, tiny save size threshold) so parents can review before restore.
 - **Consequences:** Zero external dependencies, deterministic fuzz/edge-case testability, and upfront protection against silent downgrade corruption across Bedrock releases.
@@ -91,11 +91,11 @@ Non-goals for v0.1.0: CombSmith-hosted cloud storage, user accounts/billing, And
 - **Context:** Families operate across mixed Android, iOS, and desktop setups. Meanwhile `RikkaApps/Shizuku` has been dormant since `v13.6.0` (May 2025) with open Android 17 issues (`#2180`), and Android 14/15 `fuse-bpf` scoped storage imposes directory-creation quirks inside `Android/data/com.mojang.minecraftpe`. World folder IDs generated by Bedrock can also begin with `-` (e.g., `-abc123==`), which breaks naive shell commands via option injection.
 - **Decision:** Provide three interchangeable adapter tiers behind clean Python protocols:
   1. **`.mcworld` ZIP Baseline (`adapters/mcworld.py`):** Single-world import/export hardened against Zip-Slip (`..`/absolute paths), symlink entries (`S_ISLNK` via `external_attr >> 16`), duplicate normalized entries, zip bombs (max entry count, max single-file bytes, max uncompressed total bytes, max compression ratio), and ADR-003 filtering.
-  2. **Local / iOS `Files` Directory Adapter (`adapters/filesystem.py`):** Scans any local `minecraftWorlds/` path (including folders copied via iOS `Files > On My iPad/iPhone > Minecraft > games > com.mojang > minecraftWorlds` or a USB drive). Rejects symlinks escaping the root. Restores stage into a sibling `.worldchest-stage-<nonce>` directory first, apply atomic directory promotion, refuse to overwrite existing world IDs (non-destructive), and remove staging artifacts on error.
+  2. **Local / iOS `Files` Directory Adapter (`adapters/filesystem.py`):** Scans any local `minecraftWorlds/` path (including folders copied via iOS `Files > On My iPad/iPhone > Minecraft > games > com.mojang > minecraftWorlds` or a USB drive). Rejects symlinks escaping the root. Restores stage into a temporary sibling directory, verify copied files, rotate any pre-existing worlds directory non-destructively to `<dir>_pre_worldchest_<timestamp>` (never overwrite in place, never `rm -rf`), promote the staged directory atomically, record `staged_backup_path` in the receipt, and clean up staging artifacts on error.
   3. **Android `ADB` USB & Wireless Debugging Adapter (`adapters/adb.py`):** Avoids the dormant external Shizuku APK entirely. Uses `subprocess.run([...], shell=False)` with an injectable command runner for deterministic offline tests:
      - `doctor()` inspects `adb` availability, connected device state/model/Android release, `com.mojang.minecraftpe` package presence, `ALLOW_BACKUP` / `dataExtractionRules` (`dumpsys package`), and surfaces plain-English guidance for Samsung `Auto Blocker` and Google Family Link restrictions.
      - `pair(host_port, pairing_code)` wraps `adb pair` for 6-digit Wireless Debugging pairing (with validation on `host:port` and 6-digit numeric code).
-     - **Android 14/15 `fuse-bpf` `ext_data_rw` pre-created directory dance:** When restoring into `Android/data/com.mojang.minecraftpe/files/games/com.mojang/minecraftWorlds`, WorldChest first verifies the target world ID does not already exist, creates the directory hierarchy (`<world_id>/db`) via `adb shell` (running under the `ext_data_rw` GID) before transferring files into those pre-created directories, and validates file listing plus post-restore hashes.
+     - **Android 14/15 `fuse-bpf` `ext_data_rw` safe restore sequence:** When restoring into `Android/data/com.mojang.minecraftpe/files/games`, WorldChest executes: (a) `am force-stop com.mojang.minecraftpe`, (b) non-destructively rotate any existing `files/games` to `files/games_pre_worldchest_<timestamp>`, (c) `mkdir -p` destination directories via `adb shell` (running under the `ext_data_rw` GID), (d) extract/transfer world directories safely using `--` / `./<world_id>` prefixing, (e) apply `chmod -R g+rwX` so the game process can read/write saves, (f) verify restored world inventory count, and (g) record `staged_backup_path` in the receipt.
      - **Safe `./<id>` handling:** Every world-relative path passed to remote `adb shell` tools or local operations prefixes leading-`-` IDs with `./` and passes `--` before positional paths so Bedrock IDs like `-9AbCdEf=` are never interpreted as flags.
 - **Consequences:** Works immediately on desktop via USB or Wireless Debugging without external helper APKs, retains universal `.mcworld` fallback for iOS/unsupported devices, and stays resilient to `fuse-bpf` quirks and leading-`-` IDs.
 - **Alternatives Considered:** Depending on external Shizuku APK (rejected: upstream dormancy + Android 17 breakage + extra parent setup step); destructive `rm -rf` + bulk `adb push` (rejected: risks partial data loss and `fuse-bpf` directory creation failures).
@@ -223,28 +223,24 @@ sequenceDiagram
     UI-->>Parent: Show blocked world(s) & require explicit override
   else Compatible or explicit override
     Guard-->>Svc: Proceed (record warnings)
-    Svc->>ADB: Check target minecraftWorlds inventory
-    ADB->>Dev: adb shell ls -1 -- minecraftWorlds
-    Dev-->>ADB: Existing world IDs
-    ADB-->>Svc: Conflict map (non-destructive)
-    loop Each selected world (e.g. leading-dash ID "-abc123=")
-      Note over ADB,Dev: Android 14/15 fuse-bpf ext_data_rw pre-created directory dance
-      Svc->>ADB: Restore world "./-abc123=" to non-conflicting target ID
-      ADB->>Dev: adb shell mkdir -p -- "./-abc123=/db"
-      Dev-->>ADB: Directories created with ext_data_rw context
-      ADB->>Dev: Transfer filtered files into pre-created directories
-      Dev-->>ADB: Transfer complete
-      ADB->>Dev: Compute/verify post-transfer size & dual hashes
-      Dev-->>ADB: Hashes match manifest
-    end
-    Svc->>Vault: Write atomic receipts/<id>.json (criterion_c_status: pending_in_game_check)
-    Vault-->>Svc: Receipt persisted
+    Note over ADB,Dev: Android 14/15 fuse-bpf safe rotation & ext_data_rw restore sequence
+    Svc->>ADB: restore_worlds_android15_safe(serial, files, timestamp_tag)
+    ADB->>Dev: adb shell am force-stop com.mojang.minecraftpe
+    ADB->>Dev: Rotate files/games -> files/games_pre_worldchest_<timestamp>
+    ADB->>Dev: adb shell mkdir -p (ext_data_rw context)
+    ADB->>Dev: Extract/transfer tar with -- / ./<world_id> (safe for "-abc123=")
+    ADB->>Dev: adb shell chmod -R g+rwX files/games
+    ADB->>Dev: Remove temp tar & verify restored world count
+    Dev-->>ADB: Inventory matches snapshot
+    ADB-->>Svc: staged_backup_path
+    Svc->>Vault: Write atomic receipts/<id>.json (verified_world_ids: [])
+    Vault-->>Svc: Receipt persisted (Criterion c pending)
     Svc-->>UI: 200 OK with Receipt & Load Checklist
     UI-->>Parent: Prompt to open each world in Minecraft Bedrock
-    Parent->>UI: Confirm world loads in-game (Criterion c)
+    Parent->>UI: Confirm loaded worlds in-game (Criterion c)
     UI->>Svc: POST /api/receipts/<id>/confirm-load
-    Svc->>Vault: Update receipts/<id>.json (criterion_c_status: verified)
-    Vault-->>UI: Receipt updated
+    Svc->>Vault: Update receipts/<id>.json (verified_world_ids)
+    Vault-->>UI: Receipt updated (Criterion c verified when all world_ids confirmed)
   end
 ```
 
@@ -312,34 +308,31 @@ tests/
   "title": "WorldChestVault",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "vault_id", "created_at", "product", "encryption_mode", "consent"],
+  "required": [
+    "schema_version",
+    "brand",
+    "publisher",
+    "support_email",
+    "disclaimer",
+    "created_at",
+    "consent"
+  ],
   "properties": {
     "schema_version": { "const": 1 },
-    "vault_id": { "type": "string", "minLength": 1 },
+    "brand": { "const": "WorldChest" },
+    "publisher": { "const": "CombSmith LLC" },
+    "support_email": { "const": "support@combsmith.com" },
+    "disclaimer": { "type": "string", "minLength": 1 },
     "created_at": { "type": "string", "format": "date-time" },
-    "product": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["name", "publisher", "contact"],
-      "properties": {
-        "name": { "const": "WorldChest" },
-        "publisher": { "const": "CombSmith LLC" },
-        "contact": { "const": "support@combsmith.com" }
-      }
-    },
-    "encryption_mode": {
-      "type": "string",
-      "enum": ["os_managed", "rclone_crypt", "unencrypted_acknowledged"]
-    },
     "consent": {
       "type": ["object", "null"],
       "additionalProperties": false,
-      "required": ["adult_guardian_confirmed", "consent_version", "accepted_at", "local_only_acknowledged"],
+      "required": ["guardian_confirmed_adult", "guardian_label", "consented_at", "policy_version"],
       "properties": {
-        "adult_guardian_confirmed": { "type": "boolean" },
-        "consent_version": { "type": "string", "minLength": 1 },
-        "accepted_at": { "type": "string", "format": "date-time" },
-        "local_only_acknowledged": { "type": "boolean" }
+        "guardian_confirmed_adult": { "type": "boolean" },
+        "guardian_label": { "type": "string", "minLength": 1 },
+        "consented_at": { "type": "string", "format": "date-time" },
+        "policy_version": { "type": "string", "minLength": 1 }
       }
     }
   }
@@ -361,49 +354,28 @@ tests/
     "created_at",
     "source_kind",
     "source_label",
-    "opt_ins",
-    "stats",
-    "skipped_summary",
-    "worlds"
+    "source_game_version",
+    "note",
+    "worlds",
+    "files",
+    "total_bytes",
+    "newly_stored_bytes",
+    "deduplicated_bytes"
   ],
   "properties": {
     "schema_version": { "const": 1 },
     "snapshot_id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{2,80}$" },
     "created_at": { "type": "string", "format": "date-time" },
-    "source_kind": { "type": "string", "enum": ["filesystem", "adb", "mcworld"] },
+    "source_kind": { "type": "string", "enum": ["folder", "adb", "mcworld"] },
     "source_label": { "type": "string", "maxLength": 200 },
-    "opt_ins": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["screenshots", "custom_skins"],
-      "properties": {
-        "screenshots": { "type": "boolean" },
-        "custom_skins": { "type": "boolean" }
-      }
+    "source_game_version": {
+      "type": ["array", "null"],
+      "items": { "type": "integer", "minimum": 0 }
     },
-    "stats": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["world_count", "file_count", "raw_bytes", "new_blob_bytes", "unique_bytes", "dedup_ratio"],
-      "properties": {
-        "world_count": { "type": "integer", "minimum": 0 },
-        "file_count": { "type": "integer", "minimum": 0 },
-        "raw_bytes": { "type": "integer", "minimum": 0 },
-        "new_blob_bytes": { "type": "integer", "minimum": 0 },
-        "unique_bytes": { "type": "integer", "minimum": 0 },
-        "dedup_ratio": { "type": "number", "minimum": 0, "maximum": 1 }
-      }
-    },
-    "skipped_summary": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["crash_risk", "proprietary_eula", "opt_in_excluded"],
-      "properties": {
-        "crash_risk": { "type": "integer", "minimum": 0 },
-        "proprietary_eula": { "type": "integer", "minimum": 0 },
-        "opt_in_excluded": { "type": "integer", "minimum": 0 }
-      }
-    },
+    "note": { "type": "string", "maxLength": 500 },
+    "total_bytes": { "type": "integer", "minimum": 0 },
+    "newly_stored_bytes": { "type": "integer", "minimum": 0 },
+    "deduplicated_bytes": { "type": "integer", "minimum": 0 },
     "worlds": {
       "type": "array",
       "items": {
@@ -414,10 +386,13 @@ tests/
           "level_name",
           "min_compatible_version",
           "last_opened_version",
-          "last_played",
-          "clutter_flags",
-          "raw_bytes",
-          "files"
+          "last_played_epoch",
+          "game_mode",
+          "total_bytes",
+          "file_count",
+          "ldb_file_count",
+          "is_default_my_world",
+          "has_experimental_flags"
         ],
         "properties": {
           "world_id": { "type": "string", "minLength": 1 },
@@ -430,29 +405,28 @@ tests/
             "type": ["array", "null"],
             "items": { "type": "integer", "minimum": 0 }
           },
-          "last_played": { "type": ["integer", "null"] },
-          "clutter_flags": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "enum": ["default_name", "blank_name", "duplicate_name", "missing_level_dat", "corrupt_level_dat", "tiny_save"]
-            }
-          },
-          "raw_bytes": { "type": "integer", "minimum": 0 },
-          "files": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["rel_path", "size", "sha256", "md5"],
-              "properties": {
-                "rel_path": { "type": "string", "minLength": 1 },
-                "size": { "type": "integer", "minimum": 0 },
-                "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-                "md5": { "type": "string", "pattern": "^[0-9a-f]{32}$" }
-              }
-            }
-          }
+          "last_played_epoch": { "type": ["integer", "null"] },
+          "game_mode": { "type": "integer" },
+          "total_bytes": { "type": "integer", "minimum": 0 },
+          "file_count": { "type": "integer", "minimum": 0 },
+          "ldb_file_count": { "type": "integer", "minimum": 0 },
+          "is_default_my_world": { "type": "boolean" },
+          "has_experimental_flags": { "type": "boolean" }
+        }
+      }
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["relative_path", "content_hash", "md5_digest", "size_bytes", "is_immutable_ldb"],
+        "properties": {
+          "relative_path": { "type": "string", "minLength": 1 },
+          "content_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "md5_digest": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+          "size_bytes": { "type": "integer", "minimum": 0 },
+          "is_immutable_ldb": { "type": "boolean" }
         }
       }
     }
@@ -472,67 +446,40 @@ tests/
   "required": [
     "schema_version",
     "receipt_id",
+    "restored_at",
     "snapshot_id",
-    "created_at",
     "target_kind",
     "target_label",
-    "target_bedrock_version",
-    "checksum_verified",
-    "inventory_match",
-    "criterion_c_status",
-    "warnings",
-    "worlds"
+    "target_game_version",
+    "world_ids",
+    "staged_backup_path",
+    "verified_world_ids"
   ],
   "properties": {
     "schema_version": { "const": 1 },
     "receipt_id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{2,80}$" },
+    "restored_at": { "type": "string", "format": "date-time" },
     "snapshot_id": { "type": "string", "minLength": 1 },
-    "created_at": { "type": "string", "format": "date-time" },
-    "target_kind": { "type": "string", "enum": ["filesystem", "adb"] },
+    "target_kind": { "type": "string", "enum": ["folder", "adb"] },
     "target_label": { "type": "string", "maxLength": 200 },
-    "target_bedrock_version": {
+    "target_game_version": {
       "type": ["array", "null"],
       "items": { "type": "integer", "minimum": 0 }
     },
-    "checksum_verified": { "type": "boolean" },
-    "inventory_match": { "type": "boolean" },
-    "criterion_c_status": {
-      "type": "string",
-      "enum": ["pending_in_game_check", "verified", "failed"]
-    },
-    "warnings": { "type": "array", "items": { "type": "string" } },
-    "worlds": {
+    "world_ids": {
       "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "source_world_id",
-          "restored_world_id",
-          "level_name",
-          "compatibility_status",
-          "override_applied",
-          "checksum_status",
-          "load_status",
-          "confirmed_at",
-          "note"
-        ],
-        "properties": {
-          "source_world_id": { "type": "string", "minLength": 1 },
-          "restored_world_id": { "type": "string", "minLength": 1 },
-          "level_name": { "type": "string" },
-          "compatibility_status": { "type": "string", "enum": ["compatible", "incompatible", "unknown"] },
-          "override_applied": { "type": "boolean" },
-          "checksum_status": { "type": "string", "enum": ["ok", "failed"] },
-          "load_status": { "type": "string", "enum": ["pending", "loaded_ok", "failed"] },
-          "confirmed_at": { "type": ["string", "null"], "format": "date-time" },
-          "note": { "type": "string", "maxLength": 500 }
-        }
-      }
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "staged_backup_path": { "type": ["string", "null"] },
+    "verified_world_ids": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
     }
   }
 }
 ```
+
+*Criterion `(c)` semantics:* A receipt starts with `"verified_world_ids": []` (checksums alone never populate `verified_world_ids`). Criterion `(c)` is satisfied only once the parent confirms every restored world opened in-game without crashing so `set(world_ids) <= set(verified_world_ids)`.
 
 ---
 
@@ -540,24 +487,24 @@ tests/
 
 Base URL: `http://127.0.0.1:<port>` (bound strictly to `127.0.0.1`).
 All `POST` endpoints require `X-WorldChest-Token: <process-token>` and a valid same-origin `Origin` (if sent) and `Host` header.
-Standard error envelope: `{ "error": { "code": "<machine_code>", "message": "<plain_language_message>" } }`.
+Standard error envelope: `{ "error": "<plain_language_message>", "error_type": "<error_type>", "disclaimer": "<OFFICIAL_DISCLAIMER>" }` (every JSON response also includes `"disclaimer"`).
 
-| Method | Path | CSRF | Purpose | Key Request / Query | Response (`200` / `201`) & Error Codes |
+| Method | Path | CSRF | Purpose | Key Request / Query | Response (`200`) & Error Codes |
 |---|---|---|---|---|---|
 | `GET` | `/` | No | Serve parent Web Companion UI with embedded CSRF token and security headers | — | `200 text/html` (`official-disclaimer`, tokens, UI) |
-| `GET` | `/api/status` | No | Return brand metadata, vault path, consent state, snapshot/receipt counts, encryption guidance | — | `200` `{ brand, consent, vault, counts }` |
-| `POST` | `/api/consent` | Yes | Record adult parent/guardian consent in `vault.json` | `{ "adult_guardian_confirmed": true, "local_only_acknowledged": true, "encryption_mode": "os_managed" }` | `200` `{ consent }`; `400` if not confirmed; `403` bad CSRF/Origin |
-| `GET` | `/api/adb/doctor` | No | Run read-only `adb` diagnostics (devices, Android ver, Bedrock package, `ALLOW_BACKUP`, Family Link/Auto Blocker tips) | — | `200` `{ adb_available, devices, guidance }` |
-| `POST` | `/api/adb/pair` | Yes | Pair Android 11+ device via Wireless Debugging 6-digit code | `{ "host_port": "192.168.1.20:37123", "code": "123456" }` | `200` `{ paired, message }`; `400` invalid code/host; `502` adb failure |
-| `POST` | `/api/scan` | Yes | Scan source directory or Android device and return world list, clutter flags, and include/skip counts | `{ "source_kind": "filesystem"\|"adb", "path": "...", "serial": "...", "opt_ins": { ... } }` | `200` `{ worlds, skipped_summary, clutter_count }`; `403` no consent / bad CSRF |
-| `POST` | `/api/backup` | Yes | Execute filtered content-addressed backup into vault and return new snapshot manifest summary | `{ "source_kind": "filesystem"\|"adb", "path": "...", "serial": "...", "source_label": "...", "opt_ins": { ... } }` | `201` `{ snapshot }`; `403` no consent; `400` invalid source |
-| `GET` | `/api/snapshots` | No | List vault snapshots newest-first with world counts, byte totals, and dedup ratios | — | `200` `{ snapshots: [...] }` |
-| `POST` | `/api/snapshots/{id}/verify` | Yes | Re-read and verify SHA-256 + MD5 of every blob referenced by snapshot `{id}` | — | `200` `{ snapshot_id, ok, checked_files, errors }`; `404` missing snapshot |
-| `POST` | `/api/mcworld/import` | Yes | Import a single `.mcworld` file (multipart or JSON local path) into a new snapshot using hardened ZIP checks | `{ "path": "..." }` or `application/octet-stream` | `201` `{ snapshot }`; `400` unsafe archive / zip bomb; `403` no consent |
+| `GET` | `/api/status` | No | Return brand metadata, vault path, initialization & consent state, and storage metrics | — | `200` `{ brand, tagline, disclaimer, publisher, support_email, site_url, vault_dir, vault_initialized, consent, storage }` |
+| `POST` | `/api/consent` | Yes | Record or revoke adult parent/guardian consent in `vault.json` | `{ "guardian_confirmed_adult": true, "guardian_label": "..." }` or `{ "revoke": true }` | `200` `{ revoked, consent }`; `403` missing/unconfirmed consent or bad CSRF/Origin |
+| `GET` | `/api/adb/doctor` | No | Run read-only `adb` diagnostics (devices, Android ver, Bedrock package, `ALLOW_BACKUP`, Family Link/Auto Blocker tips) | Optional `?serial=<serial>` | `200` `{ devices: [...] }` |
+| `POST` | `/api/adb/pair` | Yes | Pair Android 11+ device via Wireless Debugging 6-digit code | `{ "host_port": "192.168.1.20:37123", "pairing_code": "123456", "connect_host_port": "..." }` | `200` pairing result; `422` invalid code/host; `502` adb failure |
+| `POST` | `/api/scan` | Yes | Scan source directory or Android device and return world list, clutter flags, and include/skip counts | `{ "source_kind": "folder"\|"adb", "source_path_or_serial": "..." }` | `200` scan result; `403` no consent / bad CSRF |
+| `POST` | `/api/backup` | Yes | Execute filtered content-addressed backup into vault and return new snapshot manifest summary | `{ "source_kind": "folder"\|"adb", "source_path_or_serial": "...", "note": "", "include_media": false, "source_version": [26,70,0,0,0] }` | `200` `{ snapshot }`; `403` no consent; `400` invalid source |
+| `GET` | `/api/snapshots` | No | List vault snapshots newest-first with world counts, byte totals, and dedup metrics | — | `200` `{ snapshots: [...] }` |
+| `POST` | `/api/snapshots/{id}/verify` | Yes | Re-read and verify SHA-256 + MD5 of every blob referenced by snapshot `{id}` | — | `200` `{ snapshot_id, ok, errors }`; `404` missing snapshot |
+| `POST` | `/api/mcworld/import` | Yes | Import a single `.mcworld` file (raw `application/octet-stream` or JSON `archive_base64`) into a new snapshot using hardened ZIP checks | Raw bytes (`?filename=&world_id=&note=`) or `{ "filename", "archive_base64", "world_id", "note" }` | `200` `{ snapshot }`; `400` unsafe archive / zip bomb; `403` no consent |
 | `GET` | `/api/snapshots/{id}/worlds/{world_id}/mcworld` | No | Stream a single world from snapshot `{id}` as a sanitized `.mcworld` ZIP download | Path params `id`, `world_id` (URL-encoded for leading `-` / `=`) | `200 application/octet-stream` (`Content-Disposition: attachment`); `404` missing |
-| `POST` | `/api/restore` | Yes | Non-destructively restore or rewind selected worlds (or full snapshot) with `MinimumCompatibleClientVersion` guard and receipt creation | `{ "snapshot_id": "...", "target_kind": "filesystem"\|"adb", "target_path": "...", "serial": "...", "world_ids": [...], "target_bedrock_version": [26,70,0,0,0], "allow_incompatible": false }` | `200` `{ receipt }`; `409` incompatible downgrade without override; `403` no consent |
-| `GET` | `/api/receipts` | No | List all restore/rewind verification receipts and Criterion `(c)` statuses | — | `200` `{ receipts: [...] }` |
-| `POST` | `/api/receipts/{id}/confirm-load` | Yes | Record parent's in-game load result for one or more restored worlds (`loaded_ok` / `failed`) | `{ "results": [{ "restored_world_id": "...", "load_status": "loaded_ok", "note": "" }] }` | `200` `{ receipt }`; `404` missing receipt/world; `400` invalid status |
+| `POST` | `/api/restore` | Yes | Non-destructively restore or rewind selected worlds (or full snapshot) with `MinimumCompatibleClientVersion` guard and receipt creation | `{ "snapshot_id": "...", "target_kind": "folder"\|"adb", "target_path_or_serial": "...", "world_ids": [...], "target_version": [26,70,0,0,0], "allow_version_override": false }` | `200` `{ receipt }`; `409` incompatible downgrade without override; `403` no consent |
+| `GET` | `/api/receipts` | No | List all restore/rewind verification receipts and `verified_world_ids` | — | `200` `{ receipts: [...] }` |
+| `POST` | `/api/receipts/{id}/confirm-load` | Yes | Record parent confirmation of restored worlds that opened in-game without crashing | `{ "verified_world_ids": ["..."] }` | `200` `{ receipt }`; `404` missing receipt; `422`/`400` invalid world IDs |
 
 ---
 
@@ -571,7 +518,7 @@ Standard error envelope: `{ "error": { "code": "<machine_code>", "message": "<pl
 | Zip-Slip, symlinks, zip bombs | Path normalization, `S_ISLNK` rejection, max entries/bytes/ratio caps | `adapters/mcworld.py`, `adapters/filesystem.py` |
 | Option / shell injection via world IDs (`-abc123=`) | `subprocess.run([...], shell=False)` + `--` + `./<id>` prefixing | `adapters/adb.py`, `adapters/filesystem.py` |
 | Malformed `level.dat` DoS | Strict header length check, `MAX_DEPTH=64`, `MAX_PAYLOAD_BYTES=16 MiB`, collection caps | `domain/nbt.py` |
-| Silent restore overwrite / data loss | Non-destructive staging, conflict ID detection, never deletes source worlds, atomic writes | `adapters/filesystem.py`, `adapters/adb.py`, `vault/store.py` |
+| Silent restore overwrite / data loss | Non-destructive staging, timestamped backup-folder rotation (`*_pre_worldchest_<timestamp>`), never deletes source worlds, atomic writes | `adapters/filesystem.py`, `adapters/adb.py`, `vault/store.py` |
 | Marketplace / EULA redistribution | Single codified filter blocking packs, templates, `premium_cache`, `persona`, `treatments`, `*.ent` | `domain/filter.py` |
 | Minors' data exposure | Zero server custody, zero telemetry, zero child PII fields, adult-only consent gate | `vault/consent.py`, `app/service.py` |
 

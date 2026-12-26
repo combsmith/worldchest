@@ -2,7 +2,7 @@
 
 > NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
 
-- **Story:** [`#11`](https://github.com/combsmith/worldchest/issues/11) (`FR-2`, `UJ-2`, `SM-1`)
+- **Story:** [`#11`](https://github.com/combsmith/worldchest/issues/11) (`EFR-2`, prev. `FR-2`, `UJ-2`, `SM-1`)
 - **Guide version:** `v1.0-draft` (freeze as `v1.0` before Interview #1 and use unchanged across all 5 interviews)
 - **Date drafted:** 2026-12-25
 - **Compensation & channel (decided 2026-10-22):** Owner's own network, interviewed in person by the owner, **$0 compensation**, ~**15 minutes** per interview.

@@ -2,7 +2,7 @@
 
 > NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
 
-- **Story:** [`#12`](https://github.com/combsmith/worldchest/issues/12) (`FR-3`, `SM-3`, `SM-C3`)
+- **Story:** [`#12`](https://github.com/combsmith/worldchest/issues/12) (`EFR-3`, prev. `FR-3`, `SM-3`, `SM-C3`)
 - **Script version:** `v1.0-draft` (freeze as `v1.0` before Attempt #1 and use unchanged across all 3 attempts)
 - **Date drafted:** 2026-12-25
 - **Scope note:** Proves **Shizuku setup feasibility only** (plus `pairing_complete_at` timing per `CL-06`). **No** WorldChest app exists; **no** Minecraft worlds are backed up, copied, modified, or uploaded during this test.
@@ -16,7 +16,7 @@
   - Tester has **never** enabled Android Developer options or used ADB (`prd.md §3`).
   - Device runs **Android 11 or later** and is connected to Wi-Fi.
   - Record whether the device is supervised by **Google Family Link** (`CL-06`; run >= 1 attempt on a supervised child device if available, operated by the parent—never the child).
-- **Pinned Shizuku install source (`#37`, `CL-06`):** `Google Play Store — Shizuku (Rikka)`. Record the exact Shizuku version installed. Do **not** sideload forks during `FR-3`.
+- **Pinned Shizuku install source (`#37`, `CL-06`):** `Google Play Store — Shizuku (Rikka)`. Record the exact Shizuku version installed. Do **not** sideload forks during `EFR-3`.
 - **Strict hands-off rule (`SM-C3`):** After handing over the printed/displayed Section 2 script, the observer stays **silent and hands-off** (no hints, nodding toward buttons, or touching the phone). Any help invalidates that attempt's `"unaided"` count—an honest failure beats a coached success.
 - **Two stopwatch checkpoints (`CL-06`):**
   1. `pairing_complete_at`: elapsed time when the parent reaches the 6-digit Wireless Debugging pairing code / completes pairing (`Part A` shared across Shizuku and embedded `libadb-android` designs).

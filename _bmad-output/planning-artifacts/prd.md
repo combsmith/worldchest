@@ -190,12 +190,12 @@ All CLI banners/help/version output, Parent Web UI pages, generated reports/rece
 - Avoid Mojang/Minecraft logos, game art, fonts, or endorsement phrasing.
 
 ### `FR-02` — Adult Parent/Guardian Consent Ledger (`CL-13`)
-- Before executing any scan, backup, `.mcworld` import, or restore action, the Vault must record an
-  explicit adult (`18+`) parent/guardian attestation (`guardian_confirmed: true`, UTC timestamp,
-  consent version) persisted in `vault.json`.
-- Parents can inspect or revoke consent at any time (`consent revoke`); once revoked, operational
-  commands refuse to run until re-confirmed (existing snapshots remain intact and readable for
-  export/audit only if explicitly re-authorized or removed by the parent).
+- Before executing any scan, backup, `.mcworld` import, `.mcworld` export, or restore action, the Vault
+  must record an explicit adult (`18+`) parent/guardian attestation (`guardian_confirmed_adult: true`,
+  `guardian_label`, UTC `consented_at`, `policy_version`) persisted in `vault.json`.
+- Parents can inspect or revoke consent at any time (`worldchest consent --revoke`, `POST /api/consent`
+  with `{"revoke": true}`, or `revoke_consent()` setting `"consent": null`); once revoked,
+  operational commands refuse to run until re-confirmed (existing snapshots remain intact on disk).
 - Collects **no** child name, DOB, email, or account identifier.
 
 ### `FR-03` — Local-First & Parent-Owned Storage Vault (`CL-14`)
@@ -316,9 +316,11 @@ All CLI banners/help/version output, Parent Web UI pages, generated reports/rece
   hashes alone never report Criterion `(c)` as passed.
 
 ### `FR-16` — Dual User Interfaces: Scriptable CLI & Localhost Parent Web Companion
-- **CLI (`worldchest`):** Subcommands for `init`, `consent`, `scan`, `backup`, `snapshots`,
-  `verify`, `import-mcworld`, `export-mcworld`, `restore`, `rewind`, `clutter`, `doctor`, `pair`,
-  `confirm-load`, and `serve`. Every command supports human-readable output and `--json`.
+- **CLI (`worldchest`):** Subcommands for `init`, `status`, `consent` (`--adult --guardian <label>` |
+  `--revoke`), `scan` (including `"My World"` clutter flags and candidates), `backup` (`--note`),
+  `snapshots`, `verify`, `receipts`, `import-mcworld`, `export-mcworld`, `restore` (alias `rewind`,
+  override flag `--allow-downgrade`), `doctor`, `pair`, `confirm-load`, and `serve`. Every command
+  supports human-readable output and `--json`.
 - **Parent Web Companion (`worldchest serve`):** Localhost-only (`127.0.0.1`) HTTP UI requiring no
   external assets/CDNs or runtime dependencies. Exposes plain-language parent workflows for:
   `18+` consent, Vault setup, Scan/Backup, Snapshots & Rewind, `.mcworld` Import/Export, Android
@@ -333,14 +335,14 @@ All CLI banners/help/version output, Parent Web UI pages, generated reports/rece
 | ID | Category | Requirement |
 |---|---|---|
 | `NFR-01` | Runtime simplicity | **Zero external runtime dependencies** — pure Python `3.12+` standard library (`argparse`, `hashlib`, `http.server`, `json`, `pathlib`, `struct`, `subprocess`, `tarfile`, `zipfile`, etc.). |
-| `NFR-02` | Privacy & zero telemetry | **Zero** child PII, zero analytics beacons, zero phone-home requests, and zero uploads to any CombSmith server inside `v0.1.0`. |
-| `NFR-03` | Safety & atomicity | Non-destructive atomic file operations everywhere: temp-file + `os.replace` writes; backup rotation (`games_pre_worldchest_<ts>`); **never** invoke `rm -rf` or unlink pre-existing user world directories. |
-| `NFR-04` | Security & injection defense | Strict defenses against path traversal, Zip-Slip, symlink following, compression bombs, leading-`-` world-ID flag injection (`--` / `./<id>`), and command injection (list-form `subprocess.run`, zero `shell=True`, validated ADB endpoints/serials). |
+| `NFR-02` | Privacy & zero telemetry | **Zero** child PII, zero analytics beacons, zero phone-home requests, and zero uploads to any CombSmith server inside `v0.1.0`; delegates at-rest encryption to OS full-disk encryption (FileVault, BitLocker, LUKS) or `rclone crypt`. |
+| `NFR-03` | Safety & atomicity | Non-destructive atomic file operations everywhere: temp-file + `os.replace` writes; backup rotation (`games_pre_worldchest_<ts>` / `<dir>_pre_worldchest_<ts>`); **never** invoke `rm -rf` or unlink pre-existing user world directories. |
+| `NFR-04` | Security & injection defense | Strict defenses against path traversal, Zip-Slip, symlink following, compression bombs, NBT depth/payload bounds, leading-`-` world-ID flag injection (`--` / `./<id>`), and command injection (list-form `subprocess.run`, zero `shell=True`, validated ADB endpoints/serials); MD5 computed strictly via `hashlib.md5(..., usedforsecurity=False)` for legacy/sync parity only. |
 | `NFR-05` | Web companion hardening | `worldchest serve` binds **only** to `127.0.0.1` (refuses `0.0.0.0` / non-loopback by default), validates `Host` and `Origin` headers, enforces per-session CSRF tokens on all state-changing `POST` requests, escapes all rendered HTML/JSON, and sets strict `Content-Security-Policy` headers (`default-src 'self'`). |
-| `NFR-06` | Accessibility & testability | Parent Web UI conforms to **WCAG 2.1 AA** (semantic landmarks, keyboard navigation, visible focus rings, `>= 4.5:1` contrast, proper `<label>`/`aria-*` bindings) and exposes stable `data-testid` attributes for automated Playwright/DOM verification. |
-| `NFR-07` | Automated test coverage | `>= 90%` automated test coverage across `src/` (enforced once the package lands, per org TDD rule). |
+| `NFR-06` | Accessibility, brand & testability | Parent Web UI conforms to **WCAG 2.1 AA** (semantic landmarks, keyboard navigation, visible focus rings, `>= 4.5:1` contrast, proper `<label>`/`aria-*` bindings), exposes stable `data-testid` attributes for automated DOM/E2E verification, and carries automated brand, disclaimer, publisher, and direct-contact assertions. |
+| `NFR-07` | Automated test coverage | `>= 90%` automated branch test coverage across `src/` (enforced once the package lands, per org TDD rule). |
 | `NFR-08` | Static & security hygiene | Zero linter (`ruff`), typechecker (`mypy`), Sonar, CodeQL, or Gitleaks findings on commit. |
-| `NFR-09` | Offline deterministic tests | Full unit + integration test suite executes deterministically offline with no network access and no physical phone (using synthetic binary `level.dat` fixtures, synthetic `.mcworld` zips, and mocked ADB runners). |
+| `NFR-09` | Offline deterministic tests & streaming dedup | Full unit + integration test suite executes deterministically offline with no network access and no physical phone (using synthetic binary `level.dat` fixtures, synthetic `.mcworld` zips, and mocked ADB runners), verifying bounded-memory streaming hashing and LevelDB `.ldb` deduplication efficiency. |
 | `NFR-10` | Usability & exit codes | Plain-language, parent-friendly error messages with actionable next steps (never raw Python tracebacks in normal mode) and stable non-zero exit codes / structured JSON error objects under `--json`. |
 
 ---

@@ -104,7 +104,7 @@ cost about a week together and need no product code. Run them, then return for `
 - **What a POC must prove to graduate:** (a) at least 3 of 5 interviewed parents describe a
   lost-world or device-change incident *and* the fake door converts visitors to waitlist
   sign-ups at or above the Conversion threshold, which the decider records (dated) in §6 row 1
-  before launch (see `prd.md` FR-1 and SM-2). (b) 2 of 3 non-technical parents
+  before launch (see `prd.md` `EFR-1` and `SM-2`). (b) 2 of 3 non-technical parents
   finish Shizuku setup unaided. (c) A non-technical user can complete an end-to-end restore
   on a fresh device with zero crashes, the destination inventory matches the source inventory,
   and every in-scope world is opened in the game and loads (matching checksums alone do not

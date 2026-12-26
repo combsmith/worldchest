@@ -2,7 +2,7 @@
 
 > NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
 
-- **Story:** [`#9`](https://github.com/combsmith/worldchest/issues/9) (`FR-5`, `SM-4`)
+- **Story:** [`#9`](https://github.com/combsmith/worldchest/issues/9) (`EFR-5`, prev. `FR-5`, `SM-4`)
 - **Date read:** 2026-12-25 (cross-checked against Discussion [`#41`](https://github.com/combsmith/worldchest/discussions/41) research dated 2026-11-27)
 - **Status:** Desk read complete — awaiting owner send of written question to Mojang (`AC #3`) and `brief.md §6` row 4 update (`AC #4`)
 - **Cost guardrail:** $0 counsel / legal fees (desk read + one written inquiry only)
@@ -52,7 +52,7 @@
 - **What would change the verdict to `prohibited`:**
   1. Written objection, cease-and-desist, or store takedown from Mojang / Microsoft, **or**
   2. Expanding product scope to copy, unlock, or redistribute Mojang game files, licensed/encrypted Marketplace content, or add-ons across accounts.
-- **Interaction with `SM-4` (`change-list.md` row `CL-02`):** Without a bounded exit rule, `"unclear"` would block approval indefinitely—and because Mojang states it cannot advise on individual projects, a written inquiry may yield no substantive ruling. Row `CL-02` in [`change-list.md`](./change-list.md) (accepted `2026-12-25`) and `prd.md §8 SM-4` now carry a risk-bounded exit rule (user-created world saves only + full `CL-03` disclosures + no Mojang objection).
+- **Interaction with `SM-4` (`change-list.md` row `CL-02`):** Without a bounded exit rule, `"unclear"` would block approval indefinitely—and because Mojang states it cannot advise on individual projects, a written inquiry may yield no substantive ruling. Row `CL-02` in [`change-list.md`](./change-list.md) (accepted `2026-12-25`) and `prd.md §10 SM-4` now carry a risk-bounded exit rule (user-created world saves only + full `CL-03` disclosures + no Mojang objection).
 
 ---
 

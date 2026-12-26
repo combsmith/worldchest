@@ -2,9 +2,9 @@
 
 > NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
 
-- **Story:** [`#14`](https://github.com/combsmith/worldchest/issues/14) (`FR-7`)
-- **Scope:** Time-boxed incumbent & access-layer watch (Check #1 during programme + Check #2 immediately before the Story `#15` decision comment). No standing monitor beyond the decision date unless the Decider revises `prd.md §9 Q6`.
-- **No-condition rule (`AC #3`):** A native feature triggers a `"no"` only if it closes the core gap (**automatic whole-Library mobile backup with versioned restore**). A one-World native export button is the `FR-4` baseline, not a `"no"`.
+- **Story:** [`#14`](https://github.com/combsmith/worldchest/issues/14) (`EFR-7`, prev. `FR-7`)
+- **Scope:** Time-boxed incumbent & access-layer watch (Check #1 during programme + Check #2 immediately before the Story `#15` decision comment). No standing monitor beyond the decision date unless the Decider revises `prd.md §11 #5`.
+- **No-condition rule (`AC #3`):** A native feature triggers a `"no"` only if it closes the core gap (**automatic whole-Library mobile backup with versioned restore**). A one-World native export button is the `EFR-4` baseline, not a `"no"`.
 
 ---
 
@@ -27,7 +27,7 @@
 |---|---|---|---|---|
 | **Bedrock 26.40** | 2026-08-04 | `https://minecraft.wiki/w/Bedrock_Edition_26.40` | Added account-linked cloud storage **on Windows only**, capped at **4 GB per player**. | No (Windows-only, 4 GB cap, no mobile support) |
 | **Bedrock 26.43** | 2026-08-07 | `https://minecraft.wiki/w/Bedrock_Edition_26.43` | Temporarily disabled Windows cloud storage after `MCPE-241385` locked players out of worlds. | No (disabled 3 days after launch) |
-| **Bedrock 26.70** | 2026-12-08 | `https://minecraft.wiki/w/Bedrock_Edition_26.70` | Fixed `MCPE-227874` (`.mcworld` import while game open) and world save-on-suspend bugs. No mobile cloud save or re-enabled Windows cloud sync noted. | No (`FR-4` baseline fix only) |
+| **Bedrock 26.70** | 2026-12-08 | `https://minecraft.wiki/w/Bedrock_Edition_26.70` | Fixed `MCPE-227874` (`.mcworld` import while game open) and world save-on-suspend bugs. No mobile cloud save or re-enabled Windows cloud sync noted. | No (`EFR-4` baseline fix only) |
 | **Bedrock Preview 27.0.22** | 2026-12-09 | `https://minecraft.wiki/w/Bedrock_Edition_Preview_27.0.22` | Added experimental `Compact Block Storage` chunk format ahead of Q1 2027 `27.0`; watch `MinimumCompatibleClientVersion` impact (`#63`). | No |
 
 ### 3. Adjacent First-Party & Access-Layer Signals (`CL-10`)
