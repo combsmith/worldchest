@@ -502,6 +502,7 @@ def test_restore_worlds_preserve_unselected_keeps_sibling_worlds() -> None:
         files={
             "minecraftWorlds/W1/level.dat": w1_curr,
             "minecraftWorlds/W2/level.dat": w2_curr,
+            "minecraftWorlds/note.txt": b"stray-regular-file",
         },
     )
     runner = FakeAdbRunner([device])
@@ -516,6 +517,17 @@ def test_restore_worlds_preserve_unselected_keeps_sibling_worlds() -> None:
     assert staged == f"{REMOTE_FILES_DIR}/games_pre_worldchest_sel_adb_01"
     assert device.files["minecraftWorlds/W1/level.dat"] == w1_snap
     assert device.files["minecraftWorlds/W2/level.dat"] == w2_curr
+
+
+def test_pull_small_cap_allows_tar_framing_headroom() -> None:
+    device = FakeAdbDevice(
+        serial="SMALL1",
+        files={"minecraftWorlds/W1/level.dat": _encode_level_dat("Tiny")},
+    )
+    pulled = AdbDeviceAdapter(FakeAdbRunner([device])).pull_com_mojang_files(
+        "SMALL1", max_uncompressed_bytes=5_000
+    )
+    assert list(pulled) == ["minecraftWorlds/W1/level.dat"]
 
 
 def test_pull_and_restore_reject_duplicate_normalized_paths() -> None:

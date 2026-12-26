@@ -35,6 +35,7 @@ _REMOTE_TMP_DIR = "/data/local/tmp"
 
 _MAX_ENTRIES = 10_000
 _DEFAULT_MAX_TAR_BYTES = 512 * 1024 * 1024
+_TAR_FRAMING_HEADROOM_BYTES = 16 * 1024 * 1024
 _TAR_READ_CHUNK_BYTES = 64 * 1024
 _TAR_BLOCK_SIZE = 512
 _TAR_EOF_MIN_BYTES = 1024
@@ -362,6 +363,8 @@ class FakeAdbRunner:
             return AdbCommandResult(0, b"", b"")
         if command.startswith("ls -1 "):
             return self._handle_ls_dir(device, command.removeprefix("ls -1 ").strip())
+        if command.startswith("for d in ") and "printf " in command:
+            return self._handle_list_staged_world_dirs(device, command)
         if command.startswith("rm -f "):
             target = shlex.split(command)[2]
             device.temp_files.pop(target, None)
@@ -402,10 +405,29 @@ class FakeAdbRunner:
             {
                 parts[1]
                 for rel_path in source_files
-                if (parts := rel_path.split("/"))[0] == "minecraftWorlds" and len(parts) >= 3
+                if (parts := rel_path.split("/"))[0] == "minecraftWorlds" and len(parts) >= 2
             }
         )
         output = ("\n".join(world_ids) + "\n") if world_ids else ""
+        return AdbCommandResult(0, output.encode("utf-8"), b"")
+
+    def _handle_list_staged_world_dirs(
+        self, device: FakeAdbDevice, command: str
+    ) -> AdbCommandResult:
+        glob_raw = command.removeprefix("for d in ").split("; do ", 1)[0].strip()
+        staged_worlds = shlex.split(glob_raw)[0].removesuffix("/*")
+        staged_root = staged_worlds.removesuffix("/com.mojang/minecraftWorlds")
+        source_files = device.staged_games_dirs.get(staged_root)
+        if source_files is None:
+            return AdbCommandResult(0, b"", b"")
+        world_dirs = sorted(
+            {
+                parts[1]
+                for rel_path in source_files
+                if (parts := rel_path.split("/"))[0] == "minecraftWorlds" and len(parts) >= 3
+            }
+        )
+        output = ("\n".join(world_dirs) + "\n") if world_dirs else ""
         return AdbCommandResult(0, output.encode("utf-8"), b"")
 
     def _handle_shell_pipeline(self, device: FakeAdbDevice, command: str) -> AdbCommandResult:
@@ -879,7 +901,7 @@ class AdbDeviceAdapter:
         result = self._run_checked(
             ["-s", valid_serial, "exec-out", exec_cmd],
             context=f"Pulling Minecraft worlds from {valid_serial}",
-            max_stdout_bytes=max_uncompressed_bytes,
+            max_stdout_bytes=max_uncompressed_bytes + _TAR_FRAMING_HEADROOM_BYTES,
         )
         return _extract_tar_entries(
             result.stdout,
@@ -904,7 +926,12 @@ class AdbDeviceAdapter:
         required_ids = set(expected_world_ids)
         if preserve_unselected and staged_path is not None:
             q_staged_worlds = shlex.quote(f"{staged_path}/com.mojang/minecraftWorlds")
-            staged_res = self._runner.run(["-s", valid_serial, "shell", f"ls -1 {q_staged_worlds}"])
+            list_dirs_cmd = (
+                f"for d in {q_staged_worlds}/*; do"
+                ' if [ -d "$d" ]; then if [ ! -L "$d" ]; then'
+                " printf '%s\\n' \"${d##*/}\"; fi; fi; done"
+            )
+            staged_res = self._runner.run(["-s", valid_serial, "shell", list_dirs_cmd])
             if staged_res.returncode == 0:
                 required_ids.update(_parse_world_listing(staged_res.stdout))
         if restored_ids != required_ids:
@@ -971,5 +998,5 @@ class AdbDeviceAdapter:
             return actual_staged
         finally:
             if pushed:
-                with contextlib.suppress(Exception):
+                with contextlib.suppress(WorldChestError, OSError):
                     self._runner.run(["-s", valid_serial, "shell", f"rm -f {q_tar}"])

@@ -287,6 +287,35 @@ def _verify_restored_worlds(
             )
 
 
+def _preflight_promotion_targets(
+    base_dir: Path,
+    tmp_stage: Path,
+    *,
+    is_direct_worlds_dir: bool,
+    staged_backup_path: Path,
+    timestamp_tag: str,
+) -> dict[str, Path]:
+    if is_direct_worlds_dir:
+        return {}
+    if staged_backup_path.exists():
+        raise DeviceAccessError(f"Staged backup directory already exists: {staged_backup_path}")
+    media_backups: dict[str, Path] = {}
+    for entry in sorted(tmp_stage.iterdir()):
+        dest_sub = base_dir / entry.name
+        if dest_sub.is_symlink():
+            raise UnsafeArchiveError(f"Refusing symlinked restore subdirectory: {dest_sub}")
+        if dest_sub.exists() and not dest_sub.is_dir():
+            raise DeviceAccessError(f"Restore target subdirectory is not a directory: {dest_sub}")
+        if entry.name != _WORLDS_DIR_NAME and dest_sub.exists() and any(dest_sub.iterdir()):
+            media_backup = (
+                base_dir.parent / f"{base_dir.name}_{entry.name}_pre_worldchest_{timestamp_tag}"
+            )
+            if media_backup.exists():
+                raise DeviceAccessError(f"Staged backup directory already exists: {media_backup}")
+            media_backups[entry.name] = media_backup
+    return media_backups
+
+
 def _promote_staged_restore(
     base_dir: Path,
     tmp_stage: Path,
@@ -295,6 +324,13 @@ def _promote_staged_restore(
     staged_backup_path: Path,
     timestamp_tag: str,
 ) -> str | None:
+    media_backups = _preflight_promotion_targets(
+        base_dir,
+        tmp_stage,
+        is_direct_worlds_dir=is_direct_worlds_dir,
+        staged_backup_path=staged_backup_path,
+        timestamp_tag=timestamp_tag,
+    )
     if is_direct_worlds_dir:
         had_existing = base_dir.exists() and any(base_dir.iterdir())
         if had_existing:
@@ -312,16 +348,9 @@ def _promote_staged_restore(
                 shutil.move(str(dest_sub), str(staged_backup_path))
                 staged_used = str(staged_backup_path)
             else:
-                media_backup = (
-                    base_dir.parent / f"{base_dir.name}_{entry.name}_pre_worldchest_{timestamp_tag}"
-                )
-                if media_backup.exists():
-                    raise DeviceAccessError(
-                        f"Staged backup directory already exists: {media_backup}"
-                    )
-                shutil.move(str(dest_sub), str(media_backup))
+                shutil.move(str(dest_sub), str(media_backups[entry.name]))
         elif dest_sub.exists():
-            shutil.rmtree(dest_sub)
+            dest_sub.rmdir()
         shutil.move(str(entry), str(dest_sub))
     return staged_used
 
@@ -343,7 +372,10 @@ class FilesystemWorldAdapter:
         abs_root = _normalize_root_path(root)
         if not abs_root.exists() or not abs_root.is_dir():
             raise DeviceAccessError(f"Directory does not exist or is not a folder: {root}")
-        if (abs_root / _WORLDS_DIR_NAME).is_dir():
+        worlds_sub = abs_root / _WORLDS_DIR_NAME
+        if worlds_sub.is_symlink():
+            raise UnsafeArchiveError(f"Refusing symlinked minecraftWorlds directory: {worlds_sub}")
+        if worlds_sub.is_dir():
             return abs_root, False
         if abs_root.name == _WORLDS_DIR_NAME:
             return abs_root, True

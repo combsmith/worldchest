@@ -515,3 +515,80 @@ def test_relative_dot_root_works_cleanly(tmp_path: Path, monkeypatch: pytest.Mon
     resolved, is_direct = FilesystemWorldAdapter.resolve_com_mojang_root(Path("."))
     assert resolved == target
     assert is_direct is True
+
+
+def test_promote_staged_restore_validates_subdirs_and_rotates_media(tmp_path: Path) -> None:
+    # 1. Media folder backup rotation + empty dir rmdir
+    root = tmp_path / "com.mojang"
+    _write_file(root / "Screenshots" / "old.png", b"old-png")
+    (root / "minecraftWorlds").mkdir(parents=True)
+    FilesystemWorldAdapter.restore_to_com_mojang_dir(
+        root,
+        {
+            "minecraftWorlds/W1/level.dat": _encode_level_dat("W1"),
+            "Screenshots/new.png": b"new-png",
+        },
+        timestamp_tag="media_rot_1",
+    )
+    media_bak = tmp_path / "com.mojang_Screenshots_pre_worldchest_media_rot_1"
+    assert (media_bak / "old.png").read_bytes() == b"old-png"
+    assert (root / "Screenshots" / "new.png").read_bytes() == b"new-png"
+
+    # 2. Media backup collision fails BEFORE touching live minecraftWorlds or Screenshots
+    live_w1 = _encode_level_dat("Live W1")
+    _write_file(root / "minecraftWorlds" / "W1" / "level.dat", live_w1)
+    (tmp_path / "com.mojang_Screenshots_pre_worldchest_media_col").mkdir()
+    with pytest.raises(DeviceAccessError, match="already exists"):
+        FilesystemWorldAdapter.restore_to_com_mojang_dir(
+            root,
+            {
+                "minecraftWorlds/W1/level.dat": _encode_level_dat("New W1"),
+                "Screenshots/next.png": b"next",
+            },
+            timestamp_tag="media_col",
+        )
+    assert (root / "minecraftWorlds" / "W1" / "level.dat").read_bytes() == live_w1
+    assert (root / "Screenshots" / "new.png").read_bytes() == b"new-png"
+
+    # 3. Symlinked minecraftWorlds rejected even with preserve_unselected=False
+    sym_root = tmp_path / "sym_worlds_root"
+    sym_root.mkdir()
+    empty_ext = tmp_path / "empty_ext"
+    empty_ext.mkdir()
+    (sym_root / "minecraftWorlds").symlink_to(empty_ext)
+    with pytest.raises(UnsafeArchiveError, match="symlink"):
+        FilesystemWorldAdapter.restore_to_com_mojang_dir(
+            sym_root,
+            {"minecraftWorlds/W1/level.dat": _encode_level_dat("W1")},
+            timestamp_tag="sym_false",
+            preserve_unselected=False,
+        )
+
+    # 4. Symlinked or file-typed Screenshots subdirectory rejected before mutation
+    file_sub_root = tmp_path / "file_sub_root"
+    _write_file(file_sub_root / "minecraftWorlds" / "W1" / "level.dat", live_w1)
+    (file_sub_root / "Screenshots").write_bytes(b"not-a-dir")
+    with pytest.raises(DeviceAccessError, match="not a directory"):
+        FilesystemWorldAdapter.restore_to_com_mojang_dir(
+            file_sub_root,
+            {
+                "minecraftWorlds/W1/level.dat": _encode_level_dat("New"),
+                "Screenshots/x.png": b"x",
+            },
+            timestamp_tag="file_sub",
+        )
+    assert (file_sub_root / "minecraftWorlds" / "W1" / "level.dat").read_bytes() == live_w1
+
+    sym_sub_root = tmp_path / "sym_sub_root"
+    _write_file(sym_sub_root / "minecraftWorlds" / "W1" / "level.dat", live_w1)
+    (sym_sub_root / "Screenshots").symlink_to(empty_ext)
+    with pytest.raises(UnsafeArchiveError, match="symlink"):
+        FilesystemWorldAdapter.restore_to_com_mojang_dir(
+            sym_sub_root,
+            {
+                "minecraftWorlds/W1/level.dat": _encode_level_dat("New"),
+                "Screenshots/x.png": b"x",
+            },
+            timestamp_tag="sym_sub",
+        )
+    assert (sym_sub_root / "minecraftWorlds" / "W1" / "level.dat").read_bytes() == live_w1
