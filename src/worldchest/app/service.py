@@ -237,15 +237,18 @@ class WorldChestService:
         world_ids: Sequence[str] | None = None,
         target_version: BedrockVersion | None = None,
         allow_version_override: bool = False,
+        verify_integrity: bool = True,
     ) -> RestoreReceipt:
         """Restore or rewind a snapshot non-destructively after integrity and version checks."""
         self.vault.consent.require_consent()
         manifest = self.vault.get_snapshot(snapshot_id)
-        integrity_errors = self.vault.verify_snapshot_integrity(snapshot_id)
-        if integrity_errors:
-            raise IntegrityMismatchError(
-                f"Snapshot {snapshot_id!r} failed integrity check: {'; '.join(integrity_errors)}"
-            )
+        if verify_integrity:
+            integrity_errors = self.vault.verify_snapshot_integrity(snapshot_id)
+            if integrity_errors:
+                raise IntegrityMismatchError(
+                    f"Snapshot {snapshot_id!r} failed integrity check: "
+                    f"{'; '.join(integrity_errors)}"
+                )
 
         selected_worlds = self._select_worlds_for_restore(manifest, world_ids)
         effective_target_version = self._resolve_target_version(

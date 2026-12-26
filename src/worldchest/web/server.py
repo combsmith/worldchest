@@ -7,6 +7,7 @@ import binascii
 import json
 import re
 import secrets
+import shutil
 import socket
 import tempfile
 from collections.abc import Callable, Mapping
@@ -105,7 +106,13 @@ def _is_allowed_origin(origin: str, port: int) -> bool:
 
 def _decode_path_segment(raw_segment: str, label: str) -> str:
     decoded = unquote(raw_segment)
-    if not decoded or "/" in decoded or "\\" in decoded or "\x00" in decoded:
+    if (
+        not decoded
+        or "/" in decoded
+        or "\\" in decoded
+        or "\x00" in decoded
+        or decoded in (".", "..")
+    ):
         raise UnsafeArchiveError(f"Invalid {label} in request path: {raw_segment!r}")
     return decoded
 
@@ -253,6 +260,8 @@ class WorldChestRequestHandler(BaseHTTPRequestHandler):
         self._send_bytes(status, encoded, "application/json; charset=utf-8")
 
     def _send_error_json(self, status: HTTPStatus, message: str, error_type: str) -> None:
+        # Request bodies may be unread on error paths; close to avoid keep-alive poisoning.
+        self.close_connection = True
         self._send_json(
             status,
             {"error": message, "error_type": error_type},
@@ -347,6 +356,8 @@ class WorldChestRequestHandler(BaseHTTPRequestHandler):
             self._send_error_json(_error_status(exc), str(exc), type(exc).__name__)
         except ValueError as exc:
             self._send_error_json(HTTPStatus.UNPROCESSABLE_ENTITY, str(exc), "ValueError")
+        except Exception as exc:
+            self._send_error_json(_error_status(exc), "Internal server error.", type(exc).__name__)
 
     def do_GET(self) -> None:
         """Validate Host header and route GET requests for dashboard HTML and API reads."""
@@ -523,14 +534,16 @@ class WorldChestRequestHandler(BaseHTTPRequestHandler):
             exported_path = self._wc_server.service.export_mcworld(
                 snapshot_id, world_id, output_path
             )
-            archive_bytes = exported_path.read_bytes()
-        disposition = f'attachment; filename="{_safe_download_filename(world_id)}"'
-        self._send_bytes(
-            HTTPStatus.OK,
-            archive_bytes,
-            "application/octet-stream",
-            extra_headers={"Content-Disposition": disposition},
-        )
+            file_size = exported_path.stat().st_size
+            disposition = f'attachment; filename="{_safe_download_filename(world_id)}"'
+            self.send_response(int(HTTPStatus.OK))
+            self._apply_security_headers()
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(file_size))
+            self.send_header("Content-Disposition", disposition)
+            self.end_headers()
+            with exported_path.open("rb") as handle:
+                shutil.copyfileobj(handle, self.wfile)
 
     def _handle_restore(self) -> None:
         payload = _parse_json_object(self._read_request_body())
