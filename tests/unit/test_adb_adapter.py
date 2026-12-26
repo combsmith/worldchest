@@ -526,3 +526,16 @@ def test_pull_and_restore_reject_duplicate_normalized_paths() -> None:
             },
             timestamp_tag="dup_t",
         )
+
+
+def test_restore_refuses_to_reuse_existing_staged_backup_tag() -> None:
+    device = FakeAdbDevice(
+        serial="S24_DUP",
+        android_release="15",
+        files={"minecraftWorlds/OLD/level.dat": _encode_level_dat("Old")},
+    )
+    adapter = AdbDeviceAdapter(FakeAdbRunner([device]))
+    payload = {"minecraftWorlds/NEW/level.dat": _encode_level_dat("New")}
+    adapter.restore_worlds_android15_safe("S24_DUP", payload, timestamp_tag="dup_tag")
+    with pytest.raises(DeviceAccessError, match="already exists"):
+        adapter.restore_worlds_android15_safe("S24_DUP", payload, timestamp_tag="dup_tag")

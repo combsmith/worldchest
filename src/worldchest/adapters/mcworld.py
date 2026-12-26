@@ -238,6 +238,11 @@ def export_world_to_mcworld(
     safe_id = safe_world_cli_arg(world_id).removeprefix("./")
     world_entries = _collect_world_export_entries(snapshot_files, safe_id)
 
+    existing_ancestor = output_path.parent
+    while not existing_ancestor.exists() and existing_ancestor != existing_ancestor.parent:
+        existing_ancestor = existing_ancestor.parent
+    if existing_ancestor != output_path.parent and existing_ancestor.is_symlink():
+        raise UnsafeArchiveError(f"Refusing symlinked export ancestor: {existing_ancestor}")
     output_path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(
         dir=output_path.parent,

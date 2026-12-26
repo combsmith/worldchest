@@ -281,7 +281,7 @@ class FakeAdbRunner:
         return AdbCommandResult(0, b"", b"")
 
     def _exec_pipeline_step(self, device: FakeAdbDevice, step: str) -> AdbCommandResult:
-        if step.startswith("if [ -d ") and "; then mv " in step:
+        if step.startswith("if [ -d ") and "; else mv " in step:
             return self._exec_staged_mv(device, step)
         if step.startswith("if [ -d ") and "cp -a " in step:
             return self._exec_preserve_unselected(device, step)
@@ -315,10 +315,12 @@ class FakeAdbRunner:
         return AdbCommandResult(1, b"", f"Unsupported pipeline step: {step}\n".encode())
 
     def _exec_staged_mv(self, device: FakeAdbDevice, step: str) -> AdbCommandResult:
-        mv_part = step.split("; then ", 1)[1].removesuffix("; fi").strip()
+        mv_part = step.split("; else ", 1)[1].removesuffix("; fi; fi").strip()
         mv_tokens = shlex.split(mv_part)
         if len(mv_tokens) != 3 or mv_tokens[0] != "mv":
             return AdbCommandResult(1, b"", f"Invalid staged mv step: {step}\n".encode())
+        if mv_tokens[2] in device.staged_games_dirs:
+            return AdbCommandResult(1, b"", b"staged backup already exists\n")
         if device.files or device.games_locked_owner_only:
             return self._move_games_dir(device, mv_tokens[2])
         return AdbCommandResult(0, b"", b"")
@@ -356,7 +358,7 @@ class FakeAdbRunner:
         if raw is None:
             return AdbCommandResult(1, b"", f"tar: {remote_tar}: No such file\n".encode())
         with tarfile.open(fileobj=BytesIO(raw), mode="r:*") as tf:
-            for member in tf.getmembers():
+            for member in tf:
                 if member.isdir():
                     continue
                 if not member.isreg():
@@ -609,15 +611,15 @@ class AdbDeviceAdapter:
         )
         try:
             with tarfile.open(fileobj=BytesIO(result.stdout), mode="r:*") as tf:
-                members = tf.getmembers()
-                if len(members) > _MAX_ENTRIES:
-                    raise UnsafeArchiveError(
-                        "ADB tar stream exceeds maximum entry limit "
-                        f"({len(members)} > {_MAX_ENTRIES})"
-                    )
                 remaining = max_uncompressed_bytes
                 collected: dict[str, bytes] = {}
-                for member in members:
+                entry_count = 0
+                for member in tf:
+                    entry_count += 1
+                    if entry_count > _MAX_ENTRIES:
+                        raise UnsafeArchiveError(
+                            f"ADB tar stream exceeds maximum entry limit ({_MAX_ENTRIES})"
+                        )
                     if member.isdir():
                         continue
                     _validate_tar_member(member)
@@ -681,7 +683,8 @@ class AdbDeviceAdapter:
                 " fi; fi; done; fi"
             )
         stage_script = (
-            f"if [ -d {q_games} ]; then mv {q_games} {q_staged}; fi"
+            f"if [ -d {q_games} ]; then if [ -e {q_staged} ]; then false;"
+            f" else mv {q_games} {q_staged}; fi; fi"
             f" && mkdir -p {q_worlds}"
             f" && tar -xzf {q_tar} -C {q_com_mojang}"
             f"{preserve_step}"

@@ -440,3 +440,17 @@ def test_export_world_to_mcworld_rejects_symlinks_and_duplicates(tmp_path: Path)
             swapped,
         )
     assert list(tmp_path.glob(".worldchest-*.tmp")) == []
+
+
+def test_export_refuses_missing_parent_under_symlinked_ancestor(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(outside)
+    with pytest.raises(UnsafeArchiveError, match="symlinked export ancestor"):
+        export_world_to_mcworld(
+            {"minecraftWorlds/WorldA/level.dat": _encode_level_dat()},
+            "WorldA",
+            link / "sub" / "w.mcworld",
+        )
+    assert not (outside / "sub").exists()

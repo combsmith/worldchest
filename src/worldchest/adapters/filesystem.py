@@ -39,10 +39,19 @@ def _check_symlink(entry_path: Path, resolved_root: Path) -> bool:
     return True
 
 
-def _write_file_atomic(dest: Path, data: bytes, base_resolved: Path) -> None:
+def _nearest_existing(path: Path) -> Path:
+    current = path
+    while not current.exists() and current != current.parent:
+        current = current.parent
+    return current
+
+
+def _write_file_atomic(dest: Path, data: bytes | Path, base_resolved: Path) -> None:
     parent = dest.parent
     if dest.is_symlink() or parent.is_symlink():
         raise UnsafeArchiveError(f"Refusing symlink target or parent: {dest}")
+    if not _nearest_existing(parent).resolve(strict=False).is_relative_to(base_resolved):
+        raise UnsafeArchiveError(f"Refusing to write outside target root: {dest}")
     parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with contextlib.suppress(OSError):
         os.chmod(parent, 0o700)
@@ -53,7 +62,11 @@ def _write_file_atomic(dest: Path, data: bytes, base_resolved: Path) -> None:
     tmp_path = Path(tmp_name)
     try:
         with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
+            if isinstance(data, Path):
+                with data.open("rb") as source:
+                    shutil.copyfileobj(source, handle)
+            else:
+                handle.write(data)
         if dest.is_symlink():
             raise UnsafeArchiveError(f"Refusing to replace symlink target: {dest}")
         os.replace(tmp_path, dest)
@@ -135,7 +148,7 @@ def _restore_unselected_worlds(
                     raise UnsafeArchiveError(f"Refusing symlink inside staged world: {source_file}")
                 rel_inner = source_file.relative_to(entry)
                 dest_file = worlds_root / entry.name / rel_inner
-                _write_file_atomic(dest_file, source_file.read_bytes(), base_resolved)
+                _write_file_atomic(dest_file, source_file, base_resolved)
         preserved_ids.add(entry.name)
     return preserved_ids
 
