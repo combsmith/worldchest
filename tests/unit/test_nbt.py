@@ -264,13 +264,24 @@ def test_invalid_utf8_nbt_string_is_rejected() -> None:
         parse_bedrock_level_dat(_wrap_level_dat(body))
 
 
-def test_oversized_collection_is_rejected() -> None:
+def test_oversized_collection_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
     body = b"\x09" + _pack_name("L") + b"\x0a" + struct.pack("<i", 1_000_001) + b"\x00" * 1_100_000
     with pytest.raises(UnsafeArchiveError, match="exceeds maximum"):
         parse_bedrock_level_dat(_wrap_level_dat(body))
     byte_array = b"\x07" + _pack_name("B") + struct.pack("<i", 1_000_001)
     with pytest.raises(UnsafeArchiveError, match="exceeds maximum"):
         parse_bedrock_level_dat(_wrap_level_dat(byte_array))
+
+    monkeypatch.setattr("worldchest.domain.nbt._MAX_COLLECTION_LEN", 3)
+    four_entries = b"".join(b"\x01" + _pack_name(f"k{i}") + b"\x01" for i in range(4))
+    with pytest.raises(UnsafeArchiveError, match="TAG_Compound length 4"):
+        parse_bedrock_level_dat(_wrap_level_dat(four_entries))
+    dup_entries = b"".join(b"\x01" + _pack_name("dup") + b"\x01" for _ in range(4))
+    with pytest.raises(UnsafeArchiveError, match="TAG_Compound length 4"):
+        parse_bedrock_level_dat(_wrap_level_dat(dup_entries))
+    int_array = b"\x0b" + _pack_name("I") + struct.pack("<i", 4) + struct.pack("<4i", 1, 2, 3, 4)
+    with pytest.raises(UnsafeArchiveError, match="TAG_Int_Array length 4"):
+        parse_bedrock_level_dat(_wrap_level_dat(int_array))
 
 
 def test_corrupt_level_dat_falls_back_to_levelname_txt(caplog: pytest.LogCaptureFixture) -> None:

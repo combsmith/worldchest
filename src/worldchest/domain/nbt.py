@@ -133,12 +133,15 @@ class _BufferReader:
         if depth > _MAX_DEPTH:
             raise UnsafeArchiveError(f"NBT nesting depth exceeds maximum of {_MAX_DEPTH}")
         result: dict[str, object] = {}
+        entry_count = 0
         while True:
             if self._offset >= len(self._data):
                 raise UnsafeArchiveError("NBT compound is unterminated (missing TAG_End)")
             tag_id = self._read_u8()
             if tag_id == _TAG_END:
                 return result
+            entry_count += 1
+            self._check_collection_len(entry_count, "TAG_Compound")
             name = self._read_string()
             result[name] = self._read_tag_value(tag_id, depth)
 

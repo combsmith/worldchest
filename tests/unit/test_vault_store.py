@@ -272,7 +272,10 @@ def test_list_snapshots_and_receipts_return_empty_when_uninitialized(tmp_path: P
     }
 
 
-@pytest.mark.parametrize("bad_id", ["", "../escape", "a/b", "a\\b", ".hidden", "bad\x00id"])
+@pytest.mark.parametrize(
+    "bad_id",
+    ["", "ab", "a..b", "C:evil", "../escape", "a/b", "a\\b", ".hidden", "bad\x00id"],
+)
 def test_snapshot_and_receipt_identifiers_reject_traversal(tmp_path: Path, bad_id: str) -> None:
     store = _make_consented_store(tmp_path)
 
@@ -520,8 +523,20 @@ def test_materialize_rejects_unsafe_persisted_path(tmp_path: Path) -> None:
     data = json.loads(path.read_text(encoding="utf-8"))
     data["files"][0]["relative_path"] = "../../outside"
     path.write_text(json.dumps(data), encoding="utf-8")
-    with pytest.raises(UnsafeArchiveError):
+    errors = store.verify_snapshot_integrity(manifest.snapshot_id)
+    assert errors and "unsafe relative path" in errors[0].lower()
+    with pytest.raises(IntegrityMismatchError, match="unsafe relative path"):
         store.materialize_snapshot_files(manifest.snapshot_id)
+    with (
+        patch.object(VaultStore, "verify_snapshot_integrity", return_value=[]),
+        pytest.raises(UnsafeArchiveError),
+    ):
+        store.materialize_snapshot_files(manifest.snapshot_id)
+
+    data["files"][0]["relative_path"] = "./" + manifest.files[0].relative_path
+    path.write_text(json.dumps(data), encoding="utf-8")
+    non_canonical = store.verify_snapshot_integrity(manifest.snapshot_id)
+    assert non_canonical and "non-canonical" in non_canonical[0].lower()
 
 
 def test_materialize_rejects_blob_swapped_after_verification(tmp_path: Path) -> None:
@@ -560,3 +575,95 @@ def test_get_restore_receipt_rejects_mismatched_receipt_id(tmp_path: Path) -> No
     )
     with pytest.raises(WorldChestError, match="does not match filename"):
         store.get_restore_receipt("rcpt-other")
+
+
+def test_get_snapshot_rejects_mismatched_snapshot_id(tmp_path: Path) -> None:
+    store = _make_consented_store(tmp_path)
+    manifest = store.create_snapshot(_sample_world_files(), source_kind="folder", source_label="t")
+    src = store.vault_dir / "snapshots" / f"{manifest.snapshot_id}.json"
+    (store.vault_dir / "snapshots" / "snap-other.json").write_text(
+        src.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    with pytest.raises(WorldChestError, match="does not match filename"):
+        store.get_snapshot("snap-other")
+    errors = store.verify_snapshot_integrity("snap-other")
+    assert errors and "does not match filename" in errors[0]
+
+
+def test_symlinks_inside_vault_are_rejected(tmp_path: Path) -> None:
+    store = _make_consented_store(tmp_path)
+    manifest = store.create_snapshot(_sample_world_files(), source_kind="folder", source_label="t")
+    entry = manifest.files[0]
+    blob = store.blob_path(entry.content_hash)
+    outside = tmp_path / "outside.bin"
+    outside.write_bytes(blob.read_bytes())
+    blob.unlink()
+    blob.symlink_to(outside)
+
+    errors = store.verify_snapshot_integrity(manifest.snapshot_id)
+    assert errors and "symlink" in errors[0].lower()
+    with pytest.raises(IntegrityMismatchError, match="symlink"):
+        store.materialize_snapshot_files(manifest.snapshot_id)
+
+    snap_file = store.vault_dir / "snapshots" / f"{manifest.snapshot_id}.json"
+    outside_snap = tmp_path / "outside.json"
+    outside_snap.write_text(snap_file.read_text(encoding="utf-8"), encoding="utf-8")
+    snap_file.unlink()
+    snap_file.symlink_to(outside_snap)
+    with pytest.raises(UnsafeArchiveError, match="symlink"):
+        store.get_snapshot(manifest.snapshot_id)
+
+    resolved_escape = tmp_path / "other" / "file.json"
+    with pytest.raises(UnsafeArchiveError, match="escapes vault root"):
+        store._ensure_no_symlink_escape(resolved_escape)
+
+    symlink_vault = tmp_path / "sym_vault"
+    symlink_vault.symlink_to(store.vault_dir)
+    sym_store = VaultStore(symlink_vault)
+    with pytest.raises(UnsafeArchiveError, match="symlink"):
+        sym_store.list_snapshots()
+    with pytest.raises(UnsafeArchiveError, match="symlink"):
+        sym_store.list_restore_receipts()
+    with pytest.raises(UnsafeArchiveError, match="symlink"):
+        sym_store.storage_summary()
+    with pytest.raises(UnsafeArchiveError, match="symlink"):
+        sym_store._ensure_no_symlink_escape(symlink_vault / "blobs" / "aa" / ("a" * 64))
+
+    blobs_link_store = VaultStore(tmp_path / "blobs_link_vault")
+    blobs_link_store.consent.record_consent(guardian_confirmed_adult=True, guardian_label="Parent")
+    outside_blobs = tmp_path / "outside_blobs"
+    outside_blobs.mkdir()
+    (blobs_link_store.vault_dir / "blobs").rmdir()
+    (blobs_link_store.vault_dir / "blobs").symlink_to(outside_blobs)
+    with pytest.raises(UnsafeArchiveError, match="symlink"):
+        blobs_link_store._ensure_no_symlink_escape(
+            blobs_link_store.vault_dir / "blobs" / "aa" / ("a" * 64)
+        )
+
+
+def test_hidden_dotfiles_and_stray_files_are_ignored(tmp_path: Path) -> None:
+    store = _make_consented_store(tmp_path)
+    snap = store.create_snapshot(_sample_world_files(), source_kind="folder", source_label="t")
+    store.record_restore_receipt(
+        snapshot_id=snap.snapshot_id,
+        target_kind="folder",
+        target_label="Folder",
+        target_game_version=None,
+        world_ids=["world-alpha"],
+        staged_backup_path=None,
+    )
+    (store.vault_dir / "snapshots" / "._snap-appledouble.json").write_bytes(b"\x00\x05\x16\x07")
+    (store.vault_dir / "receipts" / "._rcpt-appledouble.json").write_bytes(b"\x00\x05\x16\x07")
+    (store.vault_dir / "blobs" / ".DS_Store").write_bytes(b"junk")
+    (store.vault_dir / "blobs" / "not-a-shard").mkdir()
+    (store.vault_dir / "blobs" / "not-a-shard" / ("a" * 64)).write_bytes(b"junk")
+    shard = store.vault_dir / "blobs" / "ff"
+    shard.mkdir(exist_ok=True)
+    (shard / ".tmpfile.tmp").write_bytes(b"junk")
+    (shard / ("00" + "f" * 62)).write_bytes(b"wrong-shard")
+
+    assert [item.snapshot_id for item in store.list_snapshots()] == [snap.snapshot_id]
+    assert len(store.list_restore_receipts()) == 1
+    summary = store.storage_summary()
+    assert summary["unique_blob_count"] == 4
+    assert summary["vault_blob_bytes"] == snap.newly_stored_bytes

@@ -30,19 +30,14 @@ from worldchest.vault.consent import (
 )
 
 _SHA256_RE = re.compile(r"[0-9a-f]{64}")
+_SHARD_RE = re.compile(r"[0-9a-f]{2}")
+_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{2,80}$")
 _WORLD_PREFIX = "minecraftWorlds/"
 
 
 def _validate_identifier(identifier: str, kind: str) -> str:
-    """Validate snapshot and receipt identifiers against path traversal."""
-    if (
-        not identifier
-        or identifier.startswith(".")
-        or "/" in identifier
-        or "\\" in identifier
-        or ".." in identifier
-        or "\x00" in identifier
-    ):
+    """Validate snapshot and receipt identifiers against path traversal and drive prefixes."""
+    if _ID_RE.fullmatch(identifier) is None or ".." in identifier:
         raise UnsafeArchiveError(f"Invalid {kind}: {identifier!r}")
     return identifier
 
@@ -96,6 +91,18 @@ class VaultStore:
         if _SHA256_RE.fullmatch(content_hash) is None:
             raise UnsafeArchiveError(f"Invalid SHA-256 content hash: {content_hash!r}")
         return self._blobs_dir / content_hash[:2] / content_hash
+
+    def _ensure_no_symlink_escape(self, path: Path) -> None:
+        if self.vault_dir.is_symlink():
+            raise UnsafeArchiveError(f"Refusing symlinked vault directory: {self.vault_dir}")
+        for vault_subdir in (self._blobs_dir, self._snapshots_dir, self._receipts_dir):
+            if path.is_relative_to(vault_subdir) and vault_subdir.is_symlink():
+                raise UnsafeArchiveError(f"Refusing symlinked vault subdirectory: {vault_subdir}")
+        if path.parent.is_symlink() or path.is_symlink():
+            raise UnsafeArchiveError(f"Refusing symlink inside vault: {path}")
+        vault_resolved = self.vault_dir.resolve(strict=False)
+        if not path.resolve(strict=False).is_relative_to(vault_resolved):
+            raise UnsafeArchiveError(f"Vault path escapes vault root: {path}")
 
     def create_snapshot(
         self,
@@ -152,9 +159,15 @@ class VaultStore:
 
     def list_snapshots(self) -> list[SnapshotManifest]:
         """Return all stored snapshot manifests sorted newest-first."""
+        if self.vault_dir.is_symlink() or self._snapshots_dir.is_symlink():
+            raise UnsafeArchiveError(f"Refusing symlinked vault directory: {self._snapshots_dir}")
         if not self._snapshots_dir.is_dir():
             return []
-        snapshots = [self._read_snapshot_file(path) for path in self._snapshots_dir.glob("*.json")]
+        snapshots = [
+            self._read_snapshot_file(path)
+            for path in sorted(self._snapshots_dir.glob("*.json"))
+            if not path.name.startswith(".")
+        ]
         snapshots.sort(key=lambda item: (item.created_at, item.snapshot_id), reverse=True)
         return snapshots
 
@@ -221,7 +234,9 @@ class VaultStore:
                 raise UnsafeArchiveError(
                     f"Snapshot {snapshot_id} has colliding normalized path: {safe_path!r}"
                 )
-            data = self.blob_path(entry.content_hash).read_bytes()
+            blob = self.blob_path(entry.content_hash)
+            self._ensure_no_symlink_escape(blob)
+            data = blob.read_bytes()
             if (
                 len(data) != entry.size_bytes
                 or hashlib.sha256(data).hexdigest() != entry.content_hash
@@ -262,9 +277,15 @@ class VaultStore:
 
     def list_restore_receipts(self) -> list[RestoreReceipt]:
         """Return all stored restore receipts sorted newest-first."""
+        if self.vault_dir.is_symlink() or self._receipts_dir.is_symlink():
+            raise UnsafeArchiveError(f"Refusing symlinked vault directory: {self._receipts_dir}")
         if not self._receipts_dir.is_dir():
             return []
-        receipts = [self._read_receipt_file(path) for path in self._receipts_dir.glob("*.json")]
+        receipts = [
+            self._read_receipt_file(path)
+            for path in sorted(self._receipts_dir.glob("*.json"))
+            if not path.name.startswith(".")
+        ]
         receipts.sort(key=lambda item: (item.restored_at, item.receipt_id), reverse=True)
         return receipts
 
@@ -309,9 +330,24 @@ class VaultStore:
         receipts = self.list_restore_receipts()
         unique_blob_count = 0
         vault_blob_bytes = 0
+        if self.vault_dir.is_symlink() or self._blobs_dir.is_symlink():
+            raise UnsafeArchiveError(f"Refusing symlinked vault directory: {self._blobs_dir}")
         if self._blobs_dir.is_dir():
-            for candidate in self._blobs_dir.rglob("*"):
-                if candidate.is_file():
+            for shard_dir in self._blobs_dir.iterdir():
+                if (
+                    shard_dir.is_symlink()
+                    or not shard_dir.is_dir()
+                    or _SHARD_RE.fullmatch(shard_dir.name) is None
+                ):
+                    continue
+                for candidate in shard_dir.iterdir():
+                    if (
+                        candidate.is_symlink()
+                        or not candidate.is_file()
+                        or _SHA256_RE.fullmatch(candidate.name) is None
+                        or not candidate.name.startswith(shard_dir.name)
+                    ):
+                        continue
                     unique_blob_count += 1
                     vault_blob_bytes += candidate.stat().st_size
         return {
@@ -357,6 +393,7 @@ class VaultStore:
             content_hash = hashlib.sha256(content).hexdigest()
             md5_digest = hashlib.md5(content, usedforsecurity=False).hexdigest()
             target = self.blob_path(content_hash)
+            self._ensure_no_symlink_escape(target)
             if target.is_file() and self._blob_is_intact(target, content_hash, len(content)):
                 deduplicated_bytes += len(content)
             else:
@@ -382,7 +419,17 @@ class VaultStore:
         return len(data) == size and hashlib.sha256(data).hexdigest() == content_hash
 
     def _verify_entry(self, entry: SnapshotFileEntry) -> list[str]:
-        blob = self.blob_path(entry.content_hash)
+        try:
+            normalized = validate_safe_relative_path(entry.relative_path)
+        except UnsafeArchiveError as exc:
+            return [f"{entry.relative_path}: unsafe relative path ({exc})"]
+        if normalized != entry.relative_path:
+            return [f"{entry.relative_path}: non-canonical relative path (expected {normalized!r})"]
+        try:
+            blob = self.blob_path(entry.content_hash)
+            self._ensure_no_symlink_escape(blob)
+        except UnsafeArchiveError as exc:
+            return [f"{entry.relative_path}: {exc}"]
         if not blob.is_file():
             return [f"{entry.relative_path}: missing blob {entry.content_hash}"]
         data = blob.read_bytes()
@@ -407,13 +454,21 @@ class VaultStore:
         return errors
 
     def _read_snapshot_file(self, path: Path) -> SnapshotManifest:
+        self._ensure_no_symlink_escape(path)
         raw = _load_json_object(path, "snapshot manifest")
         try:
-            return SnapshotManifest.from_dict(raw)
+            manifest = SnapshotManifest.from_dict(raw)
         except ValueError as exc:
             raise WorldChestError(f"Corrupt snapshot manifest at {path}: {exc}") from exc
+        if manifest.snapshot_id != path.stem:
+            raise WorldChestError(
+                f"Corrupt snapshot manifest at {path}: snapshot_id {manifest.snapshot_id!r} "
+                f"does not match filename {path.stem!r}."
+            )
+        return manifest
 
     def _read_receipt_file(self, path: Path) -> RestoreReceipt:
+        self._ensure_no_symlink_escape(path)
         raw = _load_json_object(path, "restore receipt")
         try:
             receipt = RestoreReceipt.from_dict(raw)

@@ -127,6 +127,12 @@ def test_safe_world_cli_arg_prefixes_leading_dash_and_rejects_bad_ids() -> None:
         "minecraftWorlds/abc=/minecraftpe/options.txt",
         "minecraftWorlds/abc=/resource_packs/pack/manifest.json",
         "minecraftWorlds/abc=/behavior_packs/p/x.json",
+        "development_resource_packs/dp1/manifest.json",
+        "development_behavior_packs/dp2/manifest.json",
+        "development_skin_packs/dp3/skins.json",
+        "minecraftWorlds/abc=/development_resource_packs/dp1/manifest.json",
+        "minecraftWorlds/abc=/development_behavior_packs/dp2/manifest.json",
+        "minecraftWorlds/abc=/development_skin_packs/dp3/skins.json",
     ],
 )
 def test_nested_excluded_paths_are_skipped(path: str) -> None:
@@ -137,7 +143,10 @@ def test_nested_excluded_paths_are_skipped(path: str) -> None:
     "path",
     [
         "minecraftWorlds/persona/level.dat",
+        "minecraftWorlds/my_packs/level.dat",
+        "minecraftWorlds/minecraftpe/level.dat",
         "minecraftWorlds/abc=/world_resource_packs.json",
+        "minecraftWorlds/abc=/world_behavior_packs.json",
         "minecraftWorlds/abc=/level.dat",
     ],
 )

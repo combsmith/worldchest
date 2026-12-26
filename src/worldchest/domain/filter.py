@@ -63,6 +63,10 @@ def validate_safe_relative_path(rel_path: str) -> str:
     return "/".join(cleaned)
 
 
+def _is_excluded_mojang_dir(seg_lower: str) -> bool:
+    return seg_lower in _EXCLUDED_MOJANG_DIRS or seg_lower.endswith("_packs")
+
+
 def _classify_hard_excluded(parts: list[str]) -> FilterDecision | None:
     top = parts[0]
     top_lower = top.lower()
@@ -74,7 +78,9 @@ def _classify_hard_excluded(parts: list[str]) -> FilterDecision | None:
             reason="Crash-prone account metadata file (ud*.dat)",
             category="crash_account_file",
         )
-    if any(part.lower() == "minecraftpe" for part in parts):
+    nested_dirs = parts[2:-1] if top_lower == "minecraftworlds" else []
+    nested_tail = parts[2:] if top_lower == "minecraftworlds" else []
+    if top_lower == "minecraftpe" or any(part.lower() == "minecraftpe" for part in nested_tail):
         return FilterDecision(
             included=False,
             reason="Crash-prone client settings directory (minecraftpe/)",
@@ -92,13 +98,18 @@ def _classify_hard_excluded(parts: list[str]) -> FilterDecision | None:
             reason="Excluded Marketplace entitlement file (*.ent)",
             category="excluded_entitlement",
         )
-    nested_dirs = parts[2:-1] if top_lower == "minecraftworlds" else []
-    if top_lower in _EXCLUDED_MOJANG_DIRS or any(
-        part.lower() in _EXCLUDED_MOJANG_DIRS for part in nested_dirs
-    ):
+    matched_excluded_dir: str | None = None
+    if _is_excluded_mojang_dir(top_lower):
+        matched_excluded_dir = top
+    else:
+        for part in nested_dirs:
+            if _is_excluded_mojang_dir(part.lower()):
+                matched_excluded_dir = part
+                break
+    if matched_excluded_dir is not None:
         return FilterDecision(
             included=False,
-            reason=f"Excluded Mojang/Marketplace asset directory ({top}/)",
+            reason=f"Excluded Mojang/Marketplace asset directory ({matched_excluded_dir}/)",
             category="excluded_mojang_asset",
         )
     if (

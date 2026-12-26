@@ -11,18 +11,24 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from worldchest.brand import BRAND_NAME, OFFICIAL_DISCLAIMER, PUBLISHER_NAME, SUPPORT_EMAIL
-from worldchest.domain.models import ConsentRequiredError, ParentConsentRecord, WorldChestError
+from worldchest.domain.models import (
+    ConsentRequiredError,
+    ParentConsentRecord,
+    UnsafeArchiveError,
+    WorldChestError,
+)
 
 SCHEMA_VERSION = 1
-_REQUIRED_METADATA_KEYS = (
-    "schema_version",
-    "brand",
-    "publisher",
-    "support_email",
-    "disclaimer",
-    "created_at",
-    "consent",
-)
+_STRING_METADATA_KEYS = ("brand", "publisher", "support_email", "disclaimer", "created_at")
+_REQUIRED_METADATA_KEYS = ("schema_version", *_STRING_METADATA_KEYS, "consent")
+
+
+def _mkdir_private(directory: Path) -> None:
+    if directory.is_symlink():
+        raise UnsafeArchiveError(f"Refusing symlinked vault directory: {directory}")
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with contextlib.suppress(OSError):
+        os.chmod(directory, 0o700)
 
 
 def utc_now_iso() -> str:
@@ -32,7 +38,9 @@ def utc_now_iso() -> str:
 
 def atomic_write_bytes(target: Path, data: bytes) -> None:
     """Write bytes to target atomically via a same-directory temporary file."""
-    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.is_symlink() or target.parent.is_symlink():
+        raise UnsafeArchiveError(f"Refusing symlink target or parent: {target}")
+    _mkdir_private(target.parent)
     tmp_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -46,8 +54,12 @@ def atomic_write_bytes(target: Path, data: bytes) -> None:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
+        with contextlib.suppress(OSError):
+            os.chmod(tmp_path, 0o600)
+        if target.is_symlink():
+            raise UnsafeArchiveError(f"Refusing to replace symlink target: {target}")
         os.replace(tmp_path, target)
-    except OSError:
+    except BaseException:
         if tmp_path is not None:
             with contextlib.suppress(OSError):
                 tmp_path.unlink()
@@ -67,16 +79,24 @@ class ParentConsentManager:
         self.vault_dir = vault_dir
         self.metadata_path = vault_dir / "vault.json"
 
+    def _check_vault_paths(self) -> None:
+        if self.vault_dir.is_symlink():
+            raise UnsafeArchiveError(f"Refusing symlinked vault directory: {self.vault_dir}")
+        if self.metadata_path.is_symlink():
+            raise UnsafeArchiveError(f"Refusing symlinked vault metadata: {self.metadata_path}")
+
     def is_initialized(self) -> bool:
         """Return True when vault.json exists on disk."""
+        self._check_vault_paths()
         return self.metadata_path.is_file()
 
     def initialize(self) -> dict[str, object]:
         """Create vault subdirectories and vault.json if absent, preserving consent."""
-        self.vault_dir.mkdir(parents=True, exist_ok=True)
-        (self.vault_dir / "blobs").mkdir(parents=True, exist_ok=True)
-        (self.vault_dir / "snapshots").mkdir(parents=True, exist_ok=True)
-        (self.vault_dir / "receipts").mkdir(parents=True, exist_ok=True)
+        self._check_vault_paths()
+        _mkdir_private(self.vault_dir)
+        _mkdir_private(self.vault_dir / "blobs")
+        _mkdir_private(self.vault_dir / "snapshots")
+        _mkdir_private(self.vault_dir / "receipts")
 
         if self.metadata_path.is_file():
             return self.get_vault_metadata()
@@ -95,6 +115,7 @@ class ParentConsentManager:
 
     def get_vault_metadata(self) -> dict[str, object]:
         """Load and validate vault.json metadata from disk."""
+        self._check_vault_paths()
         if not self.metadata_path.is_file():
             raise WorldChestError(f"Vault is not initialized at {self.vault_dir}.")
         try:
@@ -123,9 +144,17 @@ class ParentConsentManager:
                 f"Unsupported vault schema_version {raw['schema_version']!r} at "
                 f"{self.metadata_path}; expected {SCHEMA_VERSION}."
             )
+        for key in _STRING_METADATA_KEYS:
+            value = raw[key]
+            if not isinstance(value, str) or not value.strip():
+                raise WorldChestError(
+                    f"Corrupt vault metadata at {self.metadata_path}: "
+                    f"{key!r} must be a non-empty string."
+                )
 
     def get_consent(self) -> ParentConsentRecord | None:
         """Return the stored ParentConsentRecord, or None if uninitialized or revoked."""
+        self._check_vault_paths()
         if not self.metadata_path.is_file():
             return None
         metadata = self.get_vault_metadata()
@@ -145,9 +174,13 @@ class ParentConsentManager:
         self, *, guardian_confirmed_adult: bool, guardian_label: str
     ) -> ParentConsentRecord:
         """Persist active adult parent/guardian consent in vault.json."""
-        if not guardian_confirmed_adult:
+        if guardian_confirmed_adult is not True:
             raise ConsentRequiredError(
                 "An adult parent or guardian must confirm consent before enabling vault access."
+            )
+        if not isinstance(guardian_label, str):
+            raise ConsentRequiredError(
+                "A non-empty parent or guardian label is required to record consent."
             )
         label = guardian_label.strip()
         if not label:

@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+from typing import cast
 from unittest.mock import patch
 
 import pytest
 
 from worldchest.brand import BRAND_NAME, OFFICIAL_DISCLAIMER, PUBLISHER_NAME, SUPPORT_EMAIL
-from worldchest.domain.models import ConsentRequiredError, WorldChestError
-from worldchest.vault.consent import ParentConsentManager
+from worldchest.domain.models import ConsentRequiredError, UnsafeArchiveError, WorldChestError
+from worldchest.vault.consent import ParentConsentManager, atomic_write_bytes
 
 
 def test_initialize_creates_vault_layout_and_brand_metadata(tmp_path: Path) -> None:
@@ -229,4 +231,91 @@ def test_unsupported_schema_version_is_rejected(tmp_path: Path) -> None:
     metadata["schema_version"] = 99
     manager.metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
     with pytest.raises(WorldChestError, match="Unsupported"):
+        manager.get_vault_metadata()
+    metadata["schema_version"] = 1.0
+    manager.metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+    with pytest.raises(WorldChestError, match="Unsupported"):
+        manager.get_vault_metadata()
+
+
+def test_initialize_sets_private_directory_permissions(tmp_path: Path) -> None:
+    vault_dir = tmp_path / "vault"
+    manager = ParentConsentManager(vault_dir)
+    manager.initialize()
+    if os.name == "posix":
+        for path in (
+            vault_dir,
+            vault_dir / "blobs",
+            vault_dir / "snapshots",
+            vault_dir / "receipts",
+        ):
+            assert (path.stat().st_mode & 0o777) == 0o700
+        assert (manager.metadata_path.stat().st_mode & 0o777) == 0o600
+
+
+def test_consent_and_atomic_write_reject_symlinks(tmp_path: Path) -> None:
+    real_dir = tmp_path / "real_vault"
+    real_dir.mkdir()
+    symlink_vault = tmp_path / "link_vault"
+    symlink_vault.symlink_to(real_dir)
+    with pytest.raises(UnsafeArchiveError, match="symlink"):
+        ParentConsentManager(symlink_vault).initialize()
+
+    vault_dir = tmp_path / "vault"
+    vault_dir.mkdir()
+    outside = tmp_path / "outside.json"
+    outside.write_text("{}", encoding="utf-8")
+    (vault_dir / "vault.json").symlink_to(outside)
+    manager = ParentConsentManager(vault_dir)
+    with pytest.raises(UnsafeArchiveError, match="symlink"):
+        manager.get_vault_metadata()
+    with pytest.raises(UnsafeArchiveError, match="symlink"):
+        atomic_write_bytes(vault_dir / "vault.json", b"{}")
+
+    other_dir = tmp_path / "other"
+    other_dir.mkdir()
+    (vault_dir / "blobs").symlink_to(other_dir)
+    (vault_dir / "vault.json").unlink()
+    with pytest.raises(UnsafeArchiveError, match="symlink"):
+        manager.initialize()
+
+    target = other_dir / "item.bin"
+    with (
+        patch.object(Path, "is_symlink", side_effect=[False, False, False, True]),
+        pytest.raises(UnsafeArchiveError, match="replace symlink"),
+    ):
+        atomic_write_bytes(target, b"data")
+    assert list(other_dir.glob("*.tmp")) == []
+
+
+def test_atomic_write_cleans_up_temp_file_on_non_oserror(tmp_path: Path) -> None:
+    target = tmp_path / "vault" / "file.json"
+    with (
+        patch("worldchest.vault.consent.os.replace", side_effect=RuntimeError("interrupted")),
+        pytest.raises(RuntimeError, match="interrupted"),
+    ):
+        atomic_write_bytes(target, b"{}")
+    assert list((tmp_path / "vault").glob("*.tmp")) == []
+
+
+def test_record_consent_rejects_truthy_non_boolean_and_non_string_label(tmp_path: Path) -> None:
+    manager = ParentConsentManager(tmp_path / "vault")
+    for bad_flag in ("false", "0", 1):
+        with pytest.raises(ConsentRequiredError, match="adult"):
+            manager.record_consent(
+                guardian_confirmed_adult=cast(bool, bad_flag),
+                guardian_label="Parent",
+            )
+    with pytest.raises(ConsentRequiredError, match="label"):
+        manager.record_consent(guardian_confirmed_adult=True, guardian_label=cast(str, 123))
+    assert not manager.is_initialized()
+
+
+@pytest.mark.parametrize("bad_value", ["", "   ", 42, None])
+def test_validate_metadata_rejects_invalid_string_fields(tmp_path: Path, bad_value: object) -> None:
+    manager = ParentConsentManager(tmp_path / "vault")
+    metadata = manager.initialize()
+    metadata["brand"] = bad_value
+    manager.metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+    with pytest.raises(WorldChestError, match="non-empty string"):
         manager.get_vault_metadata()
