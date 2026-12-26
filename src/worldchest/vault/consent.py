@@ -114,7 +114,9 @@ class ParentConsentManager:
             raise WorldChestError(
                 f"Corrupt vault metadata at {self.metadata_path}: missing {', '.join(missing)}."
             )
-        if raw["schema_version"] != SCHEMA_VERSION or isinstance(raw["schema_version"], bool):
+        if (not isinstance(raw["schema_version"], int)
+            or isinstance(raw["schema_version"], bool)
+            or raw["schema_version"] != SCHEMA_VERSION):
             raise WorldChestError(
                 f"Unsupported vault schema_version {raw['schema_version']!r} at "
                 f"{self.metadata_path}; expected {SCHEMA_VERSION}."

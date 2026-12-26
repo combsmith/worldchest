@@ -39,15 +39,12 @@ def check_restore_compatibility(
     target_version: BedrockVersion | None,
 ) -> CompatibilityReport:
     """Flag worlds whose minimum compatible version exceeds the destination device build."""
-    if target_version is None:
-        return CompatibilityReport(compatible=True, target_version=None, issues=())
-
     issues: list[CompatibilityIssue] = []
     unverified: list[str] = []
     for world in worlds:
         if world.min_compatible_version is None:
             unverified.append(world.world_id)
-        elif world.min_compatible_version > target_version:
+        elif target_version is not None and world.min_compatible_version > target_version:
             required = world.min_compatible_version
             issues.append(
                 CompatibilityIssue(
