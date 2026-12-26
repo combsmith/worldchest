@@ -182,7 +182,7 @@ epics:
   - id: 7
     title: Vault Security Hardening & Spec Closure
     refs: ["#69", "PRRT_kwDOVRefZM7JJO6s", "PRRT_kwDOVRefZM7JJO6b"]
-    status: in-progress
+    status: done
     stories:
       - id: "7.1"
         title: Vault Locking, Consent-Revocation Read Gating & Durability
@@ -195,7 +195,7 @@ epics:
           - src/worldchest/app/service.py
           - src/worldchest/web/server.py
           - src/worldchest/web/ui.py
-        status: in-progress
+        status: done
       - id: "7.2"
         title: POSIX dir_fd + O_NOFOLLOW Anchoring & Single-Manifest Binding
         frs: [FR-06, FR-08]
@@ -205,7 +205,7 @@ epics:
           - src/worldchest/vault/_dirfd.py
           - src/worldchest/vault/store.py
           - src/worldchest/app/service.py
-        status: in-progress
+        status: done
       - id: "7.3"
         title: Streaming Multi-GB Backup, Selective world_ids & Skip Telemetry
         frs: [FR-05, FR-07]
@@ -217,7 +217,7 @@ epics:
           - src/worldchest/app/service.py
           - src/worldchest/cli.py
           - src/worldchest/web/ui.py
-        status: in-progress
+        status: done
       - id: "7.4"
         title: Whole-Vault Audit, dataExtractionRules, Export Guard & 6-Flag Clutter
         frs: [FR-08, FR-11, FR-13, FR-14]
@@ -226,11 +226,12 @@ epics:
         modules:
           - src/worldchest/vault/store.py
           - src/worldchest/adapters/adb.py
-          - src/worldchest/adapters/mcworld.py
           - src/worldchest/domain/compatibility.py
+          - src/worldchest/app/service.py
           - src/worldchest/cli.py
+          - src/worldchest/web/server.py
           - src/worldchest/web/ui.py
-        status: in-progress
+        status: done
 
   - id: 8
     title: Library Readiness Audit, Snapshot Diff & v0.2.0 Release

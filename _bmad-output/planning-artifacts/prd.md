@@ -255,8 +255,9 @@ All CLI banners/help/version output, Parent Web UI pages, generated reports/rece
   confirming every referenced blob exists, matches expected byte length, recomputes SHA-256 **and**
   MD5 digests, checks `receipts/*.json` structural integrity, and audits `blobs/` for missing,
   truncated, extra/orphaned, corrupt, or misplaced blobs.
-- Returns non-zero exit code on any corruption, receipt defect, or missing/orphaned/misplaced blob,
-  with machine-readable JSON findings under `--json`.
+- Returns non-zero exit code (`4`) on any snapshot corruption, receipt defect, or
+  corrupt/missing/misplaced blob, with machine-readable JSON findings under `--json`. Valid
+  unreferenced `orphaned_blobs` are reported informationally without failing the exit code (`0`).
 
 ### `FR-09` — Tier 1 `.mcworld` Share-Sheet Archive Import & Export
 - **Import:** Imports a `.mcworld` ZIP archive as a versioned World snapshot inside the Vault.
@@ -317,7 +318,8 @@ All CLI banners/help/version output, Parent Web UI pages, generated reports/rece
 - **Clutter analysis:** Read-only 6-flag `analyze_clutter()` engine flagging `default_name`
   (`"My World"` / default placeholders), `blank_name`, `duplicate_name`, `missing_level_dat`,
   `corrupt_level_dat`, and `tiny_save`, plus unreadable world directory inspection reported without
-  crashing and sorted by byte size and `LastPlayed` timestamp — **never auto-deletes**.
+  crashing and sorted deterministically by `world_id` (while `find_prunable_worlds()` sorts
+  pruning candidates by byte size, `LastPlayed` timestamp, and `world_id`) — **never auto-deletes**.
 
 ### `FR-15` — Criterion `(c)` In-Game Load Verification Receipt (`confirm-load`)
 - Generates a structured restore checklist listing every restored World ID, `LevelName`, snapshot

@@ -43,7 +43,7 @@ def _validate_identifier(identifier: str, kind: str) -> str:
     return identifier
 
 
-def _generate_unique_id(prefix: str, dir_fd: int) -> str:
+def _generate_unique_id(prefix: str, dir_fd: _dirfd.DirHandle) -> str:
     """Generate a unique sortable ID verified not to collide inside dir_fd."""
     timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     while True:
@@ -124,12 +124,12 @@ def _select_world_ids(
     return valid_world_ids
 
 
-def _read_blob_by_hash_at(blobs_fd: int, content_hash: str) -> bytes:
+def _read_blob_by_hash_at(blobs_fd: _dirfd.DirHandle, content_hash: str) -> bytes:
     shard_fd = _dirfd.open_subdir_fd(blobs_fd, content_hash[:2])
     try:
         return _dirfd.read_regular_file_at(shard_fd, content_hash)
     finally:
-        os.close(shard_fd)
+        _dirfd.close_dir_handle(shard_fd)
 
 
 def _compare_blob_hashes(
@@ -172,8 +172,25 @@ def _is_valid_blob_entry(shard_name: str, entry_name: str, entry_st: os.stat_res
     )
 
 
+def _lstat_or_none(handle: _dirfd.DirHandle, name: str) -> os.stat_result | None:
+    try:
+        return _dirfd.lstat_at(handle, name)
+    except FileNotFoundError:
+        return None
+
+
+def _classify_blob_stat(shard_name: str, entry_name: str, entry_st: os.stat_result) -> str | None:
+    if stat.S_ISLNK(entry_st.st_mode):
+        return f"{shard_name}/{entry_name} (symlink)"
+    if entry_name.startswith("."):
+        return "skip"
+    if not _is_valid_blob_entry(shard_name, entry_name, entry_st):
+        return f"{shard_name}/{entry_name}"
+    return None
+
+
 def _read_blob_stats_cached(
-    blobs_fd: int | None,
+    blobs_fd: _dirfd.DirHandle | None,
     content_hash: str,
     display_path: str,
     cache: dict[str, tuple[int, str, str] | str],
@@ -192,7 +209,7 @@ def _read_blob_stats_cached(
                 shard_fd, content_hash, display_path=display_path
             )
         finally:
-            os.close(shard_fd)
+            _dirfd.close_dir_handle(shard_fd)
     except FileNotFoundError:
         result = f"missing blob {content_hash}"
     except UnsafeArchiveError as exc:
@@ -264,27 +281,29 @@ class VaultStore:
             blobs_fd = _dirfd.open_subdir_fd(
                 vault_fd, "blobs", create=True, display_path=str(self._blobs_dir)
             )
-            snaps_fd = _dirfd.open_subdir_fd(
-                vault_fd, "snapshots", create=True, display_path=str(self._snapshots_dir)
-            )
             try:
                 entries, newly_stored, deduplicated = self._store_blobs_at(blobs_fd, snapshot_files)
-                return self._write_snapshot_manifest(
-                    snaps_fd,
-                    source_kind=source_kind,
-                    source_label=source_label,
-                    source_game_version=source_game_version,
-                    note=note,
-                    worlds=worlds,
-                    entries=entries,
-                    newly_stored_bytes=newly_stored,
-                    deduplicated_bytes=deduplicated,
+                snaps_fd = _dirfd.open_subdir_fd(
+                    vault_fd, "snapshots", create=True, display_path=str(self._snapshots_dir)
                 )
+                try:
+                    return self._write_snapshot_manifest(
+                        snaps_fd,
+                        source_kind=source_kind,
+                        source_label=source_label,
+                        source_game_version=source_game_version,
+                        note=note,
+                        worlds=worlds,
+                        entries=entries,
+                        newly_stored_bytes=newly_stored,
+                        deduplicated_bytes=deduplicated,
+                    )
+                finally:
+                    _dirfd.close_dir_handle(snaps_fd)
             finally:
-                os.close(snaps_fd)
-                os.close(blobs_fd)
+                _dirfd.close_dir_handle(blobs_fd)
         finally:
-            os.close(vault_fd)
+            _dirfd.close_dir_handle(vault_fd)
 
     def create_snapshot_from_paths(
         self,
@@ -313,34 +332,36 @@ class VaultStore:
             blobs_fd = _dirfd.open_subdir_fd(
                 vault_fd, "blobs", create=True, display_path=str(self._blobs_dir)
             )
-            snaps_fd = _dirfd.open_subdir_fd(
-                vault_fd, "snapshots", create=True, display_path=str(self._snapshots_dir)
-            )
             try:
                 entries, newly_stored, deduplicated = self._store_blob_paths_at(
                     blobs_fd, snapshot_paths
                 )
                 worlds = self._extract_streamed_worlds(blobs_fd, valid_world_ids, entries)
-                return self._write_snapshot_manifest(
-                    snaps_fd,
-                    source_kind=source_kind,
-                    source_label=source_label,
-                    source_game_version=source_game_version,
-                    note=note,
-                    worlds=worlds,
-                    entries=entries,
-                    newly_stored_bytes=newly_stored,
-                    deduplicated_bytes=deduplicated,
+                snaps_fd = _dirfd.open_subdir_fd(
+                    vault_fd, "snapshots", create=True, display_path=str(self._snapshots_dir)
                 )
+                try:
+                    return self._write_snapshot_manifest(
+                        snaps_fd,
+                        source_kind=source_kind,
+                        source_label=source_label,
+                        source_game_version=source_game_version,
+                        note=note,
+                        worlds=worlds,
+                        entries=entries,
+                        newly_stored_bytes=newly_stored,
+                        deduplicated_bytes=deduplicated,
+                    )
+                finally:
+                    _dirfd.close_dir_handle(snaps_fd)
             finally:
-                os.close(snaps_fd)
-                os.close(blobs_fd)
+                _dirfd.close_dir_handle(blobs_fd)
         finally:
-            os.close(vault_fd)
+            _dirfd.close_dir_handle(vault_fd)
 
     def _write_snapshot_manifest(
         self,
-        snaps_fd: int,
+        snaps_fd: _dirfd.DirHandle,
         *,
         source_kind: str,
         source_label: str,
@@ -400,9 +421,9 @@ class VaultStore:
                     if name.endswith(".json") and not name.startswith(".")
                 ]
             finally:
-                os.close(snaps_fd)
+                _dirfd.close_dir_handle(snaps_fd)
         finally:
-            os.close(vault_fd)
+            _dirfd.close_dir_handle(vault_fd)
         snapshots.sort(key=lambda item: (item.created_at, item.snapshot_id), reverse=True)
         return snapshots
 
@@ -424,9 +445,9 @@ class VaultStore:
             except FileNotFoundError as exc:
                 raise SnapshotNotFoundError(f"Snapshot not found: {safe_id}") from exc
             finally:
-                os.close(snaps_fd)
+                _dirfd.close_dir_handle(snaps_fd)
         finally:
-            os.close(vault_fd)
+            _dirfd.close_dir_handle(vault_fd)
 
     def verify_snapshot_integrity(
         self, snapshot_id: str, *, _manifest: SnapshotManifest | None = None
@@ -452,9 +473,9 @@ class VaultStore:
                 return self._verify_manifest_entries(blobs_fd, bound, {})
             finally:
                 if blobs_fd is not None:
-                    os.close(blobs_fd)
+                    _dirfd.close_dir_handle(blobs_fd)
         finally:
-            os.close(vault_fd)
+            _dirfd.close_dir_handle(vault_fd)
 
     def verify_vault_integrity(self) -> dict[str, object]:
         """Audit all snapshots, receipts, and sharded blobs across the entire vault."""
@@ -478,9 +499,9 @@ class VaultStore:
                 )
             finally:
                 if blobs_fd is not None:
-                    os.close(blobs_fd)
+                    _dirfd.close_dir_handle(blobs_fd)
         finally:
-            os.close(vault_fd)
+            _dirfd.close_dir_handle(vault_fd)
 
         ok = not (snap_errors or rcpt_errors or corrupt or misplaced)
         return {
@@ -501,7 +522,7 @@ class VaultStore:
         snapshot_id: str,
         *,
         world_ids: Sequence[str] | None = None,
-        include_media: bool = True,
+        include_media: bool | None = None,
         verify_integrity: bool = True,
         manifest: SnapshotManifest | None = None,
     ) -> dict[str, bytes]:
@@ -519,6 +540,9 @@ class VaultStore:
                 )
 
         selected_worlds = self._resolve_selected_worlds(safe_id, bound_manifest, world_ids)
+        effective_include_media = (
+            (selected_worlds is None) if include_media is None else include_media
+        )
         vault_fd = _dirfd.open_vault_dir_fd(self.vault_dir)
         try:
             blobs_fd = self._open_optional_blobs_fd(vault_fd)
@@ -526,13 +550,17 @@ class VaultStore:
                 raise UnsafeArchiveError(blobs_fd)
             try:
                 return self._materialize_entries(
-                    safe_id, blobs_fd, bound_manifest, selected_worlds, include_media
+                    safe_id,
+                    blobs_fd,
+                    bound_manifest,
+                    selected_worlds,
+                    effective_include_media,
                 )
             finally:
                 if blobs_fd is not None:
-                    os.close(blobs_fd)
+                    _dirfd.close_dir_handle(blobs_fd)
         finally:
-            os.close(vault_fd)
+            _dirfd.close_dir_handle(vault_fd)
 
     def record_restore_receipt(
         self,
@@ -574,9 +602,9 @@ class VaultStore:
                 )
                 return receipt
             finally:
-                os.close(receipts_fd)
+                _dirfd.close_dir_handle(receipts_fd)
         finally:
-            os.close(vault_fd)
+            _dirfd.close_dir_handle(vault_fd)
 
     def list_restore_receipts(self) -> list[RestoreReceipt]:
         """Return all stored restore receipts sorted newest-first."""
@@ -605,9 +633,9 @@ class VaultStore:
                     if name.endswith(".json") and not name.startswith(".")
                 ]
             finally:
-                os.close(receipts_fd)
+                _dirfd.close_dir_handle(receipts_fd)
         finally:
-            os.close(vault_fd)
+            _dirfd.close_dir_handle(vault_fd)
         receipts.sort(key=lambda item: (item.restored_at, item.receipt_id), reverse=True)
         return receipts
 
@@ -629,9 +657,9 @@ class VaultStore:
             except FileNotFoundError as exc:
                 raise SnapshotNotFoundError(f"Restore receipt not found: {safe_id}") from exc
             finally:
-                os.close(receipts_fd)
+                _dirfd.close_dir_handle(receipts_fd)
         finally:
-            os.close(vault_fd)
+            _dirfd.close_dir_handle(vault_fd)
 
     def confirm_worlds_loaded_in_game(
         self, receipt_id: str, verified_world_ids: Sequence[str], *, replace: bool = False
@@ -678,9 +706,9 @@ class VaultStore:
                         display_path=str(self._receipts_dir / f"{receipt.receipt_id}.json"),
                     )
                 finally:
-                    os.close(receipts_fd)
+                    _dirfd.close_dir_handle(receipts_fd)
             finally:
-                os.close(vault_fd)
+                _dirfd.close_dir_handle(vault_fd)
             return updated
 
     def storage_summary(self) -> dict[str, int]:
@@ -712,32 +740,37 @@ class VaultStore:
                     count += shard_count
                     total_bytes += shard_bytes
             finally:
-                os.close(blobs_fd)
+                _dirfd.close_dir_handle(blobs_fd)
         finally:
-            os.close(vault_fd)
+            _dirfd.close_dir_handle(vault_fd)
         return count, total_bytes
 
     @staticmethod
-    def _count_shard_blobs(blobs_fd: int, shard_name: str) -> tuple[int, int]:
+    def _count_shard_blobs(blobs_fd: _dirfd.DirHandle, shard_name: str) -> tuple[int, int]:
         if _SHARD_RE.fullmatch(shard_name) is None:
             return 0, 0
-        st = _dirfd.lstat_at(blobs_fd, shard_name)
-        if not stat.S_ISDIR(st.st_mode):
+        st = _lstat_or_none(blobs_fd, shard_name)
+        if st is None or not stat.S_ISDIR(st.st_mode):
             return 0, 0
-        shard_fd = _dirfd.open_subdir_fd(blobs_fd, shard_name)
+        try:
+            shard_fd = _dirfd.open_subdir_fd(blobs_fd, shard_name)
+        except FileNotFoundError:
+            return 0, 0
         count = 0
         total = 0
         try:
             for candidate in _dirfd.listdir_names_at(shard_fd):
-                entry_st = _dirfd.lstat_at(shard_fd, candidate)
+                entry_st = _lstat_or_none(shard_fd, candidate)
+                if entry_st is None:
+                    continue
                 if _is_valid_blob_entry(shard_name, candidate, entry_st):
                     count += 1
                     total += entry_st.st_size
         finally:
-            os.close(shard_fd)
+            _dirfd.close_dir_handle(shard_fd)
         return count, total
 
-    def _open_optional_blobs_fd(self, vault_fd: int) -> int | str | None:
+    def _open_optional_blobs_fd(self, vault_fd: _dirfd.DirHandle) -> _dirfd.DirHandle | str | None:
         try:
             return _dirfd.open_subdir_fd(vault_fd, "blobs", display_path=str(self._blobs_dir))
         except FileNotFoundError:
@@ -746,7 +779,7 @@ class VaultStore:
             return str(exc)
 
     def _store_blobs_at(
-        self, blobs_fd: int, snapshot_files: Mapping[str, bytes]
+        self, blobs_fd: _dirfd.DirHandle, snapshot_files: Mapping[str, bytes]
     ) -> tuple[list[SnapshotFileEntry], int, int]:
         entries: list[SnapshotFileEntry] = []
         newly_stored = 0
@@ -771,7 +804,7 @@ class VaultStore:
         return entries, newly_stored, deduplicated
 
     def _store_blob_paths_at(
-        self, blobs_fd: int, snapshot_paths: Mapping[str, Path]
+        self, blobs_fd: _dirfd.DirHandle, snapshot_paths: Mapping[str, Path]
     ) -> tuple[list[SnapshotFileEntry], int, int]:
         entries: list[SnapshotFileEntry] = []
         newly_stored = 0
@@ -797,7 +830,7 @@ class VaultStore:
 
     @staticmethod
     def _extract_streamed_worlds(
-        blobs_fd: int,
+        blobs_fd: _dirfd.DirHandle,
         valid_world_ids: Sequence[str],
         entries: Sequence[SnapshotFileEntry],
     ) -> tuple[WorldMetadata, ...]:
@@ -835,7 +868,7 @@ class VaultStore:
 
     def _verify_manifest_entries(
         self,
-        blobs_fd: int | None,
+        blobs_fd: _dirfd.DirHandle | None,
         manifest: SnapshotManifest,
         blob_cache: dict[str, tuple[int, str, str] | str],
     ) -> list[str]:
@@ -855,7 +888,7 @@ class VaultStore:
 
     def _verify_entry_at(
         self,
-        blobs_fd: int | None,
+        blobs_fd: _dirfd.DirHandle | None,
         entry: SnapshotFileEntry,
         blob_cache: dict[str, tuple[int, str, str] | str],
     ) -> list[str]:
@@ -893,7 +926,7 @@ class VaultStore:
     def _materialize_entries(
         self,
         snapshot_id: str,
-        blobs_fd: int | None,
+        blobs_fd: _dirfd.DirHandle | None,
         manifest: SnapshotManifest,
         selected_worlds: set[str] | None,
         include_media: bool,
@@ -903,7 +936,7 @@ class VaultStore:
             safe_path = validate_safe_relative_path(entry.relative_path)
             split = _split_world_path(safe_path)
             if split is None:
-                if selected_worlds is not None or not include_media:
+                if not include_media:
                     continue
             elif selected_worlds is not None and split[0] not in selected_worlds:
                 continue
@@ -920,7 +953,7 @@ class VaultStore:
         return materialized
 
     def _read_verified_blob_at(
-        self, snapshot_id: str, blobs_fd: int, entry: SnapshotFileEntry
+        self, snapshot_id: str, blobs_fd: _dirfd.DirHandle, entry: SnapshotFileEntry
     ) -> bytes:
         blob = self.blob_path(entry.content_hash)
         shard_fd = _dirfd.open_subdir_fd(
@@ -929,7 +962,7 @@ class VaultStore:
         try:
             data = _dirfd.read_regular_file_at(shard_fd, entry.content_hash, display_path=str(blob))
         finally:
-            os.close(shard_fd)
+            _dirfd.close_dir_handle(shard_fd)
         if len(data) != entry.size_bytes or hashlib.sha256(data).hexdigest() != entry.content_hash:
             raise IntegrityMismatchError(
                 f"Snapshot {snapshot_id}: blob for {entry.relative_path} changed "
@@ -939,8 +972,8 @@ class VaultStore:
 
     def _audit_snapshots(
         self,
-        vault_fd: int,
-        blobs_fd: int | None,
+        vault_fd: _dirfd.DirHandle,
+        blobs_fd: _dirfd.DirHandle | None,
         blob_cache: dict[str, tuple[int, str, str] | str],
     ) -> tuple[int, int, dict[str, list[str]], set[str]]:
         try:
@@ -975,10 +1008,10 @@ class VaultStore:
                 else:
                     verified += 1
         finally:
-            os.close(snaps_fd)
+            _dirfd.close_dir_handle(snaps_fd)
         return snap_count, verified, snap_errors, referenced
 
-    def _audit_receipts(self, vault_fd: int) -> tuple[int, dict[str, str]]:
+    def _audit_receipts(self, vault_fd: _dirfd.DirHandle) -> tuple[int, dict[str, str]]:
         try:
             receipts_fd = _dirfd.open_subdir_fd(
                 vault_fd, "receipts", display_path=str(self._receipts_dir)
@@ -998,12 +1031,12 @@ class VaultStore:
                 except (WorldChestError, OSError) as exc:
                     errors[key] = str(exc)
         finally:
-            os.close(receipts_fd)
+            _dirfd.close_dir_handle(receipts_fd)
         return count, errors
 
     def _audit_blobs(
         self,
-        blobs_fd: int | None,
+        blobs_fd: _dirfd.DirHandle | None,
         referenced: set[str],
         blob_cache: dict[str, tuple[int, str, str] | str],
     ) -> tuple[int, list[str], list[str], list[str]]:
@@ -1014,7 +1047,9 @@ class VaultStore:
         corrupt: list[str] = []
         misplaced: list[str] = []
         for shard_name in _dirfd.listdir_names_at(blobs_fd):
-            st = _dirfd.lstat_at(blobs_fd, shard_name)
+            st = _lstat_or_none(blobs_fd, shard_name)
+            if st is None:
+                continue
             if stat.S_ISLNK(st.st_mode):
                 misplaced.append(f"{shard_name} (symlink)")
                 continue
@@ -1034,41 +1069,45 @@ class VaultStore:
 
     def _audit_shard(
         self,
-        blobs_fd: int,
+        blobs_fd: _dirfd.DirHandle,
         shard_name: str,
         referenced: set[str],
         blob_cache: dict[str, tuple[int, str, str] | str],
     ) -> tuple[int, list[str], list[str], list[str]]:
-        shard_fd = _dirfd.open_subdir_fd(blobs_fd, shard_name)
+        try:
+            shard_fd = _dirfd.open_subdir_fd(blobs_fd, shard_name)
+        except FileNotFoundError:
+            return 0, [], [], []
         blob_count = 0
         orphaned: list[str] = []
         corrupt: list[str] = []
         misplaced: list[str] = []
         try:
             for entry_name in _dirfd.listdir_names_at(shard_fd):
-                rel_blob = f"{shard_name}/{entry_name}"
-                entry_st = _dirfd.lstat_at(shard_fd, entry_name)
-                if stat.S_ISLNK(entry_st.st_mode):
-                    misplaced.append(f"{rel_blob} (symlink)")
+                entry_st = _lstat_or_none(shard_fd, entry_name)
+                if entry_st is None:
                     continue
-                if entry_name.startswith("."):
-                    continue
-                if not _is_valid_blob_entry(shard_name, entry_name, entry_st):
-                    misplaced.append(rel_blob)
+                issue = _classify_blob_stat(shard_name, entry_name, entry_st)
+                if issue is not None:
+                    if issue != "skip":
+                        misplaced.append(issue)
                     continue
                 blob_count += 1
                 result = _read_blob_stats_cached(
-                    blobs_fd, entry_name, str(self._blobs_dir / rel_blob), blob_cache
+                    blobs_fd,
+                    entry_name,
+                    str(self._blobs_dir / shard_name / entry_name),
+                    blob_cache,
                 )
                 if isinstance(result, str) or result[1] != entry_name:
                     corrupt.append(entry_name)
                 elif entry_name not in referenced:
                     orphaned.append(entry_name)
         finally:
-            os.close(shard_fd)
+            _dirfd.close_dir_handle(shard_fd)
         return blob_count, orphaned, corrupt, misplaced
 
-    def _read_snapshot_at(self, snaps_fd: int, filename: str) -> SnapshotManifest:
+    def _read_snapshot_at(self, snaps_fd: _dirfd.DirHandle, filename: str) -> SnapshotManifest:
         path = self._snapshots_dir / filename
         raw_bytes = _dirfd.read_regular_file_at(snaps_fd, filename, display_path=str(path))
         raw = _parse_json_object(raw_bytes, path, "snapshot manifest")
@@ -1083,7 +1122,7 @@ class VaultStore:
             )
         return manifest
 
-    def _read_receipt_at(self, receipts_fd: int, filename: str) -> RestoreReceipt:
+    def _read_receipt_at(self, receipts_fd: _dirfd.DirHandle, filename: str) -> RestoreReceipt:
         path = self._receipts_dir / filename
         raw_bytes = _dirfd.read_regular_file_at(receipts_fd, filename, display_path=str(path))
         raw = _parse_json_object(raw_bytes, path, "restore receipt")

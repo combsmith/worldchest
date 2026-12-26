@@ -17,6 +17,7 @@ import pytest
 
 from worldchest.domain.models import (
     ConsentRequiredError,
+    DeviceAccessError,
     IntegrityMismatchError,
     SnapshotNotFoundError,
     UnsafeArchiveError,
@@ -340,9 +341,9 @@ def test_dirfd_rejects_symlink_swaps_and_never_writes_outside_vault(tmp_path: Pa
                 _dirfd.atomic_write_bytes_at(ofd, "sym.json", b"evil")
             assert outside_file.read_bytes() == b"original"
         finally:
-            os.close(ofd)
+            _dirfd.close_dir_handle(ofd)
     finally:
-        os.close(vfd)
+        _dirfd.close_dir_handle(vfd)
 
 
 def test_selective_world_backup_validation(tmp_path: Path) -> None:
@@ -538,7 +539,7 @@ def test_dirfd_atomic_write_cleans_temp_on_failure_and_preserves_file(tmp_path: 
             _dirfd.atomic_write_bytes_at(fd, "fail.json", b"{}")
         assert not [name for name in _dirfd.listdir_names_at(fd) if name.endswith(".tmp")]
     finally:
-        os.close(fd)
+        _dirfd.close_dir_handle(fd)
 
 
 def test_vault_lock_serializes_two_threads_with_distinct_managers(tmp_path: Path) -> None:
@@ -604,10 +605,345 @@ def test_dirfd_error_paths_and_private_permission_enforcement(tmp_path: Path) ->
         with pytest.raises(UnsafeArchiveError, match="symlink"):
             _dirfd.store_blob_from_path_at(fd, child_sym)
     finally:
-        os.close(fd)
+        _dirfd.close_dir_handle(fd)
 
     with (
         patch("worldchest.vault._dirfd.os.open", side_effect=OSError(errno.ELOOP, "ELOOP")),
         pytest.raises(UnsafeArchiveError, match="symlink"),
     ):
         _dirfd.open_dir_fd(non_private)
+
+
+def test_path_fallback_full_vault_lifecycle_and_safety(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_dirfd, "_USE_DIR_FD", False)
+    store = _make_consented_store(tmp_path)
+    files = _sample_world_files(world_id="w1", level_name="Path World")
+    files["screenshots/shot.png"] = b"png-bytes"
+    src_paths = _write_world_tree(tmp_path / "src", files)
+
+    snap1 = store.create_snapshot(
+        files, source_kind="folder", source_label="Local", include_media=True
+    )
+    snap2 = store.create_snapshot_from_paths(
+        src_paths, source_kind="folder", source_label="Stream", include_media=True
+    )
+    assert snap2.newly_stored_bytes == 0
+    assert snap2.deduplicated_bytes == snap1.total_bytes
+
+    listed = store.list_snapshots()
+    assert {s.snapshot_id for s in listed} == {snap1.snapshot_id, snap2.snapshot_id}
+    assert store.get_snapshot(snap1.snapshot_id).snapshot_id == snap1.snapshot_id
+    assert store.verify_snapshot_integrity(snap1.snapshot_id) == []
+    assert store.verify_vault_integrity()["ok"] is True
+
+    materialized = store.materialize_snapshot_files(snap1.snapshot_id)
+    assert "screenshots/shot.png" in materialized
+
+    receipt = store.record_restore_receipt(
+        snapshot_id=snap1.snapshot_id,
+        target_kind="folder",
+        target_label="Local",
+        target_game_version=None,
+        world_ids=["w1"],
+        staged_backup_path=None,
+    )
+    assert [r.receipt_id for r in store.list_restore_receipts()] == [receipt.receipt_id]
+    confirmed = store.confirm_worlds_loaded_in_game(receipt.receipt_id, ["w1"])
+    assert confirmed.verified_world_ids == ("w1",)
+
+    summary = store.storage_summary()
+    assert summary["snapshot_count"] == 2
+    assert summary["receipt_count"] == 1
+    assert summary["unique_blob_count"] == 5
+
+    # Path fallback atomic write cleans up temp file on replace failure.
+    root_handle = _dirfd.open_dir_fd(tmp_path / "fallback_dir", create=True)
+    assert isinstance(root_handle, Path)
+    _dirfd.atomic_write_bytes_at(root_handle, "keep.txt", b"safe")
+    with (
+        patch("worldchest.vault._dirfd.os.replace", side_effect=OSError("boom")),
+        pytest.raises(OSError, match="boom"),
+    ):
+        _dirfd.atomic_write_bytes_at(root_handle, "fail.txt", b"bad")
+    assert _dirfd.read_regular_file_at(root_handle, "keep.txt") == b"safe"
+    assert not [name for name in _dirfd.listdir_names_at(root_handle) if name.endswith(".tmp")]
+    _dirfd.close_dir_handle(root_handle)
+
+    # Path fallback rejects non-directories and symlinks.
+    regular = root_handle / "keep.txt"
+    with pytest.raises(UnsafeArchiveError, match="non-directory"):
+        _dirfd.open_dir_fd(regular)
+    with pytest.raises(UnsafeArchiveError, match="non-directory"):
+        _dirfd.open_subdir_fd(root_handle, "keep.txt")
+    subdir = root_handle / "sub"
+    subdir.mkdir()
+    with pytest.raises(UnsafeArchiveError, match="non-regular"):
+        _dirfd.read_regular_file_at(root_handle, "sub")
+
+    if os.name == "posix":
+        sym_dir = tmp_path / "sym_root"
+        sym_dir.symlink_to(root_handle)
+        with pytest.raises(UnsafeArchiveError, match="symlink"):
+            _dirfd.open_dir_fd(sym_dir)
+        sym_child = root_handle / "sym_child"
+        sym_child.symlink_to(subdir)
+        with pytest.raises(UnsafeArchiveError, match="symlink"):
+            _dirfd.open_subdir_fd(root_handle, "sym_child")
+        sym_file = root_handle / "sym_file"
+        sym_file.symlink_to(regular)
+        with pytest.raises(UnsafeArchiveError, match="symlink"):
+            _dirfd.read_regular_file_at(root_handle, "sym_file")
+        with pytest.raises(UnsafeArchiveError, match="symlink"):
+            _dirfd.store_blob_from_path_at(root_handle, sym_file)
+        non_private = tmp_path / "np_path"
+        non_private_mode = stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP
+        non_private.mkdir(mode=non_private_mode)
+        os.chmod(non_private, non_private_mode)
+        with (
+            patch("worldchest.vault._dirfd.os.chmod", side_effect=OSError("EPERM")),
+            pytest.raises(WorldChestError, match="Failed to set private permissions"),
+        ):
+            _dirfd.open_dir_fd(non_private)
+
+
+def test_streaming_dedup_fast_path_skips_writes_and_fsync(tmp_path: Path) -> None:
+    store = _make_consented_store(tmp_path)
+    raw_files = _sample_world_files(world_id="w1", level_name="Dedup World")
+    path_files = _write_world_tree(tmp_path / "src", raw_files)
+
+    snap1 = store.create_snapshot_from_paths(
+        path_files, source_kind="folder", source_label="Source", world_ids=["w1"]
+    )
+    assert snap1.newly_stored_bytes == snap1.total_bytes
+
+    with (
+        patch("worldchest.vault._dirfd.os.fsync", wraps=os.fsync) as fsync_spy,
+        patch("worldchest.vault._dirfd._create_temp_fd", wraps=_dirfd._create_temp_fd) as temp_spy,
+    ):
+        snap2 = store.create_snapshot_from_paths(
+            path_files, source_kind="folder", source_label="Source", world_ids=["w1"]
+        )
+
+    assert snap2.newly_stored_bytes == 0
+    assert snap2.deduplicated_bytes == snap1.total_bytes
+    assert fsync_spy.call_count == 1
+    assert temp_spy.call_count == 1
+
+
+def test_streaming_wraps_source_errors_and_detects_mid_backup_mutation(tmp_path: Path) -> None:
+    store = _make_consented_store(tmp_path)
+    raw_files = _sample_world_files(world_id="w1", level_name="Err World")
+    path_files = _write_world_tree(tmp_path / "src", raw_files)
+    ldb_path = path_files["minecraftWorlds/w1/db/000001.ldb"]
+
+    # Missing source file wraps FileNotFoundError in DeviceAccessError.
+    missing = dict(path_files)
+    missing["minecraftWorlds/w1/db/000001.ldb"] = tmp_path / "src" / "missing.ldb"
+    with pytest.raises(DeviceAccessError, match="Failed to read source file"):
+        store.create_snapshot_from_paths(
+            missing, source_kind="folder", source_label="Source", world_ids=["w1"]
+        )
+
+    # Unreadable source file (fstat error) wraps OSError in DeviceAccessError.
+    blobs_handle = _dirfd.open_dir_fd(tmp_path / "blobs_err", create=True)
+    try:
+        with (
+            patch("worldchest.vault._dirfd.os.fstat", side_effect=OSError(errno.EIO, "io")),
+            pytest.raises(DeviceAccessError, match="Failed to read source file"),
+        ):
+            _dirfd.store_blob_from_path_at(blobs_handle, ldb_path)
+
+        # Read error in Pass 1 wraps OSError in DeviceAccessError.
+        real_fdopen = os.fdopen
+
+        class _FailingReader:
+            def __init__(self, inner: object) -> None:
+                self._inner = inner
+
+            def __enter__(self) -> _FailingReader:
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                close = getattr(self._inner, "close", None)
+                if callable(close):
+                    close()
+
+            def read(self, size: int) -> bytes:
+                raise OSError(errno.EIO, "read failed")
+
+        with (
+            patch(
+                "worldchest.vault._dirfd.os.fdopen",
+                side_effect=lambda fd, mode, **kw: (
+                    _FailingReader(real_fdopen(fd, mode, **kw))
+                    if mode == "rb"
+                    else real_fdopen(fd, mode, **kw)
+                ),
+            ),
+            pytest.raises(DeviceAccessError, match="Failed to read source file"),
+        ):
+            _dirfd.store_blob_from_path_at(blobs_handle, ldb_path)
+
+        # lseek error before Pass 2 wraps OSError in DeviceAccessError.
+        with (
+            patch("worldchest.vault._dirfd.os.lseek", side_effect=OSError(errno.EIO, "seek")),
+            pytest.raises(DeviceAccessError, match="Failed to read source file"),
+        ):
+            _dirfd.store_blob_from_path_at(blobs_handle, ldb_path)
+
+        # Mutate source file in-place between Pass 1 and Pass 2.
+        original_ldb = ldb_path.read_bytes()
+        expected_hash = hashlib.sha256(original_ldb).hexdigest()
+        real_lseek = os.lseek
+
+        def mutate_then_seek(fd: int, pos: int, how: int) -> int:
+            ldb_path.write_bytes(b"mutated-in-place-during-backup!!")
+            return real_lseek(fd, pos, how)
+
+        with (
+            patch("worldchest.vault._dirfd.os.lseek", side_effect=mutate_then_seek),
+            pytest.raises(DeviceAccessError, match="changed during backup"),
+        ):
+            _dirfd.store_blob_from_path_at(blobs_handle, ldb_path)
+
+        shard_dir = tmp_path / "blobs_err" / expected_hash[:2]
+        assert not (shard_dir / expected_hash).exists()
+        assert not [p for p in shard_dir.iterdir() if p.name.endswith(".tmp")]
+    finally:
+        _dirfd.close_dir_handle(blobs_handle)
+
+
+def test_transient_file_not_found_tolerated_during_summary_and_audit(tmp_path: Path) -> None:
+    store = _make_consented_store(tmp_path)
+    snap = store.create_snapshot(_sample_world_files(), source_kind="folder", source_label="Local")
+    first_hash = snap.files[0].content_hash
+    second_hash = snap.files[1].content_hash
+    first_shard = first_hash[:2]
+    second_shard = second_hash[:2]
+
+    real_lstat_at = _dirfd.lstat_at
+    real_open_subdir_fd = _dirfd.open_subdir_fd
+
+    def flaky_lstat(handle: _dirfd.DirHandle, name: str) -> os.stat_result:
+        if name == first_hash or name == "vanished-shard":
+            raise FileNotFoundError(name)
+        return real_lstat_at(handle, name)
+
+    def flaky_open_subdir(
+        parent: _dirfd.DirHandle,
+        name: str,
+        *,
+        create: bool = False,
+        display_path: str = "",
+    ) -> _dirfd.DirHandle:
+        if name == second_shard:
+            raise FileNotFoundError(name)
+        return real_open_subdir_fd(parent, name, create=create, display_path=display_path)
+
+    # Create a dummy shard dir name matched by flaky_lstat and a symlink shard to verify checks.
+    (store.vault_dir / "blobs" / "vanished-shard").mkdir()
+    with (
+        patch("worldchest.vault._dirfd.lstat_at", side_effect=flaky_lstat),
+        patch("worldchest.vault._dirfd.open_subdir_fd", side_effect=flaky_open_subdir),
+    ):
+        summary = store.storage_summary()
+        report = store.verify_vault_integrity()
+
+    assert summary["unique_blob_count"] < len(snap.files)
+    assert first_shard in {entry.content_hash[:2] for entry in snap.files}
+    assert isinstance(report["misplaced_blobs"], list)
+    assert "vanished-shard" not in report["misplaced_blobs"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX symlink and fd leak test")
+def test_create_snapshot_closes_blobs_fd_when_snapshots_is_symlink(tmp_path: Path) -> None:
+    store = _make_consented_store(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    snapshots_dir = store.vault_dir / "snapshots"
+    backup_snapshots = tmp_path / "snapshots_backup"
+
+    raw_files = _sample_world_files(world_id="w1", level_name="Leak Test")
+    path_files = _write_world_tree(tmp_path / "src", raw_files)
+    real_open_vault = _dirfd.open_vault_dir_fd
+    real_open_subdir = _dirfd.open_subdir_fd
+    real_close = _dirfd.close_dir_handle
+    opened_handles: list[_dirfd.DirHandle] = []
+    opened_blobs: list[_dirfd.DirHandle] = []
+    closed_handles: list[_dirfd.DirHandle] = []
+
+    def track_open_vault(vault_dir: Path, *, create: bool = False) -> _dirfd.DirHandle:
+        handle = real_open_vault(vault_dir, create=create)
+        opened_handles.append(handle)
+        return handle
+
+    def track_open(
+        parent: _dirfd.DirHandle,
+        name: str,
+        *,
+        create: bool = False,
+        display_path: str = "",
+    ) -> _dirfd.DirHandle:
+        handle = real_open_subdir(parent, name, create=create, display_path=display_path)
+        opened_handles.append(handle)
+        if name == "blobs":
+            opened_blobs.append(handle)
+            snapshots_dir.rename(backup_snapshots)
+            snapshots_dir.symlink_to(outside)
+        return handle
+
+    def track_close(handle: _dirfd.DirHandle) -> None:
+        closed_handles.append(handle)
+        real_close(handle)
+
+    with (
+        patch("worldchest.vault._dirfd.open_vault_dir_fd", side_effect=track_open_vault),
+        patch("worldchest.vault._dirfd.open_subdir_fd", side_effect=track_open),
+        patch("worldchest.vault._dirfd.close_dir_handle", side_effect=track_close),
+    ):
+        with pytest.raises(UnsafeArchiveError, match="symlink"):
+            store.create_snapshot(raw_files, source_kind="folder", source_label="Local")
+        snapshots_dir.unlink()
+        backup_snapshots.rename(snapshots_dir)
+        with pytest.raises(UnsafeArchiveError, match="symlink"):
+            store.create_snapshot_from_paths(path_files, source_kind="folder", source_label="Local")
+
+    assert len(opened_blobs) == 2
+    for handle in opened_blobs:
+        assert handle in closed_handles
+    assert sorted(str(h) for h in closed_handles) == sorted(str(h) for h in opened_handles)
+
+
+def test_materialize_selective_worlds_media_override(tmp_path: Path) -> None:
+    store = _make_consented_store(tmp_path)
+    files = _sample_world_files(world_id="w1", level_name="One")
+    files.update(_sample_world_files(world_id="w2", level_name="Two"))
+    files["screenshots/cap.png"] = b"screenshot-bytes"
+
+    snap = store.create_snapshot(
+        files, source_kind="folder", source_label="Local", include_media=True
+    )
+
+    full = store.materialize_snapshot_files(snap.snapshot_id)
+    assert "screenshots/cap.png" in full
+    assert any(p.startswith("minecraftWorlds/w1/") for p in full)
+    assert any(p.startswith("minecraftWorlds/w2/") for p in full)
+
+    default_selective = store.materialize_snapshot_files(snap.snapshot_id, world_ids=["w1"])
+    assert "screenshots/cap.png" not in default_selective
+    assert any(p.startswith("minecraftWorlds/w1/") for p in default_selective)
+    assert all(not p.startswith("minecraftWorlds/w2/") for p in default_selective)
+
+    explicit_false = store.materialize_snapshot_files(
+        snap.snapshot_id, world_ids=["w1"], include_media=False
+    )
+    assert "screenshots/cap.png" not in explicit_false
+
+    explicit_true = store.materialize_snapshot_files(
+        snap.snapshot_id, world_ids=["w1"], include_media=True
+    )
+    assert explicit_true["screenshots/cap.png"] == b"screenshot-bytes"
+    assert any(p.startswith("minecraftWorlds/w1/") for p in explicit_true)
+    assert all(not p.startswith("minecraftWorlds/w2/") for p in explicit_true)

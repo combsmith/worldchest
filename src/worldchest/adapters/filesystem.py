@@ -14,7 +14,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from worldchest.domain.compatibility import UnreadableWorldDir
+from worldchest.domain.compatibility import UnreadableWorldDir, is_blank_world_title
 from worldchest.domain.filter import (
     classify_com_mojang_path,
     summarize_skipped_paths,
@@ -32,6 +32,8 @@ _TIMESTAMP_TAG_RE = re.compile(r"^[A-Za-z0-9._\-]{1,64}$")
 _WORLDS_DIR_NAME = "minecraftWorlds"
 _WORLDS_PREFIX = f"{_WORLDS_DIR_NAME}/"
 _MACOS_ALIAS_NAMES = frozenset({"var", "tmp", "etc"})
+_MAX_LEVEL_DAT_BYTES = 16 * 1024 * 1024 + 8
+_MAX_LEVELNAME_BYTES = 64 * 1024
 
 
 def _raise_walk_error(exc: OSError) -> None:
@@ -116,12 +118,23 @@ def _open_regular_nofollow(path: Path) -> int:
     return fd
 
 
-def _read_regular_file_nofollow(path: Path) -> bytes:
+def _read_regular_file_nofollow(path: Path, *, max_bytes: int | None = None) -> bytes:
     fd = _open_regular_nofollow(path)
     try:
+        if max_bytes is not None and os.fstat(fd).st_size > max_bytes:
+            raise UnsafeArchiveError(
+                f"File '{path}' exceeds maximum allowed size of {max_bytes} bytes"
+            )
         with os.fdopen(fd, "rb") as handle:
             fd = -1
-            return handle.read()
+            if max_bytes is None:
+                return handle.read()
+            data = handle.read(max_bytes + 1)
+            if len(data) > max_bytes:
+                raise UnsafeArchiveError(
+                    f"File '{path}' exceeds maximum allowed size of {max_bytes} bytes"
+                )
+            return data
     except OSError as exc:
         raise DeviceAccessError(f"Failed to read file '{path}': {exc}") from exc
     finally:
@@ -486,7 +499,7 @@ def _read_world_or_unreadable(
     world_id: str,
     world_paths: Mapping[str, Path],
     stats: tuple[int, int, int],
-) -> WorldMetadata | UnreadableWorldDir:
+) -> tuple[WorldMetadata, bool] | UnreadableWorldDir:
     total_bytes, file_count, ldb_file_count = stats
     level_path = world_paths.get("level.dat")
     if level_path is None:
@@ -497,12 +510,14 @@ def _read_world_or_unreadable(
             total_bytes=total_bytes,
         )
     try:
-        level_bytes = _read_regular_file_nofollow(level_path)
+        level_bytes = _read_regular_file_nofollow(level_path, max_bytes=_MAX_LEVEL_DAT_BYTES)
         header_files: dict[str, bytes] = {"level.dat": level_bytes}
         fallback_path = world_paths.get("levelname.txt")
         if fallback_path is not None:
-            header_files["levelname.txt"] = _read_regular_file_nofollow(fallback_path)
-        parse_bedrock_level_dat(level_bytes)
+            header_files["levelname.txt"] = _read_regular_file_nofollow(
+                fallback_path, max_bytes=_MAX_LEVELNAME_BYTES
+            )
+        parsed = parse_bedrock_level_dat(level_bytes)
         metadata = extract_world_metadata(world_id, header_files)
     except (WorldChestError, ValueError, OSError) as exc:
         return UnreadableWorldDir(
@@ -511,11 +526,14 @@ def _read_world_or_unreadable(
             detail=str(exc),
             total_bytes=total_bytes,
         )
-    return replace(
-        metadata,
-        total_bytes=total_bytes,
-        file_count=file_count,
-        ldb_file_count=ldb_file_count,
+    return (
+        replace(
+            metadata,
+            total_bytes=total_bytes,
+            file_count=file_count,
+            ldb_file_count=ldb_file_count,
+        ),
+        is_blank_world_title(parsed, header_files.get("levelname.txt")),
     )
 
 
@@ -594,14 +612,20 @@ class FilesystemWorldAdapter:
         )
 
     @staticmethod
-    def inspect_worlds_in_dir(
+    def inspect_worlds_with_blanks_in_dir(
         root: Path,
-    ) -> tuple[list[WorldMetadata], list[UnreadableWorldDir], dict[str, dict[str, object]]]:
-        """Inspect worlds reading only level.dat/levelname.txt and sizing all files via lstat."""
+    ) -> tuple[
+        list[WorldMetadata],
+        list[UnreadableWorldDir],
+        dict[str, dict[str, object]],
+        set[str],
+    ]:
+        """Inspect worlds reading only bounded headers, flagging blank titles in one pass."""
         inspection = _inspect_mojang_tree(root, include_media=False)
         grouped = _group_world_paths(inspection.kept_files)
         worlds: list[WorldMetadata] = []
         unreadable: list[UnreadableWorldDir] = []
+        blank_ids: set[str] = set()
         for world_id in sorted(inspection.seen_world_dirs):
             outcome = _read_world_or_unreadable(
                 world_id,
@@ -611,8 +635,21 @@ class FilesystemWorldAdapter:
             if isinstance(outcome, UnreadableWorldDir):
                 unreadable.append(outcome)
             else:
-                worlds.append(outcome)
-        return worlds, unreadable, inspection.skipped_by_category
+                metadata, is_blank = outcome
+                worlds.append(metadata)
+                if is_blank:
+                    blank_ids.add(world_id)
+        return worlds, unreadable, inspection.skipped_by_category, blank_ids
+
+    @staticmethod
+    def inspect_worlds_in_dir(
+        root: Path,
+    ) -> tuple[list[WorldMetadata], list[UnreadableWorldDir], dict[str, dict[str, object]]]:
+        """Inspect worlds reading only level.dat/levelname.txt and sizing all files via lstat."""
+        worlds, unreadable, skipped, _blank_ids = (
+            FilesystemWorldAdapter.inspect_worlds_with_blanks_in_dir(root)
+        )
+        return worlds, unreadable, skipped
 
     @staticmethod
     def list_worlds_in_dir(root: Path) -> list[WorldMetadata]:

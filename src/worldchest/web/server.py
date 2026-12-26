@@ -750,7 +750,12 @@ class WorldChestRequestHandler(BaseHTTPRequestHandler):
         target_version = (
             BedrockVersion.parse(raw_target_ver) if raw_target_ver is not None else None
         )
-        allow_override = _optional_query_bool(query, "allow_version_override")
+        override_param = (
+            "allow_version_override"
+            if _first_query_param(query, "allow_version_override") is not None
+            else "allow_downgrade"
+        )
+        allow_override = _optional_query_bool(query, override_param)
         with tempfile.TemporaryDirectory(prefix="worldchest-export-") as tmp_dir:
             output_path = Path(tmp_dir) / _safe_download_filename(world_id)
             exported_path = self._wc_server.service.export_mcworld(

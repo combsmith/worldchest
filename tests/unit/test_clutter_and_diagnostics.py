@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
 from unittest.mock import patch
 
@@ -15,7 +16,13 @@ from worldchest.adapters.adb import (
     _parse_data_extraction_rules,
     _parse_dumpsys,
 )
-from worldchest.adapters.filesystem import FilesystemWorldAdapter
+from worldchest.adapters.filesystem import (
+    _MAX_LEVEL_DAT_BYTES,
+    _MAX_LEVELNAME_BYTES,
+    FilesystemWorldAdapter,
+    _read_regular_file_nofollow,
+)
+from worldchest.app.service import WorldChestService
 from worldchest.domain.compatibility import (
     UnreadableWorldDir,
     WorldClutterFinding,
@@ -457,3 +464,135 @@ def test_adb_pull_com_mojang_with_telemetry_reports_skipped_counts_and_bytes() -
     kept_media, skipped_media = adapter.pull_com_mojang_with_telemetry("TAB-01", include_media=True)
     assert "Screenshots/shot.png" in kept_media
     assert "screenshot" not in skipped_media
+
+
+def test_inspect_worlds_with_blanks_in_dir_and_single_pass_scan(tmp_path: Path) -> None:
+    root = tmp_path / "com.mojang"
+    _write_file(
+        root / "minecraftWorlds" / "W_BLANK" / "level.dat",
+        build_bedrock_level_dat(level_name=""),
+    )
+    _write_file(
+        root / "minecraftWorlds" / "W_WHITESPACE" / "level.dat",
+        build_bedrock_level_dat(level_name="   "),
+    )
+    _write_file(
+        root / "minecraftWorlds" / "W_SAME_AS_ID" / "level.dat",
+        build_bedrock_level_dat(level_name="W_SAME_AS_ID"),
+    )
+    _write_file(
+        root / "minecraftWorlds" / "W_FALLBACK_NAME" / "level.dat",
+        build_bedrock_level_dat(level_name=""),
+    )
+    _write_file(
+        root / "minecraftWorlds" / "W_FALLBACK_NAME" / "levelname.txt",
+        b"Recovered Title",
+    )
+    _write_file(
+        root / "minecraftWorlds" / "W_FALLBACK_BLANK" / "level.dat",
+        build_bedrock_level_dat(level_name=""),
+    )
+    _write_file(
+        root / "minecraftWorlds" / "W_FALLBACK_BLANK" / "levelname.txt",
+        b"  \n",
+    )
+
+    worlds, unreadable, skipped, blank_ids = (
+        FilesystemWorldAdapter.inspect_worlds_with_blanks_in_dir(root)
+    )
+    assert unreadable == []
+    assert [world.world_id for world in worlds] == [
+        "W_BLANK",
+        "W_FALLBACK_BLANK",
+        "W_FALLBACK_NAME",
+        "W_SAME_AS_ID",
+        "W_WHITESPACE",
+    ]
+    assert blank_ids == {"W_BLANK", "W_FALLBACK_BLANK", "W_WHITESPACE"}
+    assert FilesystemWorldAdapter.inspect_worlds_in_dir(root) == (worlds, unreadable, skipped)
+
+    service = WorldChestService(tmp_path / "vault")
+    service.init_vault()
+    service.grant_consent(guardian_confirmed_adult=True, guardian_label="Parent")
+
+    opened_paths: list[str] = []
+    real_os_open = os.open
+
+    def _tracking_os_open(
+        path: str | bytes | os.PathLike[str] | os.PathLike[bytes],
+        flags: int,
+        mode: int = 0o600,
+    ) -> int:
+        raw_path = os.fspath(path)
+        opened_paths.append(raw_path.decode() if isinstance(raw_path, bytes) else raw_path)
+        return real_os_open(path, flags, mode)
+
+    with patch("worldchest.adapters.filesystem.os.open", side_effect=_tracking_os_open):
+        scan = service.scan_source(source_kind="folder", source_path_or_serial=str(root))
+
+    level_opens = [path for path in opened_paths if path.endswith("level.dat")]
+    assert len(level_opens) == len(worlds)
+    clutter_raw = scan["clutter"]
+    assert isinstance(clutter_raw, list)
+    flags_by_id = {entry["world_id"]: entry["flags"] for entry in clutter_raw}
+    assert "blank_name" in flags_by_id["W_BLANK"]
+    assert "blank_name" in flags_by_id["W_WHITESPACE"]
+    assert "blank_name" in flags_by_id["W_FALLBACK_BLANK"]
+    assert "blank_name" not in flags_by_id["W_SAME_AS_ID"]
+    assert "blank_name" not in flags_by_id["W_FALLBACK_NAME"]
+
+
+def test_inspect_worlds_rejects_oversized_metadata_without_unbounded_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _MAX_LEVEL_DAT_BYTES == 16 * 1024 * 1024 + 8
+    assert _MAX_LEVELNAME_BYTES == 64 * 1024
+
+    valid_level = build_bedrock_level_dat(level_name="Valid")
+    small_limit = len(valid_level) + 16
+    monkeypatch.setattr("worldchest.adapters.filesystem._MAX_LEVEL_DAT_BYTES", small_limit)
+
+    root = tmp_path / "com.mojang"
+    _write_file(root / "minecraftWorlds" / "W_OK" / "level.dat", valid_level)
+    _write_file(root / "minecraftWorlds" / "W_BIG_LVL" / "level.dat", b"x" * (small_limit + 1))
+    _write_file(root / "minecraftWorlds" / "W_BIG_NAME" / "level.dat", valid_level)
+    _write_file(
+        root / "minecraftWorlds" / "W_BIG_NAME" / "levelname.txt",
+        b"n" * (_MAX_LEVELNAME_BYTES + 1),
+    )
+
+    worlds, unreadable, _skipped, blank_ids = (
+        FilesystemWorldAdapter.inspect_worlds_with_blanks_in_dir(root)
+    )
+    assert [world.world_id for world in worlds] == ["W_OK"]
+    assert blank_ids == set()
+    by_id = {entry.world_id: entry for entry in unreadable}
+    assert sorted(by_id) == ["W_BIG_LVL", "W_BIG_NAME"]
+    assert by_id["W_BIG_LVL"].reason == "corrupt_level_dat"
+    assert "exceeds maximum allowed size" in by_id["W_BIG_LVL"].detail
+    assert by_id["W_BIG_NAME"].reason == "corrupt_level_dat"
+    assert "exceeds maximum allowed size" in by_id["W_BIG_NAME"].detail
+
+    exact_file = tmp_path / "exact.bin"
+    exact_file.write_bytes(b"a" * 16)
+    assert _read_regular_file_nofollow(exact_file, max_bytes=16) == b"a" * 16
+
+    oversized_file = tmp_path / "oversized.bin"
+    oversized_file.write_bytes(b"a" * 20)
+    with (
+        patch("worldchest.adapters.filesystem.os.fdopen", side_effect=AssertionError("read")),
+        pytest.raises(UnsafeArchiveError, match="exceeds maximum allowed size"),
+    ):
+        _read_regular_file_nofollow(oversized_file, max_bytes=16)
+
+    real_fstat = os.fstat
+
+    def _underreporting_fstat(fd: int) -> os.stat_result:
+        st = real_fstat(fd)
+        return os.stat_result((stat.S_IFREG | 0o600, st.st_ino, st.st_dev, 1, 0, 0, 4, 0, 0, 0))
+
+    with (
+        patch("worldchest.adapters.filesystem.os.fstat", side_effect=_underreporting_fstat),
+        pytest.raises(UnsafeArchiveError, match="exceeds maximum allowed size"),
+    ):
+        _read_regular_file_nofollow(oversized_file, max_bytes=16)

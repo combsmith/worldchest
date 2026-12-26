@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import secrets
-import stat
 import threading
 import weakref
 from collections.abc import Sequence
@@ -238,10 +237,7 @@ class WorldChestService:
         set[str],
     ]:
         if source_kind == "folder":
-            root = Path(source_path_or_serial)
-            worlds, unreadable, skipped = self.filesystem.inspect_worlds_in_dir(root)
-            blank_ids = self._find_blank_title_worlds_in_dir(root, worlds)
-            return worlds, unreadable, skipped, blank_ids
+            return self.filesystem.inspect_worlds_with_blanks_in_dir(Path(source_path_or_serial))
         if source_kind == "adb":
             self._require_adb_device_ready(source_path_or_serial, action="scan")
             files, skipped = self.adb.pull_com_mojang_with_telemetry(
@@ -250,47 +246,6 @@ class WorldChestService:
             worlds, unreadable, blank_ids = _extract_worlds_from_mapping(files)
             return worlds, unreadable, skipped, blank_ids
         raise WorldChestError(f"Unsupported scan source kind: {source_kind!r}")
-
-    @staticmethod
-    def _read_metadata_file_safe(path: Path) -> bytes:
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-        fd = os.open(path, flags)
-        try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                raise WorldChestError(f"Refusing non-regular metadata file: {path}")
-            with os.fdopen(fd, "rb") as handle:
-                fd = -1
-                return handle.read()
-        finally:
-            if fd >= 0:
-                os.close(fd)
-
-    def _find_blank_title_worlds_in_dir(
-        self, root: Path, worlds: Sequence[WorldMetadata]
-    ) -> set[str]:
-        candidates = {world.world_id for world in worlds if world.level_name == world.world_id}
-        if not candidates:
-            return set()
-        kept_paths, _unreadable, _skipped = self.filesystem.inspect_com_mojang_dir(
-            root, include_media=False
-        )
-        blank_ids: set[str] = set()
-        for world_id in sorted(candidates):
-            level_path = kept_paths.get(f"minecraftWorlds/{world_id}/level.dat")
-            if level_path is None:
-                continue
-            try:
-                parsed = parse_bedrock_level_dat(self._read_metadata_file_safe(level_path))
-                name_path = kept_paths.get(f"minecraftWorlds/{world_id}/levelname.txt")
-                sibling = (
-                    self._read_metadata_file_safe(name_path) if name_path is not None else None
-                )
-            except (WorldChestError, ValueError, OSError):
-                # Unreadable or corrupt metadata: not a blank-title candidate.
-                continue
-            if is_blank_world_title(parsed, sibling):
-                blank_ids.add(world_id)
-        return blank_ids
 
     def backup_from_folder(
         self,

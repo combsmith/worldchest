@@ -348,6 +348,11 @@ def test_web_api_v020_consent_revocation_selective_backup_verify_and_export_guar
         assert 'data-testid="verify-vault-btn"' in page
         assert "Grant adult consent above" in page
         assert "Extraction rules:" in page
+        assert "vault-verify-result" in page
+        assert "snapshot_errors" in page
+        assert "receipt_errors" in page
+        assert "duplicate_name" in page
+        assert "tiny_save" in page
         assert "innerHTML" not in page
 
         # Doctor returns data_extraction_rules.
@@ -415,6 +420,13 @@ def test_web_api_v020_consent_revocation_selective_backup_verify_and_export_guar
             port,
             "GET",
             f"/api/snapshots/{snap_id}/worlds/w_main/mcworld"
+            "?target_version=26.70&allow_downgrade=true",
+        )
+        assert status == 200
+        status, _headers, _raw = _request(
+            port,
+            "GET",
+            f"/api/snapshots/{snap_id}/worlds/w_main/mcworld"
             "?target_version=26.70&allow_version_override=false",
         )
         assert status == 409
@@ -425,7 +437,7 @@ def test_web_api_v020_consent_revocation_selective_backup_verify_and_export_guar
         )
         assert status == 422
 
-        # Explicit include_media=False override on restore skips stored screenshot.
+        # Explicit include_media=False / include_media=True overrides on selective restore.
         dest_dir = tmp_path / "dest_no_media"
         service = WorldChestService(vault_dir)
         receipt = service.restore_snapshot(
@@ -437,6 +449,18 @@ def test_web_api_v020_consent_revocation_selective_backup_verify_and_export_guar
         )
         assert receipt.world_ids == ("w_main",)
         assert not (dest_dir / "Screenshots" / "snap.png").exists()
+
+        dest_with_media = tmp_path / "dest_with_media"
+        receipt_media = service.restore_snapshot(
+            snap_id,
+            target_kind="folder",
+            target_path_or_serial=str(dest_with_media),
+            world_ids=["w_main"],
+            target_version=BedrockVersion.parse("27.0"),
+            include_media=True,
+        )
+        assert receipt_media.world_ids == ("w_main",)
+        assert (dest_with_media / "Screenshots" / "snap.png").is_file()
 
         # Revoke consent -> initialized vault read/verify endpoints fail closed with 403.
         status, _ = _post_json(port, "/api/consent", {"revoke": True}, token=token)

@@ -123,7 +123,7 @@ Required on **every** view and state (setup gate, active workspace, empty states
 4. Parent clicks **Create Backup** (`data-testid="backup-btn"`, `POST /api/backup`, sending optional `world_ids` when selective-world filtering is active). Progress text announces via `aria-live="polite"`.
 5. **Completion & Dedup Savings banner:**
    - Displays **Raw world size**, **New data stored** (tiny on repeat backups thanks to immutable LevelDB `.ldb` deduplication!), and **Space saved (`XX%`)**.
-   - Lists the new snapshot in **Snapshots** (`#snapshots`, `data-testid="snapshots-list"`) with per-snapshot **Verify Integrity** (`POST /api/snapshots/{id}/verify`) and a **Verify Entire Vault** control (`data-testid="verify-vault-btn"`, auditing all snapshots, receipts, and orphaned/corrupt/misplaced blobs per `FR-08`).
+   - Lists the new snapshot in **Snapshots** (`#snapshots`, `data-testid="snapshots-list"`) with per-snapshot **Verify Integrity** (`POST /api/snapshots/{id}/verify`) and a **Verify Entire Vault** control (`data-testid="verify-vault-btn"`, `POST /api/vault/verify`, auditing all snapshots, receipts, and orphaned/corrupt/misplaced blobs per `FR-08`).
 
 ### Flow 4: Safe Non-Destructive Restore & `MinimumCompatibleClientVersion` Guard
 

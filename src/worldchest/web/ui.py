@@ -825,24 +825,41 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
         );
       }
 
+      function buildFallbackClutter(worlds) {
+        const list = worlds || [];
+        const nameCounts = new Map();
+        for (const w of list) {
+          const norm = String(w.level_name || "").trim().toLowerCase();
+          if (norm) nameCounts.set(norm, (nameCounts.get(norm) || 0) + 1);
+        }
+        const findings = [];
+        for (const w of list) {
+          const norm = String(w.level_name || "").trim().toLowerCase();
+          const flags = [];
+          if (w.is_default_my_world) flags.push("default_name");
+          if (!norm) flags.push("blank_name");
+          if (norm && (nameCounts.get(norm) || 0) > 1) flags.push("duplicate_name");
+          if ((Number(w.total_bytes) || 0) <= 524288) flags.push("tiny_save");
+          if (flags.length) {
+            findings.push({
+              world_id: w.world_id,
+              level_name: w.level_name,
+              total_bytes: w.total_bytes,
+              flags,
+              detail: "",
+            });
+          }
+        }
+        return findings;
+      }
+
       function renderClutter(worlds, title, extras) {
         const box = document.getElementById("clutter-review");
         box.replaceChildren();
         const extraData = extras || {};
         const findings = Array.isArray(extraData.clutter)
           ? extraData.clutter
-          : (worlds || [])
-            .filter((w) => w.is_default_my_world || !String(w.level_name || "").trim())
-            .map((w) => ({
-              world_id: w.world_id,
-              level_name: w.level_name,
-              total_bytes: w.total_bytes,
-              flags: [
-                ...(w.is_default_my_world ? ["default_name"] : []),
-                ...(!String(w.level_name || "").trim() ? ["blank_name"] : []),
-              ],
-              detail: "",
-            }));
+          : buildFallbackClutter(worlds);
         const skipped = extraData.skipped_by_category || {};
         const skippedEntries = Object.entries(skipped);
         if (!findings.length && !skippedEntries.length) {
@@ -1113,6 +1130,13 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
         );
         clutterBox.replaceChildren();
         clutterBox.hidden = true;
+        for (const id of ["vault-verify-result", "dedup-savings", "compat-warning"]) {
+          const panel = document.getElementById(id);
+          if (panel) {
+            panel.replaceChildren();
+            panel.hidden = true;
+          }
+        }
       }
 
       async function refreshAll() {
@@ -1222,13 +1246,24 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
         const box = document.getElementById("vault-verify-result");
         const res = await apiRequest("POST", "/api/vault/verify", {});
         box.replaceChildren();
-        if (!res.ok) return setError(res.data.error || "Vault verification failed");
+        if (!res.ok) {
+          box.hidden = true;
+          return setError(res.data.error || "Vault verification failed");
+        }
         box.hidden = false;
         const orphans = Array.isArray(res.data.orphaned_blobs) ? res.data.orphaned_blobs.length : 0;
         const corrupt = Array.isArray(res.data.corrupt_blobs) ? res.data.corrupt_blobs.length : 0;
         const misplaced = Array.isArray(res.data.misplaced_blobs)
           ? res.data.misplaced_blobs.length
           : 0;
+        const snapErrs =
+          res.data.snapshot_errors && typeof res.data.snapshot_errors === "object"
+            ? Object.keys(res.data.snapshot_errors).length
+            : 0;
+        const rcptErrs =
+          res.data.receipt_errors && typeof res.data.receipt_errors === "object"
+            ? Object.keys(res.data.receipt_errors).length
+            : 0;
         if (res.data.ok) {
           box.appendChild(
             el(
@@ -1244,8 +1279,8 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
             el(
               "p",
               "badge badge-err",
-              `[X] Integrity issues found (${corrupt} corrupt, ${misplaced} misplaced, ` +
-                `${orphans} orphaned).`
+              `[X] Integrity issues found (${snapErrs} snapshot, ${rcptErrs} receipt, ` +
+                `${corrupt} corrupt, ${misplaced} misplaced, ${orphans} orphaned).`
             )
           );
           setError("Vault integrity check found issues.");

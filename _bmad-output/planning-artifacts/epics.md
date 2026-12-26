@@ -286,13 +286,13 @@ As a non-technical parent, I want a calm, accessible localhost web interface mat
 
 ---
 
-## Epic 7: Vault Security Hardening & Spec Closure (`in-progress`)
+## Epic 7: Vault Security Hardening & Spec Closure (`done`)
 
 Tracks Issue `#69` and deferred PR `#71` review items (`PRRT_kwDOVRefZM7JJO6s`, `PRRT_kwDOVRefZM7JJO6b`) alongside spec-parity closures for `FR-05`, `FR-07`, `FR-08`, `FR-11`, `FR-13`, and `FR-14`.
 
 ### Story 7.1: Vault Locking, Consent-Revocation Read Gating & Durability (`FR-02`, `ADR-001`)
 
-**Status:** `in-progress`
+**Status:** `done`
 
 As a parent/guardian, I want initialized vaults to block snapshot/receipt reads once consent is revoked, serialize concurrent consent/receipt writes with `.vault.lock`, and still persist a receipt if consent is revoked mid-restore so privacy and durability both hold under concurrency.
 
@@ -306,7 +306,7 @@ As a parent/guardian, I want initialized vaults to block snapshot/receipt reads 
 
 ### Story 7.2: POSIX `dir_fd` + `O_NOFOLLOW` Anchoring & Single-Manifest Binding (`FR-06`, `FR-08`, `ADR-002`)
 
-**Status:** `in-progress`
+**Status:** `done`
 
 As a parent storing backups locally, I want vault blob operations anchored via POSIX `dir_fd` + `O_NOFOLLOW` and restores bound to a single loaded manifest so symlink-swap and verify-vs-materialize TOCTOU races cannot corrupt or escape the vault.
 
@@ -318,7 +318,7 @@ As a parent storing backups locally, I want vault blob operations anchored via P
 
 ### Story 7.3: Streaming Multi-GB Backup, Selective `world_ids` & Skip Telemetry (`FR-05`, `FR-07`, `ADR-002`, `ADR-005`)
 
-**Status:** `in-progress`
+**Status:** `done`
 
 As a parent backing up a 4–25+ GB world library, I want path-backed streaming ingestion, optional selective-world backup (`world_ids` / repeatable `--world-id`), and per-category `skipped_by_category` counts and bytes in scan/backup previews so large libraries run with bounded memory and transparent filtering.
 
@@ -331,11 +331,11 @@ As a parent backing up a 4–25+ GB world library, I want path-backed streaming 
 
 ### Story 7.4: Whole-Vault Audit, `dataExtractionRules`, Export Guard & 6-Flag Clutter (`FR-08`, `FR-11`, `FR-13`, `FR-14`)
 
-**Status:** `in-progress`
+**Status:** `done`
 
 As a parent verifying long-term backup health and preparing device transfers, I want whole-vault integrity verification (`verify --all`), `dataExtractionRules` diagnostics, optional `.mcworld` export version checks, and full 6-flag clutter inspection including unreadable directories.
 
-**Technical Notes:** `src/worldchest/vault/store.py`, `src/worldchest/adapters/adb.py`, `src/worldchest/adapters/mcworld.py`, `src/worldchest/domain/compatibility.py`, `src/worldchest/cli.py`, `src/worldchest/web/ui.py`.
+**Technical Notes:** `src/worldchest/vault/store.py`, `src/worldchest/adapters/adb.py`, `src/worldchest/domain/compatibility.py`, `src/worldchest/app/service.py`, `src/worldchest/cli.py`, `src/worldchest/web/server.py`, `src/worldchest/web/ui.py`.
 
 **Acceptance Criteria:**
 - **Given** snapshots, receipts, and blobs in a vault, **When** running `verify_vault_integrity()` / `worldchest verify --all` (or clicking `"Verify Entire Vault"` in `#snapshots`), **Then** all snapshot manifests, `receipts/*.json` files, and orphaned/corrupt/misplaced blobs are audited and reported with non-zero exit on defects.
