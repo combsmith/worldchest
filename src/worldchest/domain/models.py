@@ -517,6 +517,7 @@ class DeviceDiagnosis:
     external_worlds_readable: bool
     world_count: int
     warnings: tuple[str, ...] = ()
+    data_extraction_rules: str | None = None
 
     def __post_init__(self) -> None:
         """Validate non-negative world_count."""
@@ -538,4 +539,5 @@ class DeviceDiagnosis:
             "external_worlds_readable": self.external_worlds_readable,
             "world_count": self.world_count,
             "warnings": list(self.warnings),
+            "data_extraction_rules": self.data_extraction_rules,
         }

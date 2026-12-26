@@ -313,6 +313,18 @@ def _first_query_param(query: Mapping[str, list[str]], key: str) -> str | None:
     return cleaned or None
 
 
+def _optional_query_bool(query: Mapping[str, list[str]], key: str) -> bool:
+    raw = _first_query_param(query, key)
+    if raw is None:
+        return False
+    lowered = raw.lower()
+    if lowered in ("true", "1"):
+        return True
+    if lowered in ("false", "0"):
+        return False
+    raise ValueError(f"Query parameter '{key}' must be a boolean ('true' or 'false')")
+
+
 def _decode_base64_archive(raw_b64: str) -> bytes:
     try:
         decoded = base64.b64decode(raw_b64, validate=True)
@@ -589,7 +601,7 @@ class WorldChestRequestHandler(BaseHTTPRequestHandler):
         if export_match is not None:
             snapshot_id = _decode_path_segment(export_match.group(1), "snapshot_id")
             world_id = _decode_path_segment(export_match.group(2), "world_id")
-            self._handle_mcworld_export(snapshot_id, world_id)
+            self._handle_mcworld_export(snapshot_id, world_id, query)
             return
         self._send_error_json(HTTPStatus.NOT_FOUND, "Requested route was not found.", "NotFound")
 
@@ -600,6 +612,7 @@ class WorldChestRequestHandler(BaseHTTPRequestHandler):
             "/api/scan": self._handle_scan,
             "/api/backup": self._handle_backup,
             "/api/restore": self._handle_restore,
+            "/api/vault/verify": self._handle_verify_vault,
         }
         if path == "/api/mcworld/import":
             self._handle_mcworld_import(query)
@@ -663,6 +676,7 @@ class WorldChestRequestHandler(BaseHTTPRequestHandler):
         note = _optional_str(payload, "note") or ""
         include_media = _optional_bool(payload, "include_media", default=False)
         source_version = BedrockVersion.from_optional_raw(payload.get("source_version"))
+        world_ids = _optional_str_list(payload, "world_ids")
 
         if source_kind == "folder":
             manifest = self._wc_server.service.backup_from_folder(
@@ -670,6 +684,7 @@ class WorldChestRequestHandler(BaseHTTPRequestHandler):
                 note=note,
                 include_media=include_media,
                 source_version=source_version,
+                world_ids=world_ids,
             )
         elif source_kind == "adb":
             if source_version is not None:
@@ -680,6 +695,7 @@ class WorldChestRequestHandler(BaseHTTPRequestHandler):
                 source_target,
                 note=note,
                 include_media=include_media,
+                world_ids=world_ids,
             )
         else:
             raise WorldChestError(f"Unsupported backup source kind: {source_kind!r}")
@@ -692,6 +708,11 @@ class WorldChestRequestHandler(BaseHTTPRequestHandler):
             HTTPStatus.OK,
             {"snapshot_id": snapshot_id, "ok": len(errors) == 0, "errors": errors},
         )
+
+    def _handle_verify_vault(self) -> None:
+        _ = self._read_request_body()
+        report = self._wc_server.service.verify_vault()
+        self._send_json(HTTPStatus.OK, report)
 
     def _handle_mcworld_import(self, query: Mapping[str, list[str]]) -> None:
         raw_content_type = self.headers.get("Content-Type", "")
@@ -719,11 +740,30 @@ class WorldChestRequestHandler(BaseHTTPRequestHandler):
         )
         self._send_json(HTTPStatus.OK, {"snapshot": manifest.to_dict()})
 
-    def _handle_mcworld_export(self, snapshot_id: str, world_id: str) -> None:
+    def _handle_mcworld_export(
+        self,
+        snapshot_id: str,
+        world_id: str,
+        query: Mapping[str, list[str]],
+    ) -> None:
+        raw_target_ver = _first_query_param(query, "target_version")
+        target_version = (
+            BedrockVersion.parse(raw_target_ver) if raw_target_ver is not None else None
+        )
+        override_param = (
+            "allow_version_override"
+            if _first_query_param(query, "allow_version_override") is not None
+            else "allow_downgrade"
+        )
+        allow_override = _optional_query_bool(query, override_param)
         with tempfile.TemporaryDirectory(prefix="worldchest-export-") as tmp_dir:
             output_path = Path(tmp_dir) / _safe_download_filename(world_id)
             exported_path = self._wc_server.service.export_mcworld(
-                snapshot_id, world_id, output_path
+                snapshot_id,
+                world_id,
+                output_path,
+                target_version=target_version,
+                allow_version_override=allow_override,
             )
             file_size = exported_path.stat().st_size
             disposition = f'attachment; filename="{_safe_download_filename(world_id)}"'

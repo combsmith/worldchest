@@ -1,12 +1,12 @@
 ---
 artifact: ux-design-specification
 project: worldchest
-version: 0.1.0
-status: ready-for-implementation
-last_updated: 2026-12-25
+version: 0.2.0
+status: active-hardening
+last_updated: 2026-12-26
 ---
 
-# UX Design Specification — WorldChest (v0.1.0)
+# UX Design Specification — WorldChest (v0.1.0 baseline → v0.2.0 hardening)
 
 > NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
 
@@ -89,7 +89,7 @@ Required on **every** view and state (setup gate, active workspace, empty states
 4. Parent checks two required boxes:
    - *"I am an adult parent or guardian (not a child)."*
    - *"I understand WorldChest stores backups locally in the folder I choose and sends nothing to CombSmith."*
-5. Parent clicks **Save & Continue** (`data-testid="grant-consent-btn"`, `POST /api/consent`), or can later click **Revoke Consent** (`data-testid="revoke-consent-btn"`, `POST /api/consent` with `{"revoke": true}`). Inline confirmation appears in an `aria-live="polite"` status region, and the main Backup, Devices, Snapshots, and Receipts tabs unlock. Attempting to trigger `/api/scan`, `/api/backup`, `/api/mcworld/import`, `/api/snapshots/{id}/worlds/{world_id}/mcworld`, or `/api/restore` before step 5 (or after revoking consent) fails cleanly with `403` and an accessible prompt focusing the consent card.
+5. Parent clicks **Save & Continue** (`data-testid="grant-consent-btn"`, `POST /api/consent`), or can later click **Revoke Consent** (`data-testid="revoke-consent-btn"`, `POST /api/consent` with `{"revoke": true}`). Inline confirmation appears in an `aria-live="polite"` status region, and the main Backup, Devices, Snapshots, Audit, Diff, and Receipts tabs unlock. On refresh, `refreshAll()` checks `statusRes.data.consent` before calling `/api/snapshots` or `/api/receipts` and clears DOM inventories cleanly when unconsented or revoked (matching initialized-vault read gating in `ADR-001`). Attempting to trigger `/api/scan`, `/api/backup`, `/api/audit`, `/api/snapshots/diff`, `/api/mcworld/import`, `/api/snapshots/{id}/worlds/{world_id}/mcworld`, or `/api/restore` (or reading `/api/snapshots` / `/api/receipts` on an initialized revoked vault) before step 5 or after revoking consent fails cleanly with `403` and an accessible prompt focusing the consent card.
 
 ### Flow 2: Guided Device Diagnostics & Wireless Pairing
 
@@ -99,7 +99,7 @@ Required on **every** view and state (setup gate, active workspace, empty states
 2. Diagnostic cards translate raw status into plain actions:
    - **Computer helper (`adb`):** Found / Not found (shows calm OS install note if missing).
    - **Connected phone/tablet:** Device model & Android version, or *"No device connected yet"*.
-   - **Minecraft app check:** Installed / Not detected; surfaces Bedrock `ALLOW_BACKUP` finding from `dumpsys` and reminds parent that Minecraft `File Storage Location` must be `External` for whole-library access.
+   - **Minecraft app check:** Installed / Not detected; surfaces Bedrock `ALLOW_BACKUP` and parsed `dataExtractionRules` findings from `dumpsys package com.mojang.minecraftpe` (`FR-11`), and reminds parent that Minecraft `File Storage Location` must be `External` for whole-library access.
 3. **OEM & supervision callouts (always visible inside collapsible helper cards):**
    - **Samsung `Auto Blocker`:** *"On Samsung Galaxy phones, Auto Blocker blocks USB and Wireless setup. Open Settings → Security and privacy → Auto Blocker to turn it off temporarily while backing up, then turn it back on."*
    - **Google Family Link:** *"If Developer options are greyed out or say 'Blocked by admin', the child's device is supervised by Family Link. A parent must enable Developer options temporarily from the Family Link app on their own phone."*
@@ -113,17 +113,17 @@ Required on **every** view and state (setup gate, active workspace, empty states
 
 **Goal:** Scan a library, explain what is kept vs skipped, flag messy/duplicate saves, create a deduplicated snapshot, and celebrate real storage savings.
 
-1. Parent picks a source (`Android device` or `Local / iOS Files folder`), leaves opt-ins (`Screenshots/`, `custom_skins/`) unchecked by default (plain checkboxes to include), and clicks **Scan Worlds** (`POST /api/scan`).
+1. Parent picks a source (`Android device` or `Local / iOS Files folder`), leaves opt-ins (`Screenshots/`, `custom_skins/`) unchecked by default (plain checkboxes to include), and optionally fills a selective-world filter inside `#backup-form` (`FR-07`, defaulting to all worlds), then clicks **Scan Worlds** (`POST /api/scan`).
 2. **Pre-backup summary card** shows:
    - Total worlds found and estimated size.
-   - **Safety Filter Breakdown:** count of files **Skipped for stability** (`ud*.dat`, `minecraftpe/`, `archive.zip`, `db/LOCK`) and **Skipped to protect licensed/Marketplace items** (`resource_packs/`, `behavior_packs/`, `premium_cache/`, `*.ent`, etc.), plus opt-in excluded count.
-3. **`"My World"` Clutter Review Panel** (`data-testid="clutter-review"`):
-   - Groups flagged worlds with warning pills: `Default name ("My World")`, `Blank name`, `Duplicate name`, `Missing/corrupt level.dat`, `Very small save`.
+   - **Safety Filter Breakdown (`skipped_by_category`):** file counts **and** byte totals skipped per category — **Skipped for stability** (`ud*.dat`, `minecraftpe/`, `archive.zip`, `db/LOCK`) and **Skipped to protect licensed/Marketplace items** (`resource_packs/`, `behavior_packs/`, `premium_cache/`, `*.ent`, etc.), plus opt-in excluded counts/bytes.
+3. **`"My World"` Clutter Review Panel** (`#clutter-review`, `data-testid="clutter-review"`):
+   - Surfaces the `skipped_by_category` safety-filter breakdown alongside all 6 clutter warning pills (`FR-14`): `default_name` (`Default name ("My World")`), `blank_name` (`Blank name`), `duplicate_name` (`Duplicate name`), `missing_level_dat` (`Missing level.dat`), `corrupt_level_dat` (`Corrupt level.dat`), and `tiny_save` (`Tiny save`), plus safe warnings for unreadable world directories.
    - Parent can expand each row to inspect folder ID, last played date, and world size — helping them spot junk copies without deleting anything automatically.
-4. Parent clicks **Create Backup** (`data-testid="backup-btn"`, `POST /api/backup`). Progress text announces via `aria-live="polite"`.
+4. Parent clicks **Create Backup** (`data-testid="backup-btn"`, `POST /api/backup`, sending optional `world_ids` when selective-world filtering is active). Progress text announces via `aria-live="polite"`.
 5. **Completion & Dedup Savings banner:**
    - Displays **Raw world size**, **New data stored** (tiny on repeat backups thanks to immutable LevelDB `.ldb` deduplication!), and **Space saved (`XX%`)**.
-   - Lists the new snapshot in **Snapshots** (`data-testid="snapshots-list"`) with a **Verify Integrity** button (`POST /api/snapshots/{id}/verify`) that re-checks both SHA-256 and MD5 checksums.
+   - Lists the new snapshot in **Snapshots** (`#snapshots`, `data-testid="snapshots-list"`) with per-snapshot **Verify Integrity** (`POST /api/snapshots/{id}/verify`) and a **Verify Entire Vault** control (`data-testid="verify-vault-btn"`, `POST /api/vault/verify`, auditing all snapshots, receipts, and orphaned/corrupt/misplaced blobs per `FR-08`).
 
 ### Flow 4: Safe Non-Destructive Restore & `MinimumCompatibleClientVersion` Guard
 
@@ -151,6 +151,27 @@ Required on **every** view and state (setup gate, active workspace, empty states
    - Badge 2: **In-game check status:** `Waiting for you to open worlds in Minecraft` (`verified_world_ids` incomplete) → changes to `All worlds confirmed loading` only when every restored `world_id` is checked and saved in `verified_world_ids`.
 4. Checklist table lists every restored world (`world_id`) and `staged_backup_path`, with accessible per-world confirmation checkboxes (`Loaded OK`).
 5. Parent clicks **Save Load Check** (`data-testid="confirm-load-btn"`, `POST /api/receipts/{id}/confirm-load` with `{"verified_world_ids": [...]}`), persisting the durable receipt (`receipts/<id>.json`). If any world fails to open, leave it unchecked, rewind to an earlier snapshot, or contact `support@combsmith.com`.
+
+### Flow 6: Read-Only Library Readiness & Bedrock `27.0` Version Audit (`v0.2.0`, `FR-17`)
+
+**Goal:** Let parents preview whether a local library, Android device, or snapshot is ready for migration or Bedrock `27.0` without creating backups or touching source files.
+
+1. Parent opens **Readiness Audit** (`data-testid="audit-form"`), selects source (`Local / iOS Files folder`, `Android device`, or `Existing snapshot`), optionally enters a target Minecraft version (e.g., `27.0`), and clicks **Run Readiness Audit** (`data-testid="audit-submit-btn"`, `POST /api/audit`).
+2. Read-only results render inside `data-testid="audit-results"` with plain-language badges (never color alone):
+   - **Library size bucket:** `<4_gb`, `4_to_10_gb`, `10_to_25_gb`, or `gt_25_gb`.
+   - **Substitute-limit flags:** warns when library exceeds Android 25 MB Auto Backup (`exceeds_android_25mb_autobackup`), Realms 3-slot trial (`exceeds_realms_3_slot_trial`), or paused 4 GB cloud cap (`exceeds_4gb_cloud_cap`).
+   - **Version & risk distributions:** `min_version_distribution`, `last_opened_version_distribution`, `experimental_world_ids`, compatibility summary against the optional target version, and 6-flag clutter counts.
+3. Explicitly notes that the audit is strictly read-only and sends zero data off-device.
+
+### Flow 7: Read-Only Snapshot Comparison / Rewind Diff (`v0.2.0`, `FR-18`)
+
+**Goal:** Let parents compare two historical snapshots before rewinding so they know exactly which worlds and saves changed.
+
+1. Parent opens **Compare Snapshots** (`data-testid="diff-form"`), picks **From snapshot** and **To snapshot**, and clicks **Compare** (`data-testid="diff-submit-btn"`, `GET /api/snapshots/diff?from=<id>&to=<id>`).
+2. Read-only diff summary renders inside `data-testid="diff-results"`:
+   - Counts and grouped rows for **Added**, **Removed**, **Modified**, and **Unchanged** worlds.
+   - Per-world byte delta, file-count delta, LevelDB `.ldb` delta, content-hash changed file count, and `LevelName` / `MinimumCompatibleClientVersion` changes.
+3. Leaves all snapshots and local worlds untouched; parents can navigate back to Flow 5 to rewind once satisfied.
 
 ---
 
@@ -200,3 +221,11 @@ Every E2E test selector below is a stable contract shared between `src/worldches
 | `restore-submit-btn` | Submit button inside `restore-form` | Calls `POST /api/restore` |
 | `load-verification-list` | Restore receipts & Criterion `(c)` checklist | Shows staged backup path and per-world load checkboxes |
 | `confirm-load-btn` | Save Load Check button | Calls `POST /api/receipts/{id}/confirm-load` |
+| `selective-world-ids-input` | Optional world-ID filter inside `#backup-form` *(additive `v0.2.0`)* | Passes optional `world_ids` for selective-world backup (`FR-07`) |
+| `verify-vault-btn` | `"Verify Entire Vault"` control inside `#snapshots` *(additive `v0.2.0`)* | Triggers whole-vault integrity verification across snapshots, receipts & blobs (`FR-08`) |
+| `audit-form` | Read-only Library Readiness Audit form *(additive `v0.2.0`)* | Submits folder/ADB/snapshot + optional target version to `POST /api/audit` (`FR-17`) |
+| `audit-submit-btn` | Run Readiness Audit button *(additive `v0.2.0`)* | Triggers read-only `POST /api/audit` |
+| `audit-results` | Readiness Audit results panel *(additive `v0.2.0`)* | Renders size buckets, substitute caps, version distributions, experimental IDs & clutter |
+| `diff-form` | Snapshot Comparison / Rewind Diff form *(additive `v0.2.0`)* | Selects `from` and `to` snapshot IDs for `GET /api/snapshots/diff` (`FR-18`) |
+| `diff-submit-btn` | Compare Snapshots button *(additive `v0.2.0`)* | Triggers read-only `GET /api/snapshots/diff?from=<id>&to=<id>` |
+| `diff-results` | Snapshot Diff results panel *(additive `v0.2.0`)* | Displays added/removed/modified/unchanged worlds, deltas, hash changes & version shifts |

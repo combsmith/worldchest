@@ -16,7 +16,11 @@ from io import BytesIO
 from pathlib import Path
 from typing import Protocol
 
-from worldchest.domain.filter import classify_com_mojang_path, validate_safe_relative_path
+from worldchest.domain.filter import (
+    classify_com_mojang_path,
+    summarize_skipped_paths,
+    validate_safe_relative_path,
+)
 from worldchest.domain.models import (
     BedrockVersion,
     DeviceAccessError,
@@ -46,6 +50,7 @@ _PAIRING_CODE_RE = re.compile(r"^[0-9]{6}$")
 _TIMESTAMP_TAG_RE = re.compile(r"^[A-Za-z0-9._\-]{1,64}$")
 _VERSION_NAME_RE = re.compile(r"versionName=([0-9]+(?:\.[0-9]+){0,4})")
 _ALLOW_BACKUP_RE = re.compile(r"\bALLOW_BACKUP\b")
+_DATA_EXTRACTION_RULES_RE = re.compile(r"\bdataExtractionRules\s*=\s*([^\s,\]]+)")
 _STAGED_MARKER_PREFIX = "WORLDCHEST_STAGED="
 _CONNECT_FAILURE_MARKERS = (
     "failed to connect",
@@ -266,6 +271,7 @@ class FakeAdbDevice:
     temp_files: dict[str, bytes] = field(default_factory=dict)
     force_stopped: bool = False
     worlds_permission_denied: bool = False
+    data_extraction_rules: str | None = None
 
 
 class FakeAdbRunner:
@@ -380,11 +386,17 @@ class FakeAdbRunner:
             )
         flag = " ALLOW_BACKUP" if device.allow_backup_flag else ""
         version = device.minecraft_version or "0.0.0"
+        rules_line = (
+            f"    dataExtractionRules={device.data_extraction_rules}\n"
+            if device.data_extraction_rules is not None
+            else ""
+        )
         output = (
             f"Packages:\n"
             f"  Package [{MINECRAFT_PACKAGE}] (deadbeef):\n"
             f"    versionName={version}\n"
             f"    flags=[ HAS_CODE ALLOW_CLEAR_USER_DATA{flag} ]\n"
+            f"{rules_line}"
         )
         return AdbCommandResult(0, output.encode("utf-8"), b"")
 
@@ -567,6 +579,16 @@ def _parse_dumpsys(text: str) -> tuple[bool, BedrockVersion | None, bool | None]
     return True, version, allow_backup
 
 
+def _parse_data_extraction_rules(text: str) -> str | None:
+    match = _DATA_EXTRACTION_RULES_RE.search(text)
+    if match is None:
+        return None
+    value = match.group(1).strip()
+    if not value or value.lower() == "null":
+        return None
+    return value
+
+
 def _parse_world_listing(stdout: bytes) -> list[str]:
     text = stdout.decode("utf-8", errors="replace")
     return [cleaned for line in text.splitlines() if (cleaned := line.rstrip("\r\n"))]
@@ -710,48 +732,78 @@ def _build_stage_script(
     )
 
 
-def _extract_tar_entries(
+def _consume_tar_member(
+    tf: tarfile.TarFile,
+    member: tarfile.TarInfo,
+    *,
+    seen_paths: set[str],
+    remaining: int,
+) -> tuple[str, bytes] | None:
+    if member.isdir():
+        stripped = member.name.rstrip("/")
+        if stripped and stripped != ".":
+            validate_safe_relative_path(stripped)
+        return None
+    _validate_tar_member(member)
+    safe_rel = validate_safe_relative_path(member.name)
+    if safe_rel in seen_paths:
+        raise UnsafeArchiveError(f"Duplicate tar entry path: {safe_rel!r}")
+    seen_paths.add(safe_rel)
+    payload = _read_tar_member(tf, member, remaining_bytes=remaining)
+    return safe_rel, payload
+
+
+def _extract_tar_entries_with_telemetry(
     raw: bytes,
     *,
     include_media: bool,
     max_uncompressed_bytes: int,
-) -> dict[str, bytes]:
+) -> tuple[dict[str, bytes], dict[str, dict[str, object]]]:
     if max_uncompressed_bytes <= 0:
         raise UnsafeArchiveError("max_uncompressed_bytes must be positive")
     try:
         with tarfile.open(fileobj=BytesIO(raw), mode="r:") as tf:
             remaining = max_uncompressed_bytes
             collected: dict[str, bytes] = {}
+            skipped_entries: list[tuple[str, int]] = []
             seen_paths: set[str] = set()
-            entry_count = 0
-            for member in tf:
-                entry_count += 1
+            for entry_count, member in enumerate(tf, start=1):
                 if entry_count > _MAX_ENTRIES:
                     raise UnsafeArchiveError(
                         f"ADB tar stream exceeds maximum entry limit ({_MAX_ENTRIES})"
                     )
-                if member.isdir():
-                    stripped = member.name.rstrip("/")
-                    if stripped and stripped != ".":
-                        validate_safe_relative_path(stripped)
+                item = _consume_tar_member(tf, member, seen_paths=seen_paths, remaining=remaining)
+                if item is None:
                     continue
-                _validate_tar_member(member)
-                safe_rel = validate_safe_relative_path(member.name)
-                if safe_rel in seen_paths:
-                    raise UnsafeArchiveError(f"Duplicate tar entry path: {safe_rel!r}")
-                seen_paths.add(safe_rel)
-                payload = _read_tar_member(tf, member, remaining_bytes=remaining)
+                safe_rel, payload = item
                 remaining -= len(payload)
                 if classify_com_mojang_path(safe_rel, include_media=include_media).included:
                     collected[safe_rel] = payload
+                else:
+                    skipped_entries.append((safe_rel, len(payload)))
             _verify_clean_tar_eof(raw, tf.offset)
             _check_path_prefix_collisions(sorted(seen_paths))
-            return dict(sorted(collected.items()))
+            skipped = summarize_skipped_paths(skipped_entries, include_media=include_media)
+            return dict(sorted(collected.items())), skipped
     except (tarfile.TarError, EOFError, OSError) as exc:
         preview = raw[:200].decode("utf-8", errors="replace").strip()
         if any(hint in preview.lower() for hint in ("permission denied", "no such file", "tar:")):
             raise DeviceAccessError(f"Remote ADB tar command failed: {preview}") from exc
         raise UnsafeArchiveError(f"Invalid tar stream from ADB exec-out: {exc}") from exc
+
+
+def _extract_tar_entries(
+    raw: bytes,
+    *,
+    include_media: bool,
+    max_uncompressed_bytes: int,
+) -> dict[str, bytes]:
+    collected, _skipped = _extract_tar_entries_with_telemetry(
+        raw,
+        include_media=include_media,
+        max_uncompressed_bytes=max_uncompressed_bytes,
+    )
+    return collected
 
 
 class AdbDeviceAdapter:
@@ -867,10 +919,11 @@ class AdbDeviceAdapter:
         dumpsys = self._runner.run(
             ["-s", valid_serial, "shell", f"dumpsys package {MINECRAFT_PACKAGE}"]
         )
+        dumpsys_text = (
+            dumpsys.stdout.decode("utf-8", errors="replace") if dumpsys.returncode == 0 else ""
+        )
         mc_installed, mc_version, allow_backup = (
-            _parse_dumpsys(dumpsys.stdout.decode("utf-8", errors="replace"))
-            if dumpsys.returncode == 0
-            else (False, None, None)
+            _parse_dumpsys(dumpsys_text) if dumpsys.returncode == 0 else (False, None, None)
         )
         if not mc_installed:
             warnings.append(f"Package '{MINECRAFT_PACKAGE}' is not installed on this device.")
@@ -886,8 +939,10 @@ class AdbDeviceAdapter:
                 external_worlds_readable=False,
                 world_count=0,
                 warnings=tuple(warnings),
+                data_extraction_rules=None,
             )
 
+        data_extraction_rules = _parse_data_extraction_rules(dumpsys_text)
         storage_location, readable, world_count = self._probe_external_worlds(
             valid_serial, warnings
         )
@@ -903,16 +958,10 @@ class AdbDeviceAdapter:
             external_worlds_readable=readable,
             world_count=world_count,
             warnings=tuple(warnings),
+            data_extraction_rules=data_extraction_rules,
         )
 
-    def pull_com_mojang_files(
-        self,
-        serial: str,
-        *,
-        include_media: bool = False,
-        max_uncompressed_bytes: int = _DEFAULT_MAX_TAR_BYTES,
-    ) -> dict[str, bytes]:
-        """Stream com.mojang via exec-out tar, validate safety strictly, and filter files."""
+    def _pull_raw_tar(self, serial: str, *, max_uncompressed_bytes: int) -> bytes:
         valid_serial = _validate_serial(serial)
         if max_uncompressed_bytes <= 0:
             raise UnsafeArchiveError("max_uncompressed_bytes must be positive")
@@ -922,8 +971,34 @@ class AdbDeviceAdapter:
             context=f"Pulling Minecraft worlds from {valid_serial}",
             max_stdout_bytes=max_uncompressed_bytes + _TAR_FRAMING_HEADROOM_BYTES,
         )
+        return result.stdout
+
+    def pull_com_mojang_files(
+        self,
+        serial: str,
+        *,
+        include_media: bool = False,
+        max_uncompressed_bytes: int = _DEFAULT_MAX_TAR_BYTES,
+    ) -> dict[str, bytes]:
+        """Stream com.mojang via exec-out tar, validate safety strictly, and filter files."""
+        raw_tar = self._pull_raw_tar(serial, max_uncompressed_bytes=max_uncompressed_bytes)
         return _extract_tar_entries(
-            result.stdout,
+            raw_tar,
+            include_media=include_media,
+            max_uncompressed_bytes=max_uncompressed_bytes,
+        )
+
+    def pull_com_mojang_with_telemetry(
+        self,
+        serial: str,
+        *,
+        include_media: bool = False,
+        max_uncompressed_bytes: int = _DEFAULT_MAX_TAR_BYTES,
+    ) -> tuple[dict[str, bytes], dict[str, dict[str, object]]]:
+        """Stream com.mojang via exec-out tar and return kept files plus skip telemetry."""
+        raw_tar = self._pull_raw_tar(serial, max_uncompressed_bytes=max_uncompressed_bytes)
+        return _extract_tar_entries_with_telemetry(
+            raw_tar,
             include_media=include_media,
             max_uncompressed_bytes=max_uncompressed_bytes,
         )

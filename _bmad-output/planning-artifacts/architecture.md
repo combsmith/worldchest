@@ -1,12 +1,12 @@
 ---
 artifact: architecture
 project: worldchest
-version: 0.1.0
-status: ready-for-implementation
-last_updated: 2026-12-25
+version: 0.2.0
+status: active-hardening
+last_updated: 2026-12-26
 ---
 
-# Architecture Specification — WorldChest (v0.1.0)
+# Architecture Specification — WorldChest (v0.1.0 baseline → v0.2.0 hardening)
 
 > NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
 
@@ -25,7 +25,14 @@ It resolves deferred architecture decisions carried from `_bmad-output/evidence/
 - **`CL-13` (minors' data & legal posture):** Enforces a local parent-only guardian consent gate and zero CombSmith custody of world files.
 - **`CL-14` (storage & versioning engine):** Uses a content-addressed SHA-256 blob vault exploiting Minecraft Bedrock LevelDB immutable `.ldb` SSTables for multi-version deduplication inside parent-owned storage.
 
-Non-goals for v0.1.0: CombSmith-hosted cloud storage, user accounts/billing, Android/iOS native store apps, automatic background scheduling on mobile, Java Edition worlds, and copying proprietary Mojang/Marketplace assets.
+Non-goals for v0.1.0 and v0.2.0: CombSmith-hosted cloud storage, telemetry, user accounts/billing, Android/iOS native store apps, automatic background scheduling on mobile, Java Edition worlds, and copying proprietary Mojang/Marketplace assets.
+
+> **v0.2.0 Hardening, Vault Audit & Migration Readiness Addendum (`2026-12-26`).** Builds on the
+> `v0.1.0` baseline shipped `2026-12-26` to close Issue `#69` and deferred PR `#71` review items
+> (`PRRT_kwDOVRefZM7JJO6s`, `PRRT_kwDOVRefZM7JJO6b`), complete `FR-05`/`FR-07`/`FR-08`/`FR-11`/`FR-13`/`FR-14`
+> parity, and add read-only `FR-17` (Library Readiness Audit) and `FR-18` (Snapshot Comparison /
+> Rewind Diff). Zero cloud, telemetry, billing, or third-party runtime dependencies are introduced,
+> and no `CL-13` commercial gate is lifted.
 
 ---
 
@@ -38,7 +45,13 @@ Non-goals for v0.1.0: CombSmith-hosted cloud storage, user accounts/billing, And
 - **Decision:**
   1. WorldChest v0.1.0 operates **100% locally** on a parent-controlled computer, writing vaults solely to a local directory chosen by the parent (which the parent may optionally sync to their own drive or encrypted backup target).
   2. **Zero CombSmith server custody:** WorldChest makes no outbound network calls, ships no telemetry/analytics SDKs, and never transmits world files or child identifiers to CombSmith LLC.
-  3. **Parent-only guardian consent model:** A versioned adult acknowledgement (`consent` in `vault.json`) records `guardian_confirmed_adult`, `guardian_label`, UTC `consented_at`, and `policy_version` — zero child names, ages, emails, or account identifiers. Every data-accessing operation (`scan`, `backup`, `import-mcworld`, `export-mcworld`, `restore`/`rewind`) fails closed with `ConsentRequiredError` (HTTP `403`) until valid adult consent exists. Parents may revoke consent at any time (`revoke_consent()`, CLI `worldchest consent --revoke`, Web `POST /api/consent` with `{"revoke": true}`), setting `"consent": null` while leaving existing snapshots intact.
+  3. **Parent-only guardian consent model & initialized-vault read gating:** A versioned adult acknowledgement (`consent` in `vault.json`) records `guardian_confirmed_adult`, `guardian_label`, UTC `consented_at`, and `policy_version` — zero child names, ages, emails, or account identifiers. Every mutating or data-accessing operation (`scan`, `backup`, `import-mcworld`, `export-mcworld`, `restore`/`rewind`, and snapshot-backed `audit`/`diff`) fails closed with `ConsentRequiredError` (HTTP `403`) until valid adult consent exists. For vault reads:
+     - **Uninitialized empty vaults** return `[]` for snapshot and receipt list reads.
+     - **Initialized vaults** gate `list_snapshots`, `get_snapshot`, `verify_snapshot_integrity`, `verify_vault_integrity`, `list_restore_receipts`, and `get_restore_receipt` behind active consent (raising `ConsentRequiredError` / HTTP `403` when unconsented or revoked).
+     - **`storage_summary`** exposes aggregate integer counts only (no world titles, IDs, or manifest details) when unconsented or revoked.
+     - **Post-mutation receipt durability:** After a restore passes its pre-restore consent check and mutates the target, receipt persistence uses an internal `_consent_verified=True` handoff so a concurrent revocation mid-restore cannot strand an already-executed restore without a durable receipt.
+     - **Concurrency serialization (`.vault.lock`):** A process-local `threading.RLock` combined with POSIX `fcntl.flock` on `.vault.lock` serializes `initialize`, `record_consent`, `revoke_consent`, and `confirm_worlds_loaded_in_game` against lost updates and consent/receipt races.
+     - Parents may revoke consent at any time (`revoke_consent()`, CLI `worldchest consent --revoke`, Web `POST /api/consent` with `{"revoke": true}`), setting `"consent": null` while leaving existing snapshots intact.
   4. **Delegate at-rest encryption:** WorldChest does **not** implement custom encryption algorithms. Documentation directs parents to enable OS-level full-disk encryption (macOS FileVault, Windows BitLocker, Linux LUKS) or `rclone crypt` when syncing vault folders off-device.
 - **Consequences:** Eliminates cloud hosting cost and server-side minor-data custody for v0.1.0 while keeping an explicit consent gate tested end-to-end. Off-device sync and automated cloud retention are deferred to parent-owned OAuth (`#52`) or post-gate hosted cloud (`#43`).
 - **Alternatives Considered:** Hosted S3/R2/B2 backend (deferred pending `#43` legal/COPPA review); custom AES/Fernet vault encryption with parent passphrase (rejected: password recovery traps cause permanent world loss).
@@ -49,9 +62,11 @@ Non-goals for v0.1.0: CombSmith-hosted cloud storage, user accounts/billing, And
 - **Context:** Full Bedrock libraries routinely span 4–25+ GB across 100–300+ worlds. Minecraft Bedrock stores chunks in LevelDB, where completed SSTable files (`*.ldb`) are immutable once compacted; repeated whole-library snapshots re-read mostly identical bytes. Additionally, Google Drive and `rclone` commonly verify objects with MD5 checksums, whereas SHA-256 is required for collision-resistant content addressing.
 - **Decision:**
   1. Store unique file payloads under `blobs/<first2>/<sha256>` (two-hex-character fan-out directory to avoid huge flat directories).
-  2. Write blobs idempotently via a sibling temporary file, flush, and atomic `os.replace()` into place; skip copying if the target digest already exists and matches size.
+  2. Write blobs idempotently via a sibling temporary file, flush, and atomic `os.replace()` into place; skip copying if the target digest already exists and matches size. On POSIX hosts, anchor vault blob reads/writes through `dir_fd` + `O_NOFOLLOW` helpers in `vault/_dirfd.py` to eliminate the `_store_blobs` TOCTOU symlink-swap race.
   3. Record both `sha256` (canonical identity & integrity) and `md5` (computed strictly via `hashlib.md5(..., usedforsecurity=False)` for Google Drive / `rclone` parity) in every `snapshots/<id>.json` manifest entry.
   4. Track `total_bytes` (logical bytes in the snapshot), `newly_stored_bytes` (bytes of blobs newly added by this snapshot), and `deduplicated_bytes` (bytes reused from existing blobs) so parents see concrete LevelDB deduplication savings.
+  5. **Single-manifest binding, streaming & selective snapshots (`v0.2.0`):** Load the snapshot manifest once and bind integrity verification and materialization to that same in-memory manifest (eliminating verify-vs-restore TOCTOU). Support chunked, path-backed streaming ingestion via `create_snapshot_from_paths` so multi-GB local libraries do not buffer full world payloads in memory, plus optional `world_ids` filtering for selective-world backups (`FR-07`).
+  6. **Whole-vault integrity audit (`verify_vault_integrity()`, `FR-08`):** Beyond single-snapshot checks, verify all snapshots, validate `receipts/*.json` structure, and scan `blobs/` to flag missing, truncated, corrupt, orphaned, or misplaced blobs (`worldchest verify --all`).
 - **Consequences:** Repeated snapshots store only changed SSTables, `MANIFEST-*`, `CURRENT`, `level.dat`, and metadata — keeping multi-version rewind compact. Both local bit-rot checks and external cloud sync parity work deterministically.
 - **Alternatives Considered:** Per-snapshot ZIP archives (rejected: zero cross-version dedup, poor rewind economics); chunk-level CDC/rolling hashes (rejected for v0.1.0: unnecessary complexity when LevelDB `.ldb` files are already immutable).
 
@@ -80,8 +95,11 @@ Non-goals for v0.1.0: CombSmith-hosted cloud storage, user accounts/billing, And
      - Tags `0..12`: `TAG_End (0)`, `TAG_Byte (1)`, `TAG_Short (2)`, `TAG_Int (3)`, `TAG_Long (4)`, `TAG_Float (5)`, `TAG_Double (6)`, `TAG_Byte_Array (7)`, `TAG_String (8)`, `TAG_List (9)`, `TAG_Compound (10)`, `TAG_Int_Array (11)`, `TAG_Long_Array (12)`.
      - Hard limits against malformed inputs: `MAX_PAYLOAD_BYTES` (16 MiB), `MAX_DEPTH` (64), `MAX_COLLECTION_LEN` (1,000,000 elements), UTF-8 decode with explicit error surfacing.
   2. Extract typed metadata (`LevelName` cross-checked against sibling `levelname.txt` with safe fallback when `level.dat` is missing/corrupt, `MinimumCompatibleClientVersion`, `lastOpenedWithVersion`, `LastPlayed`, `GameType`, `StorageVersion`, and experimental gameplay flags from the `experiments` compound exposed as `has_experimental_flags`).
-  3. Implement `domain/compatibility.py` comparing `MinimumCompatibleClientVersion` integer tuples (e.g., `(27, 0, 22, 0, 0)`) against target Bedrock version tuples, returning `compatible`, `incompatible` (downgrade blocked unless parent explicitly acknowledges risk), or `unknown` (missing version data — soft warning).
-  4. Detect `"My World"` clutter (default `"My World"` title, blank title, duplicate `LevelName` across distinct folder IDs, missing/corrupt `level.dat`, tiny save size threshold) so parents can review before restore.
+  3. Implement `domain/compatibility.py` comparing `MinimumCompatibleClientVersion` integer tuples (e.g., `(27, 0, 22, 0, 0)`) against target Bedrock version tuples, returning `compatible`, `incompatible` (downgrade blocked unless parent explicitly acknowledges risk), or `unknown` (missing version data — soft warning). Reuse this guard before `.mcworld` export when `--target-version` is provided (blocked unless `--allow-downgrade`, `FR-13`).
+  4. Implement the 6-flag `analyze_clutter()` analyzer (`default_name`, `blank_name`, `duplicate_name`, `missing_level_dat`, `corrupt_level_dat`, `tiny_save`) plus safe reporting of unreadable world directories so parents can review messy saves before backup or restore without auto-deletion (`FR-14`).
+  5. Add two pure, zero-I/O read-only analysis modules (`v0.2.0`):
+     - `domain/audit.py` (`FR-17`, `CL-05(c)`, `#63`, `#32`): computes size buckets (`<4_gb`, `4_to_10_gb`, `10_to_25_gb`, `gt_25_gb`), substitute caps (`exceeds_android_25mb_autobackup`, `exceeds_realms_3_slot_trial`, `exceeds_4gb_cloud_cap`), `min_version_distribution`, `last_opened_version_distribution`, `experimental_world_ids`, compatibility assessment, and clutter summary.
+     - `domain/diff.py` (`FR-18`, `#38`, `#52`): compares two `SnapshotManifest` objects to emit added/removed/modified/unchanged worlds, byte/file/LDB deltas, changed file counts via SHA-256 content hash, and title / `MinimumCompatibleClientVersion` changes.
 - **Consequences:** Zero external dependencies, deterministic fuzz/edge-case testability, and upfront protection against silent downgrade corruption across Bedrock releases.
 - **Alternatives Considered:** Shelling out to a third-party NBT package (rejected: violates zero-runtime-dependency posture); parsing only `levelname.txt` (rejected: lacks `MinimumCompatibleClientVersion` and lags behind `level.dat` edits).
 
@@ -91,9 +109,9 @@ Non-goals for v0.1.0: CombSmith-hosted cloud storage, user accounts/billing, And
 - **Context:** Families operate across mixed Android, iOS, and desktop setups. Meanwhile `RikkaApps/Shizuku` has been dormant since `v13.6.0` (May 2025) with open Android 17 issues (`#2180`), and Android 14/15 `fuse-bpf` scoped storage imposes directory-creation quirks inside `Android/data/com.mojang.minecraftpe`. World folder IDs generated by Bedrock can also begin with `-` (e.g., `-abc123==`), which breaks naive shell commands via option injection.
 - **Decision:** Provide three interchangeable adapter tiers behind clean Python protocols:
   1. **`.mcworld` ZIP Baseline (`adapters/mcworld.py`):** Single-world import/export hardened against Zip-Slip (`..`/absolute paths), symlink entries (`S_ISLNK` via `external_attr >> 16`), duplicate normalized entries, zip bombs (max entry count, max single-file bytes, max uncompressed total bytes, max compression ratio), and ADR-003 filtering.
-  2. **Local / iOS `Files` Directory Adapter (`adapters/filesystem.py`):** Scans any local `minecraftWorlds/` path (including folders copied via iOS `Files > On My iPad/iPhone > Minecraft > games > com.mojang > minecraftWorlds` or a USB drive). Rejects symlinks escaping the root. Restores stage into a temporary sibling directory, verify copied files, rotate any pre-existing worlds directory non-destructively to `<dir>_pre_worldchest_<timestamp>` (never overwrite in place, never `rm -rf`), promote the staged directory atomically, record `staged_backup_path` in the receipt, and clean up staging artifacts on error.
+  2. **Local / iOS `Files` Directory Adapter (`adapters/filesystem.py`):** Scans any local `minecraftWorlds/` path (including folders copied via iOS `Files > On My iPad/iPhone > Minecraft > games > com.mojang > minecraftWorlds` or a USB drive) via streaming folder inspection (`inspect_com_mojang_dir`) producing path-backed entries and `skipped_by_category` telemetry (counts and bytes per skip category) without buffering multi-GB libraries in RAM. Rejects symlinks escaping the root and surfaces unreadable world directories safely. Restores stage into a temporary sibling directory, verify copied files, rotate any pre-existing worlds directory non-destructively to `<dir>_pre_worldchest_<timestamp>` (never overwrite in place, never `rm -rf`), promote the staged directory atomically, record `staged_backup_path` in the receipt, and clean up staging artifacts on error.
   3. **Android `ADB` USB & Wireless Debugging Adapter (`adapters/adb.py`):** Avoids the dormant external Shizuku APK entirely. Uses `subprocess.run([...], shell=False)` with an injectable command runner for deterministic offline tests:
-     - `doctor()` inspects `adb` availability, connected device state/model/Android release, `com.mojang.minecraftpe` package presence, `ALLOW_BACKUP` / `dataExtractionRules` (`dumpsys package`), and surfaces plain-English guidance for Samsung `Auto Blocker` and Google Family Link restrictions.
+     - `doctor()` inspects `adb` availability, connected device state/model/Android release, `com.mojang.minecraftpe` package presence, `ALLOW_BACKUP`, and parsed `dataExtractionRules` from `dumpsys package com.mojang.minecraftpe` (exposed on `DeviceDiagnosis.data_extraction_rules`), and surfaces plain-English guidance for Samsung `Auto Blocker` and Google Family Link restrictions.
      - `pair(host_port, pairing_code)` wraps `adb pair` for 6-digit Wireless Debugging pairing (with validation on `host:port` and 6-digit numeric code).
      - **Android 14/15 `fuse-bpf` `ext_data_rw` safe restore sequence:** When restoring into `Android/data/com.mojang.minecraftpe/files/games`, WorldChest executes: (a) `am force-stop com.mojang.minecraftpe`, (b) non-destructively rotate any existing `files/games` to `files/games_pre_worldchest_<timestamp>`, (c) `mkdir -p` destination directories via `adb shell` (running under the `ext_data_rw` GID), (d) extract/transfer world directories safely using `--` / `./<world_id>` prefixing, (e) apply `chmod -R g+rwX` so the game process can read/write saves, (f) verify restored world inventory count, and (g) record `staged_backup_path` in the receipt.
      - **Safe `./<id>` handling:** Every world-relative path passed to remote `adb shell` tools or local operations prefixes leading-`-` IDs with `./` and passes `--` before positional paths so Bedrock IDs like `-9AbCdEf=` are never interpreted as flags.
@@ -157,10 +175,13 @@ flowchart LR
     NBT["Bedrock LE level.dat Parser (domain/nbt.py)"]
     Filter["Include/Skip EULA Filter (domain/filter.py)"]
     Compat["Clutter & Version Guard (domain/compatibility.py)"]
+    Audit["Readiness Audit Engine (domain/audit.py)"]
+    Diff["Snapshot Rewind Diff (domain/diff.py)"]
   end
 
   subgraph Driven["Driven Adapters & Vault"]
-    Consent["Adult Consent Gate (vault/consent.py)"]
+    Consent["Adult Consent Gate & Lock (vault/consent.py)"]
+    DirFD["POSIX dir_fd + O_NOFOLLOW (vault/_dirfd.py)"]
     Store["SHA-256 Blob Vault & Dual-Hash Manifests (vault/store.py)"]
     Mcworld[".mcworld Hardened ZIP Adapter (adapters/mcworld.py)"]
     FS["Local / iOS Files Adapter (adapters/filesystem.py)"]
@@ -184,8 +205,11 @@ flowchart LR
   Service --> FS
   Service --> ADB
   Service --> Compat
+  Service --> Audit
+  Service --> Diff
   Service --> NBT
   Service --> Filter
+  Store --> DirFD
   Store --> Models
   Store --> Disk
   Consent --> Disk
@@ -259,11 +283,14 @@ src/worldchest/
 │   ├── models.py             # Immutable dataclasses/enums for worlds, manifests, consent, receipts
 │   ├── nbt.py                # Pure-Python Bedrock LE level.dat NBT parser (8-byte <II header, tags 0..12)
 │   ├── filter.py             # Codified include/skip policy (POC crash + EULA exclusions + opt-ins)
-│   └── compatibility.py      # MinimumCompatibleClientVersion guard & "My World" clutter analyzer
+│   ├── compatibility.py      # MinimumCompatibleClientVersion guard & 6-flag clutter analyzer
+│   ├── audit.py              # Read-only Library Readiness & Bedrock 27.0 Version Audit (FR-17)
+│   └── diff.py               # Read-only Snapshot Comparison / Rewind Diff engine (FR-18)
 ├── vault/
 │   ├── __init__.py
-│   ├── consent.py            # Adult guardian consent validation & vault.json persistence
-│   └── store.py              # Content-addressed SHA-256 blobs, dual-hash manifests, dedup stats & verify
+│   ├── _dirfd.py             # POSIX dir_fd + O_NOFOLLOW anchoring helpers (TOCTOU symlink defense)
+│   ├── consent.py            # Adult guardian consent, .vault.lock (RLock+flock) & vault.json persistence
+│   └── store.py              # Content-addressed SHA-256 blobs, streaming ingest, manifests & vault verify
 ├── adapters/
 │   ├── __init__.py
 │   ├── mcworld.py            # Hardened .mcworld ZIP import/export (Zip-Slip, symlink, bomb checks)
@@ -496,14 +523,17 @@ Standard error envelope: `{ "error": "<plain_language_message>", "error_type": "
 | `POST` | `/api/consent` | Yes | Record or revoke adult parent/guardian consent in `vault.json` | `{ "guardian_confirmed_adult": true, "guardian_label": "..." }` or `{ "revoke": true }` | `200` `{ revoked, consent }`; `403` missing/unconfirmed consent or bad CSRF/Origin |
 | `GET` | `/api/adb/doctor` | No | Run read-only `adb` diagnostics (devices, Android ver, Bedrock package, `ALLOW_BACKUP`, Family Link/Auto Blocker tips) | Optional `?serial=<serial>` | `200` `{ devices: [...] }` |
 | `POST` | `/api/adb/pair` | Yes | Pair Android 11+ device via Wireless Debugging 6-digit code | `{ "host_port": "192.168.1.20:37123", "pairing_code": "123456", "connect_host_port": "..." }` | `200` pairing result; `422` invalid code/host; `502` adb failure |
-| `POST` | `/api/scan` | Yes | Scan source directory or Android device and return world list, clutter flags, and include/skip counts | `{ "source_kind": "folder"\|"adb", "source_path_or_serial": "..." }` | `200` scan result; `403` no consent / bad CSRF |
-| `POST` | `/api/backup` | Yes | Execute filtered content-addressed backup into vault and return new snapshot manifest summary | `{ "source_kind": "folder"\|"adb", "source_path_or_serial": "...", "note": "", "include_media": false, "source_version": [26,70,0,0,0] }` | `200` `{ snapshot }`; `403` no consent; `400` invalid source |
-| `GET` | `/api/snapshots` | No | List vault snapshots newest-first with world counts, byte totals, and dedup metrics | — | `200` `{ snapshots: [...] }` |
-| `POST` | `/api/snapshots/{id}/verify` | Yes | Re-read and verify SHA-256 + MD5 of every blob referenced by snapshot `{id}` | — | `200` `{ snapshot_id, ok, errors }`; `404` missing snapshot |
+| `POST` | `/api/scan` | Yes | Scan source directory or Android device and return world list, 6-flag clutter flags, and `skipped_by_category` counts/bytes | `{ "source_kind": "folder"\|"adb", "source_path_or_serial": "..." }` | `200` scan result; `403` no consent / bad CSRF |
+| `POST` | `/api/backup` | Yes | Execute filtered content-addressed backup into vault (optional selective `world_ids`) and return new snapshot manifest summary | `{ "source_kind": "folder"\|"adb", "source_path_or_serial": "...", "note": "", "include_media": false, "source_version": [26,70,0,0,0], "world_ids": [...] }` | `200` `{ snapshot }`; `403` no consent; `400` invalid source |
+| `POST` | `/api/audit` | Yes | Run read-only Library Readiness & Bedrock `27.0` Version Audit (`FR-17`) over folder, ADB device, or snapshot | `{ "source_kind": "folder"\|"adb"\|"snapshot", "source_path_or_serial_or_id": "...", "target_version": [27,0,0,0,0] }` | `200` audit report (buckets, caps, distributions, experimental IDs, compat, clutter); `403` no consent / bad CSRF |
+| `GET` | `/api/snapshots` | No | List vault snapshots newest-first with world counts, byte totals, and dedup metrics (returns `[]` if uninitialized; `403` if initialized & unconsented/revoked) | — | `200` `{ snapshots: [...] }`; `403` initialized vault without active consent |
+| `GET` | `/api/snapshots/diff` | No | Compare two snapshots (`FR-18`) — added/removed/modified/unchanged worlds, byte/file/LDB deltas, hash-changed file counts, title/min-version changes | `?from=<snapshot_id>&to=<snapshot_id>` | `200` diff report; `403` no consent; `404` missing snapshot |
+| `POST` | `/api/snapshots/{id}/verify` | Yes | Re-read and verify SHA-256 + MD5 of every blob referenced by snapshot `{id}` | — | `200` `{ snapshot_id, ok, errors }`; `403` no consent; `404` missing snapshot |
+| `POST` | `/api/vault/verify` | Yes | Audit all snapshots, receipts, and sharded blobs across the entire vault (`FR-08`, CLI `worldchest verify --all`) | — | `200` `{ ok, snapshot_count, verified_snapshots, snapshot_errors, receipt_count, receipt_errors, blob_count, orphaned_blobs, corrupt_blobs, misplaced_blobs }`; `403` no consent |
 | `POST` | `/api/mcworld/import` | Yes | Import a single `.mcworld` file (raw `application/octet-stream` or JSON `archive_base64`) into a new snapshot using hardened ZIP checks | Raw bytes (`?filename=&world_id=&note=`) or `{ "filename", "archive_base64", "world_id", "note" }` | `200` `{ snapshot }`; `422` unsafe archive / zip bomb / invalid payload; `403` no consent |
-| `GET` | `/api/snapshots/{id}/worlds/{world_id}/mcworld` | No | Stream a single world from snapshot `{id}` as a sanitized `.mcworld` ZIP download | Path params `id`, `world_id` (URL-encoded for leading `-` / `=`) | `200 application/octet-stream` (`Content-Disposition: attachment`); `404` missing |
+| `GET` | `/api/snapshots/{id}/worlds/{world_id}/mcworld` | No | Stream a single world from snapshot `{id}` as a sanitized `.mcworld` ZIP download (optional downgrade guard) | Path params `id`, `world_id` (URL-encoded for leading `-` / `=`); optional `target_version`, `allow_version_override` (alias: `allow_downgrade`) | `200 application/octet-stream` (`Content-Disposition: attachment`); `409` incompatible downgrade; `404` missing |
 | `POST` | `/api/restore` | Yes | Non-destructively restore or rewind selected worlds (or full snapshot) with `MinimumCompatibleClientVersion` guard and receipt creation | `{ "snapshot_id": "...", "target_kind": "folder"\|"adb", "target_path_or_serial": "...", "world_ids": [...], "target_version": [26,70,0,0,0], "allow_version_override": false }` | `200` `{ receipt }`; `409` incompatible downgrade without override; `403` no consent |
-| `GET` | `/api/receipts` | No | List all restore/rewind verification receipts and `verified_world_ids` | — | `200` `{ receipts: [...] }` |
+| `GET` | `/api/receipts` | No | List all restore/rewind verification receipts and `verified_world_ids` (returns `[]` if uninitialized; `403` if initialized & unconsented/revoked) | — | `200` `{ receipts: [...] }`; `403` initialized vault without active consent |
 | `POST` | `/api/receipts/{id}/confirm-load` | Yes | Record parent confirmation of restored worlds that opened in-game without crashing | `{ "verified_world_ids": ["..."], "replace": false }` (optional `"replace": true` replaces saved set) | `200` `{ receipt }`; `404` missing receipt; `422`/`400` invalid world IDs |
 
 ---
@@ -520,7 +550,10 @@ Standard error envelope: `{ "error": "<plain_language_message>", "error_type": "
 | Malformed `level.dat` DoS | Strict header length check, `MAX_DEPTH=64`, `MAX_PAYLOAD_BYTES=16 MiB`, collection caps | `domain/nbt.py` |
 | Silent restore overwrite / data loss | Non-destructive staging, timestamped backup-folder rotation (`*_pre_worldchest_<timestamp>`), never deletes source worlds, atomic writes | `adapters/filesystem.py`, `adapters/adb.py`, `vault/store.py` |
 | Marketplace / EULA redistribution | Single codified filter blocking packs, templates, `premium_cache`, `persona`, `treatments`, `*.ent` | `domain/filter.py` |
-| Minors' data exposure | Zero server custody, zero telemetry, zero child PII fields, adult-only consent gate | `vault/consent.py`, `app/service.py` |
+| Minors' data exposure | Zero server custody, zero telemetry, zero child PII fields, adult-only consent gate, initialized-vault read gating (`storage_summary` returns aggregate counts only when revoked) | `vault/consent.py`, `vault/store.py`, `app/service.py` |
+| `_store_blobs` TOCTOU symlink-swap race | POSIX `dir_fd` + `O_NOFOLLOW` anchoring across vault blob operations | `vault/_dirfd.py`, `vault/store.py` |
+| Verify-to-materialize TOCTOU | Single-manifest binding between integrity check and restore materialization | `vault/store.py`, `app/service.py` |
+| Concurrent vault/consent/receipt races | `.vault.lock` process `threading.RLock` + POSIX `flock` + internal `_consent_verified=True` post-mutation receipt durability | `vault/consent.py`, `vault/store.py`, `app/service.py` |
 
 ---
 

@@ -3,15 +3,17 @@
 # Publisher: CombSmith LLC | Contact: support@combsmith.com | URL: https://worldchest.combsmith.com/
 
 project: worldchest
-version: 0.1.0
+version: 0.2.0
+baseline_version: 0.1.0
 stack: backend-python
 runtime: python-3.12-stdlib-only
 generated: 2026-12-25
+updated: 2026-12-26
 canonical_domain: https://worldchest.combsmith.com/
 publisher: CombSmith LLC
 contact: support@combsmith.com
 readiness_verdict: ready-for-implementation
-status: done
+status: in-progress
 
 epics:
   - id: 1
@@ -177,7 +179,101 @@ epics:
           - tests/e2e/test_web_api_e2e.py
         status: done
 
+  - id: 7
+    title: Vault Security Hardening & Spec Closure
+    refs: ["#69", "PRRT_kwDOVRefZM7JJO6s", "PRRT_kwDOVRefZM7JJO6b"]
+    status: done
+    stories:
+      - id: "7.1"
+        title: Vault Locking, Consent-Revocation Read Gating & Durability
+        frs: [FR-02]
+        nfrs: [NFR-02, NFR-03, NFR-04, NFR-09]
+        adrs: [ADR-001]
+        modules:
+          - src/worldchest/vault/consent.py
+          - src/worldchest/vault/store.py
+          - src/worldchest/app/service.py
+          - src/worldchest/web/server.py
+          - src/worldchest/web/ui.py
+        status: done
+      - id: "7.2"
+        title: POSIX dir_fd + O_NOFOLLOW Anchoring & Single-Manifest Binding
+        frs: [FR-06, FR-08]
+        nfrs: [NFR-03, NFR-04, NFR-09]
+        adrs: [ADR-002]
+        modules:
+          - src/worldchest/vault/_dirfd.py
+          - src/worldchest/vault/store.py
+          - src/worldchest/app/service.py
+        status: done
+      - id: "7.3"
+        title: Streaming Multi-GB Backup, Selective world_ids & Skip Telemetry
+        frs: [FR-05, FR-07]
+        nfrs: [NFR-01, NFR-03, NFR-09]
+        adrs: [ADR-002, ADR-005]
+        modules:
+          - src/worldchest/adapters/filesystem.py
+          - src/worldchest/vault/store.py
+          - src/worldchest/app/service.py
+          - src/worldchest/cli.py
+          - src/worldchest/web/ui.py
+        status: done
+      - id: "7.4"
+        title: Whole-Vault Audit, dataExtractionRules, Export Guard & 6-Flag Clutter
+        frs: [FR-08, FR-11, FR-13, FR-14]
+        nfrs: [NFR-03, NFR-04, NFR-09, NFR-10]
+        adrs: [ADR-002, ADR-004, ADR-005]
+        modules:
+          - src/worldchest/vault/store.py
+          - src/worldchest/adapters/adb.py
+          - src/worldchest/domain/compatibility.py
+          - src/worldchest/app/service.py
+          - src/worldchest/cli.py
+          - src/worldchest/web/server.py
+          - src/worldchest/web/ui.py
+        status: done
+
+  - id: 8
+    title: Library Readiness Audit, Snapshot Diff & v0.2.0 Release
+    refs: ["CL-05(c)", "#63", "#32", "#38", "#52"]
+    status: pending
+    stories:
+      - id: "8.1"
+        title: Read-Only Library Readiness & Bedrock 27.0 Version Audit
+        frs: [FR-17]
+        nfrs: [NFR-01, NFR-02, NFR-06, NFR-09, NFR-10]
+        adrs: [ADR-004]
+        modules:
+          - src/worldchest/domain/audit.py
+          - src/worldchest/app/service.py
+          - src/worldchest/cli.py
+          - src/worldchest/web/server.py
+          - src/worldchest/web/ui.py
+        status: pending
+      - id: "8.2"
+        title: Read-Only Snapshot Comparison / Rewind Diff
+        frs: [FR-18]
+        nfrs: [NFR-01, NFR-02, NFR-06, NFR-09, NFR-10]
+        adrs: [ADR-004]
+        modules:
+          - src/worldchest/domain/diff.py
+          - src/worldchest/app/service.py
+          - src/worldchest/cli.py
+          - src/worldchest/web/server.py
+          - src/worldchest/web/ui.py
+        status: pending
+      - id: "8.3"
+        title: v0.2.0 Local-First Hardening Release Verification
+        frs: [FR-01, FR-02, FR-03, FR-04, FR-05, FR-06, FR-07, FR-08, FR-09, FR-10, FR-11, FR-12, FR-13, FR-14, FR-15, FR-16, FR-17, FR-18]
+        nfrs: [NFR-01, NFR-02, NFR-03, NFR-04, NFR-05, NFR-06, NFR-07, NFR-08, NFR-09, NFR-10]
+        adrs: [ADR-001, ADR-002, ADR-003, ADR-004, ADR-005, ADR-006, ADR-007]
+        modules:
+          - _bmad-output/implementation-artifacts/sprint-status.yaml
+        status: pending
+
+# v0.1.0 baseline verification (unchanged until v0.2.0 checks execute)
 verification:
+  baseline_version: 0.1.0
   date: 2026-12-26
   tests_passed: 363
   statements: 3383

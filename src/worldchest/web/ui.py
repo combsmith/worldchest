@@ -599,6 +599,15 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
               >
             </div>
           </div>
+          <div class="field">
+            <label for="backup-world-ids">Optional world IDs to back up (comma-separated)</label>
+            <input
+              id="backup-world-ids"
+              data-testid="selective-world-ids-input"
+              type="text"
+              placeholder="Leave blank for all worlds"
+            >
+          </div>
           <div class="check-row">
             <input id="backup-include-media" type="checkbox">
             <label for="backup-include-media">
@@ -638,6 +647,14 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
           Immutable LevelDB .ldb files are deduplicated across snapshots. Verify checksums or
           download a single world as .mcworld anytime.
         </p>
+        <div class="btn-row" style="margin-bottom: 12px;">
+          <button
+            type="button"
+            id="verify-vault-btn"
+            data-testid="verify-vault-btn"
+          >Verify Entire Vault</button>
+        </div>
+        <div id="vault-verify-result" class="item-card" hidden></div>
         <div id="snapshots-list" data-testid="snapshots-list">
           <p class="muted">No snapshots recorded yet.</p>
         </div>
@@ -808,28 +825,80 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
         );
       }
 
-      function renderClutter(worlds, title) {
+      function buildFallbackClutter(worlds) {
+        const list = worlds || [];
+        const nameCounts = new Map();
+        for (const w of list) {
+          const norm = String(w.level_name || "").trim().toLowerCase();
+          if (norm) nameCounts.set(norm, (nameCounts.get(norm) || 0) + 1);
+        }
+        const findings = [];
+        for (const w of list) {
+          const norm = String(w.level_name || "").trim().toLowerCase();
+          const flags = [];
+          if (w.is_default_my_world) flags.push("default_name");
+          if (!norm) flags.push("blank_name");
+          if (norm && (nameCounts.get(norm) || 0) > 1) flags.push("duplicate_name");
+          if ((Number(w.total_bytes) || 0) <= 524288) flags.push("tiny_save");
+          if (flags.length) {
+            findings.push({
+              world_id: w.world_id,
+              level_name: w.level_name,
+              total_bytes: w.total_bytes,
+              flags,
+              detail: "",
+            });
+          }
+        }
+        return findings;
+      }
+
+      function renderClutter(worlds, title, extras) {
         const box = document.getElementById("clutter-review");
         box.replaceChildren();
-        const flagged = (worlds || []).filter(
-          (w) => w.is_default_my_world || !String(w.level_name || "").trim()
-        );
-        if (!flagged.length) {
+        const extraData = extras || {};
+        const findings = Array.isArray(extraData.clutter)
+          ? extraData.clutter
+          : buildFallbackClutter(worlds);
+        const skipped = extraData.skipped_by_category || {};
+        const skippedEntries = Object.entries(skipped);
+        if (!findings.length && !skippedEntries.length) {
           box.hidden = true;
           return;
         }
         box.hidden = false;
         box.appendChild(el("h3", "", title));
-        for (const world of flagged) {
+        for (const item of findings) {
           const row = el("div", "world-row");
           const left = el("div");
-          left.appendChild(el("span", "badge badge-warn", "[!] My World clutter"));
-          left.appendChild(el("strong", "", world.level_name || world.world_id));
+          const flags = Array.isArray(item.flags) && item.flags.length ? item.flags : ["clutter"];
+          for (const flag of flags) {
+            left.appendChild(el("span", "badge badge-warn", `[!] ${flag}`));
+          }
+          left.appendChild(el("strong", "", item.level_name || item.world_id));
           left.appendChild(
-            el("span", "muted mono", ` (${world.world_id} - ${formatBytes(world.total_bytes)})`)
+            el("span", "muted mono", ` (${item.world_id} - ${formatBytes(item.total_bytes)})`)
           );
+          if (item.detail) {
+            left.appendChild(el("span", "muted", ` — ${item.detail}`));
+          }
           row.appendChild(left);
           box.appendChild(row);
+        }
+        if (skippedEntries.length) {
+          box.appendChild(el("h3", "", "Safety Filter Breakdown (Skipped Files)"));
+          for (const [category, stats] of skippedEntries) {
+            const row = el("div", "world-row");
+            row.appendChild(
+              el(
+                "span",
+                "muted",
+                `${category}: ${stats.count} file(s) (${formatBytes(stats.bytes)})` +
+                  ` — ${stats.reason}`
+              )
+            );
+            box.appendChild(row);
+          }
         }
       }
 
@@ -1044,18 +1113,49 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
         }
       }
 
+      function clearProtectedViews() {
+        const snapList = document.getElementById("snapshots-list");
+        const snapSelect = document.getElementById("restore-snapshot-id");
+        const rcptList = document.getElementById("load-verification-list");
+        const clutterBox = document.getElementById("clutter-review");
+        snapList.replaceChildren(
+          el("p", "muted", "Grant adult consent above to view snapshots and restore receipts.")
+        );
+        snapSelect.replaceChildren();
+        const emptyOpt = el("option", "", "Consent required");
+        emptyOpt.value = "";
+        snapSelect.appendChild(emptyOpt);
+        rcptList.replaceChildren(
+          el("p", "muted", "Grant adult consent above to view snapshots and restore receipts.")
+        );
+        clutterBox.replaceChildren();
+        clutterBox.hidden = true;
+        for (const id of ["vault-verify-result", "dedup-savings", "compat-warning"]) {
+          const panel = document.getElementById(id);
+          if (panel) {
+            panel.replaceChildren();
+            panel.hidden = true;
+          }
+        }
+      }
+
       async function refreshAll() {
-        const [statusRes, snapsRes, rcptRes] = await Promise.all([
-          apiRequest("GET", "/api/status"),
+        const statusRes = await apiRequest("GET", "/api/status");
+        if (!statusRes.ok) {
+          throw new Error(
+            statusRes.data.error || `Status request failed (${statusRes.status})`
+          );
+        }
+        renderStatus(statusRes.data);
+        if (!statusRes.data.consent) {
+          clearProtectedViews();
+          return;
+        }
+        const [snapsRes, rcptRes] = await Promise.all([
           apiRequest("GET", "/api/snapshots"),
           apiRequest("GET", "/api/receipts"),
         ]);
         const errors = [];
-        if (statusRes.ok) {
-          renderStatus(statusRes.data);
-        } else {
-          errors.push(statusRes.data.error || `Status request failed (${statusRes.status})`);
-        }
         if (snapsRes.ok) {
           const snaps = snapsRes.data.snapshots || [];
           renderSnapshots(snaps);
@@ -1116,7 +1216,10 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
               "muted",
               `Model: ${dev.model || "unknown"} | Android: ${dev.android_release || "?"} | ` +
                 `Minecraft: ${dev.minecraft_version || "not detected"} | ` +
-                `Storage: ${dev.storage_location} | Worlds: ${dev.world_count}`
+                `Storage: ${dev.storage_location} | Worlds: ${dev.world_count}` +
+                (dev.data_extraction_rules
+                  ? ` | Extraction rules: ${dev.data_extraction_rules}`
+                  : "")
             )
           );
           for (const warning of dev.warnings || []) {
@@ -1139,24 +1242,73 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
         setStatus(`[OK] ${res.data.pair_output || "Paired successfully."}`, "ok");
       });
 
+      document.getElementById("verify-vault-btn").addEventListener("click", async () => {
+        const box = document.getElementById("vault-verify-result");
+        const res = await apiRequest("POST", "/api/vault/verify", {});
+        box.replaceChildren();
+        if (!res.ok) {
+          box.hidden = true;
+          return setError(res.data.error || "Vault verification failed");
+        }
+        box.hidden = false;
+        const orphans = Array.isArray(res.data.orphaned_blobs) ? res.data.orphaned_blobs.length : 0;
+        const corrupt = Array.isArray(res.data.corrupt_blobs) ? res.data.corrupt_blobs.length : 0;
+        const misplaced = Array.isArray(res.data.misplaced_blobs)
+          ? res.data.misplaced_blobs.length
+          : 0;
+        const snapErrs =
+          res.data.snapshot_errors && typeof res.data.snapshot_errors === "object"
+            ? Object.keys(res.data.snapshot_errors).length
+            : 0;
+        const rcptErrs =
+          res.data.receipt_errors && typeof res.data.receipt_errors === "object"
+            ? Object.keys(res.data.receipt_errors).length
+            : 0;
+        if (res.data.ok) {
+          box.appendChild(
+            el(
+              "p",
+              "muted",
+              `[OK] Vault verified: ${res.data.snapshot_count} snapshot(s), ` +
+                `${res.data.blob_count} blob(s), ${orphans} orphaned.`
+            )
+          );
+          setStatus("[OK] Entire vault passed integrity verification.", "ok");
+        } else {
+          box.appendChild(
+            el(
+              "p",
+              "badge badge-err",
+              `[X] Integrity issues found (${snapErrs} snapshot, ${rcptErrs} receipt, ` +
+                `${corrupt} corrupt, ${misplaced} misplaced, ${orphans} orphaned).`
+            )
+          );
+          setError("Vault integrity check found issues.");
+        }
+      });
+
       document.getElementById("scan-btn").addEventListener("click", async () => {
         const res = await apiRequest("POST", "/api/scan", {
           source_kind: document.getElementById("backup-source-kind").value,
           source_path_or_serial: document.getElementById("backup-source-target").value.trim(),
         });
         if (!res.ok) return setError(res.data.error || "Scan failed");
-        renderClutter(res.data.worlds || [], "My World Clutter (Scan Preview)");
+        renderClutter(res.data.worlds || [], "My World Clutter (Scan Preview)", res.data);
         setStatus(`[OK] Found ${res.data.world_count} world(s) ready to back up.`, "ok");
       });
 
       document.getElementById("backup-form").addEventListener("submit", async (evt) => {
         evt.preventDefault();
+        const worldRaw = document.getElementById("backup-world-ids").value.trim();
         const payload = {
           source_kind: document.getElementById("backup-source-kind").value,
           source_path_or_serial: document.getElementById("backup-source-target").value.trim(),
           note: document.getElementById("backup-note").value.trim(),
           include_media: document.getElementById("backup-include-media").checked,
         };
+        if (worldRaw) {
+          payload.world_ids = worldRaw.split(",").map((s) => s.trim()).filter(Boolean);
+        }
         const versionText = document.getElementById("backup-source-version").value.trim();
         if (versionText) payload.source_version = versionText;
         const res = await apiRequest("POST", "/api/backup", payload);

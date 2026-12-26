@@ -15,7 +15,7 @@ status: final
 - **Source Discussion:** https://github.com/combsmith/incubator/discussions/5
 - **Seeded from:** `brief.md` (updated `2026-12-25`); `brainstorm.md`, `market-research.md`, `ost.md`, and `_bmad-output/evidence/change-list.md` (signed off `2026-12-25`)
 - **Owner:** John 📋 (PM), `bmad-prd` `update` (`v1.0` Evidence Programme → `v2.0` Product & Evidence Programme)
-- **Last updated:** 2026-12-25
+- **Last updated:** 2026-12-26
 
 > **Version 2.0 Scope & Decider Authorization Note (`2026-12-25`).**
 > `prd.md` `v1.0` (`2026-10-21`) scoped the pre-product Evidence Programme only. On **2026-12-25**,
@@ -33,7 +33,14 @@ status: final
 >   Evidence Programme (`EFR-1`–`EFR-8` below) and COPPA/GDPR-K/state-law backend compliance close.
 > - **Evidence Programme continuity:** All `v1.0` Evidence Programme requirements are preserved
 >   verbatim in substance below, re-labeled cleanly as `EFR-1`–`EFR-8` (previously `FR-1`–`FR-8`) so
->   they do not collide with Product MVP requirements `FR-01`–`FR-16`.
+>   they do not collide with Product MVP requirements `FR-01`–`FR-18`.
+>
+> **Version `v0.2.0` Addendum — Local-First Hardening, Vault Audit & Migration Readiness (`2026-12-26`).**
+> Clarifies `FR-05`, `FR-07`, `FR-08`, `FR-11`, `FR-13`, and `FR-14` to close deferred hardening and
+> spec-parity items (Issue `#69`, PR `#71`), and adds read-only `FR-17` (Library Readiness & Bedrock
+> `27.0` Version Audit) and `FR-18` (Snapshot Comparison / Rewind Diff). **`v0.2.0` adds zero cloud
+> storage, zero telemetry, zero billing/app-store code, zero third-party runtime dependencies, and
+> lifts no `CL-13` commercial gate.**
 
 ---
 
@@ -41,7 +48,7 @@ status: final
 
 This document is the single Product Requirements source of truth for:
 - **Part A (§1–§3):** Vision, Target Users, User Journeys (`UJ-1`–`UJ-8`), and Glossary.
-- **Part B (§4):** Product MVP (`v0.1.0`) Functional Requirements (`FR-01`–`FR-16`).
+- **Part B (§4):** Product Functional Requirements (`FR-01`–`FR-18`; `v0.1.0` MVP `FR-01`–`FR-16` plus `v0.2.0` hardening/audit/diff `FR-17`–`FR-18`).
 - **Part C (§5):** Product MVP (`v0.1.0`) Non-Functional Requirements (`NFR-01`–`NFR-10`).
 - **Part D (§6):** Integrated Post-Gate Architectural & Legal Decisions (`CL-12`, `CL-13`, `CL-14`).
 - **Part E (§7):** Active Evidence Programme Requirements (`EFR-1`–`EFR-8`, incorporating `CL-01`–`CL-11`).
@@ -177,9 +184,9 @@ exists (`mojang-watch.md`).
 
 ---
 
-## Part B — Product MVP (`v0.1.0`) Functional Requirements
+## Part B — Product Functional Requirements (`v0.1.0` & `v0.2.0`)
 
-## 4. Functional Requirements (`FR-01` – `FR-16`)
+## 4. Functional Requirements (`FR-01` – `FR-18`)
 
 ### `FR-01` — Brand & Usage Guidelines Compliance
 All CLI banners/help/version output, Parent Web UI pages, generated reports/receipts, and docs must:
@@ -221,8 +228,9 @@ All CLI banners/help/version output, Parent Web UI pages, generated reports/rece
   `db/LOCK`.
 - **Always excluded — EULA/Usage Guidelines Marketplace & Mojang assets:** `*_packs/**`,
   `world_templates/**`, `premium_cache/**`, `persona/**`, `treatments/**`, `*.ent`.
-- Every filter decision is deterministic, case-safe, unit-tested, and reported in backup summaries
-  (counts/bytes included vs skipped by category).
+- Every filter decision is deterministic, case-safe, unit-tested, and reported in scan and backup
+  previews via `skipped_by_category` telemetry (file counts and byte totals per skip category
+  alongside included counts and bytes).
 
 ### `FR-06` — Content-Addressed SHA-256 Blob Storage & Dual Hashes (`CL-14`)
 - Every backed-up file is streamed and hashed for **both** `SHA-256` (content-address key under
@@ -232,20 +240,24 @@ All CLI banners/help/version output, Parent Web UI pages, generated reports/rece
 - Duplicate concurrent/repeated backups write zero redundant blob bytes.
 
 ### `FR-07` — Whole-Library & Selective-World Versioned Snapshots
-- Supports creating a snapshot of either the entire Library or a chosen subset of World IDs, with an
-  optional human-readable `--note`.
+- Supports creating a snapshot of either the entire Library or a chosen subset of World IDs (via
+  optional `world_ids` API/service parameter or repeatable `--world-id` CLI flag), with an optional
+  human-readable `--note`.
 - Writes an immutable JSON snapshot manifest referencing each included file's relative path, size,
-  SHA-256, MD5, and parsed `level.dat` metadata (skipped-category counts are computed by the filter
-  engine during classification and are not persisted inside `snapshots/<id>.json`).
+  SHA-256, MD5, and parsed `level.dat` metadata (skipped-category telemetry is computed by the filter
+  engine during classification and surfaced in scan/backup preview responses; it is not persisted
+  inside `snapshots/<id>.json`).
 - Prints/returns a deduplication savings report: logical bytes in snapshot, physical new bytes
   written, reused bytes/percentage, and world count.
 
-### `FR-08` — Snapshot & Blob Cryptographic Integrity Verification (`verify`)
-- `worldchest verify` validates one or all snapshots by confirming every referenced blob exists,
-  matches expected byte length, recomputes SHA-256 **and** MD5 digests, and flags missing,
-  truncated, extra/orphaned, or tampered blobs.
-- Returns non-zero exit code on any corruption or missing blob, with machine-readable JSON findings
-  under `--json`.
+### `FR-08` — Snapshot & Vault Cryptographic Integrity Verification (`verify`)
+- `worldchest verify` validates one snapshot or the entire vault (`worldchest verify --all`) by
+  confirming every referenced blob exists, matches expected byte length, recomputes SHA-256 **and**
+  MD5 digests, checks `receipts/*.json` structural integrity, and audits `blobs/` for missing,
+  truncated, extra/orphaned, corrupt, or misplaced blobs.
+- Returns non-zero exit code (`4`) on any snapshot corruption, receipt defect, or
+  corrupt/missing/misplaced blob, with machine-readable JSON findings under `--json`. Valid
+  unreferenced `orphaned_blobs` are reported informationally without failing the exit code (`0`).
 
 ### `FR-09` — Tier 1 `.mcworld` Share-Sheet Archive Import & Export
 - **Import:** Imports a `.mcworld` ZIP archive as a versioned World snapshot inside the Vault.
@@ -268,7 +280,8 @@ All CLI banners/help/version output, Parent Web UI pages, generated reports/rece
   `subprocess` calls (zero `shell=True`), detecting:
   - Device connection state, Android API/OS version, OEM/model (non-PII device descriptor).
   - Samsung **Auto Blocker** / USB debugging restriction hints.
-  - `com.mojang.minecraftpe` `versionName`, `ALLOW_BACKUP` flag, and `dataExtractionRules` (`CL-09`).
+  - `com.mojang.minecraftpe` `versionName`, `ALLOW_BACKUP` flag, and parsed `dataExtractionRules`
+    reported directly from `dumpsys package com.mojang.minecraftpe` (`CL-09`).
   - Bedrock `External` (`Android/data/com.mojang.minecraftpe/files/games`) accessibility vs
     inaccessible `Application` storage mode (`CL-06`).
 - `pair`: Guides and executes Wireless Debugging 6-digit pairing (`adb pair <host>:<port> <code>`)
@@ -291,20 +304,22 @@ All CLI banners/help/version output, Parent Web UI pages, generated reports/rece
   7. Verify post-restore world inventory count matches expected snapshot world count.
 
 ### `FR-13` — Cross-Version `MinimumCompatibleClientVersion` Downgrade Guard (`CL-05`, `#63`)
-- Before restoring or exporting into a target environment where the target Bedrock version is known
+- Before restoring or exporting `.mcworld` archives where the target Bedrock version is known
   (via `doctor` or explicit `--target-version`), compares each world's parsed
   `MinimumCompatibleClientVersion` against the target client version.
-- Blocks accidental newer-to-older restores with a clear parent-friendly error explaining which
-  world(s) require a newer Minecraft build, unless the parent passes an explicit override flag
-  (`--allow-downgrade`), logging the override in the operation summary.
+- Blocks accidental newer-to-older restores and exports with a clear parent-friendly error
+  explaining which world(s) require a newer Minecraft build, unless the parent passes an explicit
+  override flag (`--allow-downgrade`), logging the override in the operation summary.
 
 ### `FR-14` — Point-in-Time Rewind & Unused `"My World"` Clutter Analysis
 - **Rewind:** Restore either the full Library or a single chosen World ID from any historical
   snapshot (local or ADB destination), rotating the current state first so even a rewind is
   reversible.
-- **Clutter analysis:** Read-only report grouping worlds that appear auto-named (`"My World"` /
-  default placeholders), small/stale saves, or duplicate names sorted by byte size and `LastPlayed`
-  timestamp — **never auto-deletes**.
+- **Clutter analysis:** Read-only 6-flag `analyze_clutter()` engine flagging `default_name`
+  (`"My World"` / default placeholders), `blank_name`, `duplicate_name`, `missing_level_dat`,
+  `corrupt_level_dat`, and `tiny_save`, plus unreadable world directory inspection reported without
+  crashing and sorted deterministically by `world_id` (while `find_prunable_worlds()` sorts
+  pruning candidates by byte size, `LastPlayed` timestamp, and `world_id`) — **never auto-deletes**.
 
 ### `FR-15` — Criterion `(c)` In-Game Load Verification Receipt (`confirm-load`)
 - Generates a structured restore checklist listing every restored World ID, `LevelName`, snapshot
@@ -318,14 +333,41 @@ All CLI banners/help/version output, Parent Web UI pages, generated reports/rece
 
 ### `FR-16` — Dual User Interfaces: Scriptable CLI & Localhost Parent Web Companion
 - **CLI (`worldchest`):** Subcommands for `init`, `status`, `consent` (`--adult --guardian <label>` |
-  `--revoke`), `scan` (including `"My World"` clutter flags and candidates), `backup` (`--note`),
-  `snapshots`, `verify`, `receipts`, `import-mcworld`, `export-mcworld`, `restore` (alias `rewind`,
-  override flag `--allow-downgrade`), `doctor`, `pair`, `confirm-load`, and `serve`. Every command
-  supports human-readable output and `--json`.
+  `--revoke`), `scan` (including `"My World"` clutter flags and `skipped_by_category` preview),
+  `backup` (`--note`, repeatable `--world-id`), `snapshots`, `verify` (`--all`), `receipts`,
+  `import-mcworld`, `export-mcworld` (optional `--target-version`, `--allow-downgrade`), `restore`
+  (alias `rewind`, override flag `--allow-downgrade`), `audit` (`FR-17`), `diff` (`FR-18`),
+  `doctor`, `pair`, `confirm-load`, and `serve`. Every command supports human-readable output and
+  `--json`.
 - **Parent Web Companion (`worldchest serve`):** Localhost-only (`127.0.0.1`) HTTP UI requiring no
   external assets/CDNs or runtime dependencies. Exposes plain-language parent workflows for:
-  `18+` consent, Vault setup, Scan/Backup, Snapshots & Rewind, `.mcworld` Import/Export, Android
-  ADB `doctor`/`pair`/Backup/Restore, Clutter review, and `confirm-load` receipt checklist.
+  `18+` consent, Vault setup, Scan/Backup (with selective world filter), Snapshots & Rewind (with
+  whole-vault verification), `.mcworld` Import/Export, Android ADB `doctor`/`pair`/Backup/Restore,
+  Clutter review, Library Readiness Audit (`FR-17`), Snapshot Diff (`FR-18`), and `confirm-load`
+  receipt checklist.
+
+### `FR-17` — Read-Only Library Readiness & Bedrock `27.0` Version Audit (`v0.2.0`; `CL-05(c)`, `#63`, `#32`)
+- Provides a strictly read-only, zero-network audit via `worldchest audit --folder|--adb|--snapshot [--target-version <ver>]`
+  and `POST /api/audit`, automating the `CL-05(c)` / `#63` / `#32` library-readiness inventory
+  check (including ahead of Bedrock `27.0` `Compact Block Storage`).
+- Reports structured, de-identified aggregate diagnostics:
+  - **Size buckets:** `<4_gb`, `4_to_10_gb`, `10_to_25_gb`, and `gt_25_gb`.
+  - **Substitute-limit flags:** `exceeds_android_25mb_autobackup`, `exceeds_realms_3_slot_trial`,
+    and `exceeds_4gb_cloud_cap`.
+  - **Version & risk distributions:** `min_version_distribution`, `last_opened_version_distribution`,
+    `experimental_world_ids`, compatibility assessment against optional `--target-version`, and
+    6-flag clutter summary (`FR-14`).
+- Mutates zero source worlds, sends zero telemetry, and creates zero snapshots; snapshot-backed
+  audits obey initialized-vault active-consent gating (`ADR-001`).
+
+### `FR-18` — Read-Only Snapshot Comparison / Rewind Diff (`v0.2.0`; `#38`, `#52`)
+- Provides a strictly read-only comparison between two vault snapshots via
+  `worldchest diff --from <id> --to <id>` and `GET /api/snapshots/diff?from=<id>&to=<id>`.
+- Reports per-world categorization (`added`, `removed`, `modified`, `unchanged`), byte/file/LDB
+  deltas, changed file counts computed via SHA-256 content hash comparison, and `LevelName` /
+  `MinimumCompatibleClientVersion` changes so parents can verify what changed before rewinding.
+- Reads vault manifests strictly under initialized-vault active-consent gating (`ADR-001`) and
+  mutates zero files.
 
 ---
 
@@ -423,7 +465,7 @@ Roll all 5 rows into `brief.md §6` and post a summary comment on worldchest Dis
 - **Brand & IP:** Full `CL-03` compliance everywhere (`FR-01`, `EFR-6`). User-created worlds only (`FR-05`).
 - **Evidence cost:** $0 ads, $0 compensation, $0 counsel for `EFR-1`–`EFR-7`.
 
-## 9. Explicit Non-Goals (Out of Scope for `v0.1.0`)
+## 9. Explicit Non-Goals (Out of Scope for `v0.1.0` & `v0.2.0`)
 
 - **Hosted CombSmith cloud backend / user accounts / R2 or B2 multi-tenant storage** (gated on
   commercial evidence + `CL-13` COPPA/GDPR-K/TX SB 2420/CA AB 1043 legal review).
@@ -466,10 +508,11 @@ Roll all 5 rows into `brief.md §6` and post a summary comment on worldchest Dis
   decision comment (target: ~5 working days of human test execution).
 - **SM-C1 Waitlist size (counter-metric):** Do not chase raw list size via urgency copy or dark
   patterns; rate vs pre-set threshold governs `SM-2`.
-- **SM-C2 Lines of product code written (counter-metric — updated `2026-12-25`):** Historical
-  pre-code freeze lifted **solely** for the Local-First & Parent-Owned-Storage `v0.1.0` MVP to
-  retire Criterion `(c)`. Still strictly **0 lines** of hosted cloud backend, billing, or mobile
-  app-store code until commercial/legal gates close.
+- **SM-C2 Lines of product code written (counter-metric — updated `2026-12-26`):** Historical
+  pre-code freeze lifted **solely** for the Local-First & Parent-Owned-Storage `v0.1.0` MVP and
+  `v0.2.0` hardening/audit/diff release to retire Criterion `(c)` and close deferred security/spec
+  items. Still strictly **0 lines** of hosted cloud backend, telemetry, billing, or mobile app-store
+  code until commercial/legal gates close (`CL-13`).
 - **SM-C3 Participant hand-holding (counter-metric):** Coaching during `EFR-3` invalidates that
   attempt's unaided count.
 
@@ -481,7 +524,7 @@ Roll all 5 rows into `brief.md §6` and post a summary comment on worldchest Dis
 4. **Mojang written inquiry response (`EFR-5`):** Owner sends `eula-note.md` draft; track reply or non-response.
 5. **Post-decision incumbent watch (`EFR-7`):** Does watching stop at Story `#15` or continue if re-parked?
 6. **Future hosted-plan decisions (`CL-12`, `CL-13`, `CL-14`):** Embedded `libadb-android` vs Shizuku vs Desktop-only; full legal counsel review for COPPA / GDPR-K / TX SB 2420 / CA AB 1043 (`2027-01-01`); hosted R2/B2 unit economics vs BYOS-only forever.
-7. **232-world archive `MinimumCompatibleClientVersion` scan (`CL-05(c)`):** Run offline once owner connects the archive to `worldchest scan`.
+7. **232-world archive `MinimumCompatibleClientVersion` scan (`CL-05(c)`):** Run offline once owner connects the archive to `worldchest audit --folder` (`FR-17`) or `worldchest scan`.
 
 ## 12. Assumptions Index
 

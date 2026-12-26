@@ -1,12 +1,12 @@
 ---
 artifact: epics
 project: worldchest
-version: 0.1.0
-status: ready-for-dev
-last_updated: 2026-12-25
+version: 0.2.0
+status: in-progress
+last_updated: 2026-12-26
 ---
 
-# Epics & Implementation Stories — WorldChest (v0.1.0)
+# Epics & Implementation Stories — WorldChest (v0.1.0 baseline → v0.2.0 hardening)
 
 > NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
 
@@ -17,7 +17,7 @@ last_updated: 2026-12-25
 
 ## Epic & Story Overview
 
-6 Epics · 16 Stories (`1.1`–`6.2`) traced 1:1 to `FR-01`..`FR-16` and `NFR-01`..`NFR-10`. Every story requires TDD (failing test first) and zero runtime third-party dependencies (`src/worldchest/`).
+8 Epics · 23 Stories (`1.1`–`6.2` shipped in `v0.1.0`; `7.1`–`7.4` `done` and `8.1`–`8.3` `pending` for `v0.2.0`) traced to `FR-01`..`FR-18` and `NFR-01`..`NFR-10`. Every story requires TDD (failing test first) and zero runtime third-party dependencies (`src/worldchest/`). `v0.2.0` adds zero cloud/telemetry/billing code and lifts no `CL-13` commercial gate.
 
 | Epic | Story | Title | FR(s) | NFR(s) | ADR(s) | Target Module(s) |
 |---|---|---|---|---|---|---|
@@ -37,6 +37,13 @@ last_updated: 2026-12-25
 | 5 | `5.1` | Service Orchestration, Rewind & Criterion `(c)` Receipts | `FR-13`, `FR-14`, `FR-15` | `NFR-01`, `NFR-02`, `NFR-03`, `NFR-10` | `ADR-001`..`ADR-006` | `src/worldchest/app/service.py` |
 | 6 | `6.1` | Parent-Facing CLI & E2E Tests | `FR-03`, `FR-16` | `NFR-01`, `NFR-06`, `NFR-07`, `NFR-08`, `NFR-09`, `NFR-10` | `ADR-006` | `src/worldchest/cli.py`, `src/worldchest/__main__.py` |
 | 6 | `6.2` | Localhost Hardened Web Companion UI/API & E2E Tests | `FR-16` | `NFR-05`, `NFR-06`, `NFR-07`, `NFR-08`, `NFR-09`, `NFR-10` | `ADR-007` | `src/worldchest/web/server.py`, `src/worldchest/web/ui.py` |
+| 7 | `7.1` | Vault Locking, Consent-Revocation Read Gating & Durability | `FR-02` | `NFR-02`, `NFR-03`, `NFR-04`, `NFR-09` | `ADR-001` | `src/worldchest/vault/consent.py`, `src/worldchest/vault/store.py`, `src/worldchest/app/service.py`, `src/worldchest/web/server.py`, `src/worldchest/web/ui.py` |
+| 7 | `7.2` | POSIX `dir_fd` + `O_NOFOLLOW` Anchoring & Single-Manifest Binding | `FR-06`, `FR-08` | `NFR-03`, `NFR-04`, `NFR-09` | `ADR-002` | `src/worldchest/vault/_dirfd.py`, `src/worldchest/vault/store.py`, `src/worldchest/app/service.py` |
+| 7 | `7.3` | Streaming Multi-GB Backup, Selective `world_ids` & Skip Telemetry | `FR-05`, `FR-07` | `NFR-01`, `NFR-03`, `NFR-09` | `ADR-002`, `ADR-005` | `src/worldchest/adapters/filesystem.py`, `src/worldchest/vault/store.py`, `src/worldchest/app/service.py`, `src/worldchest/cli.py`, `src/worldchest/web/ui.py` |
+| 7 | `7.4` | Whole-Vault Audit, `dataExtractionRules`, Export Guard & 6-Flag Clutter | `FR-08`, `FR-11`, `FR-13`, `FR-14` | `NFR-03`, `NFR-04`, `NFR-09`, `NFR-10` | `ADR-002`, `ADR-004`, `ADR-005` | `src/worldchest/vault/store.py`, `src/worldchest/adapters/adb.py`, `src/worldchest/domain/compatibility.py`, `src/worldchest/app/service.py`, `src/worldchest/cli.py`, `src/worldchest/web/server.py`, `src/worldchest/web/ui.py` |
+| 8 | `8.1` | Read-Only Library Readiness & Bedrock `27.0` Version Audit | `FR-17` | `NFR-01`, `NFR-02`, `NFR-06`, `NFR-09`, `NFR-10` | `ADR-004` | `src/worldchest/domain/audit.py`, `src/worldchest/app/service.py`, `src/worldchest/cli.py`, `src/worldchest/web/` |
+| 8 | `8.2` | Read-Only Snapshot Comparison / Rewind Diff | `FR-18` | `NFR-01`, `NFR-02`, `NFR-06`, `NFR-09`, `NFR-10` | `ADR-004` | `src/worldchest/domain/diff.py`, `src/worldchest/app/service.py`, `src/worldchest/cli.py`, `src/worldchest/web/` |
+| 8 | `8.3` | `v0.2.0` Local-First Hardening Release Verification | `FR-01`..`FR-18` | `NFR-01`..`NFR-10` | `ADR-001`..`ADR-007` | Full package, tests & BMAD status reconciliation |
 
 ---
 
@@ -276,3 +283,104 @@ As a non-technical parent, I want a calm, accessible localhost web interface mat
 - **Given** all 14 REST endpoints from `architecture.md` §6 are exercised end-to-end against a live `127.0.0.1` ephemeral-port server (with fake `adb` runner), **When** running the full parent flow from consent through `confirm-load` and `.mcworld` download, **Then** every response matches documented status codes and JSON schemas, and incompatible downgrade restores return `409 Conflict` unless overridden.
 
 **Verification:** `tests/e2e/test_web_api_e2e.py`.
+
+---
+
+## Epic 7: Vault Security Hardening & Spec Closure (`done`)
+
+Tracks Issue `#69` and deferred PR `#71` review items (`PRRT_kwDOVRefZM7JJO6s`, `PRRT_kwDOVRefZM7JJO6b`) alongside spec-parity closures for `FR-05`, `FR-07`, `FR-08`, `FR-11`, `FR-13`, and `FR-14`.
+
+### Story 7.1: Vault Locking, Consent-Revocation Read Gating & Durability (`FR-02`, `ADR-001`)
+
+**Status:** `done`
+
+As a parent/guardian, I want initialized vaults to block snapshot/receipt reads once consent is revoked, serialize concurrent consent/receipt writes with `.vault.lock`, and still persist a receipt if consent is revoked mid-restore so privacy and durability both hold under concurrency.
+
+**Technical Notes:** `src/worldchest/vault/consent.py`, `src/worldchest/vault/store.py`, `src/worldchest/app/service.py`, `src/worldchest/web/server.py`, `src/worldchest/web/ui.py`.
+
+**Acceptance Criteria:**
+- **Given** an uninitialized empty vault, **When** calling snapshot/receipt list reads, **Then** `[]` is returned cleanly; **Given** an initialized vault with missing or revoked consent, **When** calling `list_snapshots`, `get_snapshot`, `verify_snapshot_integrity`, `verify_vault_integrity`, `list_restore_receipts`, or `get_restore_receipt`, **Then** `ConsentRequiredError` (HTTP `403`) is raised while `storage_summary` exposes aggregate integer counts only.
+- **Given** a restore passed its pre-restore consent check and mutated the destination, **When** writing the receipt, **Then** internal `_consent_verified=True` handoff persists the receipt even if consent is concurrently revoked.
+- **Given** concurrent `initialize`, `record_consent`, `revoke_consent`, or `confirm_worlds_loaded_in_game` calls, **When** executed under process `RLock` + POSIX `flock` (`.vault.lock`), **Then** no lost updates or partial JSON writes occur.
+- **Given** the Web UI runs `refreshAll()`, **When** `statusRes.data.consent` is `null`, **Then** `/api/snapshots` and `/api/receipts` are not called and DOM inventories are cleared cleanly.
+
+### Story 7.2: POSIX `dir_fd` + `O_NOFOLLOW` Anchoring & Single-Manifest Binding (`FR-06`, `FR-08`, `ADR-002`)
+
+**Status:** `done`
+
+As a parent storing backups locally, I want vault blob operations anchored via POSIX `dir_fd` + `O_NOFOLLOW` and restores bound to a single loaded manifest so symlink-swap and verify-vs-materialize TOCTOU races cannot corrupt or escape the vault.
+
+**Technical Notes:** `src/worldchest/vault/_dirfd.py`, `src/worldchest/vault/store.py`, `src/worldchest/app/service.py`.
+
+**Acceptance Criteria:**
+- **Given** a symlink planted inside `blobs/` on a POSIX host, **When** storing or reading blobs via `vault/_dirfd.py`, **Then** `dir_fd` + `O_NOFOLLOW` anchoring refuses symlink traversal and fails closed.
+- **Given** a restore runs integrity verification and materialization, **When** executing, **Then** verification and materialization bind to the exact same single loaded `SnapshotManifest` instance (no second unverified disk re-read).
+
+### Story 7.3: Streaming Multi-GB Backup, Selective `world_ids` & Skip Telemetry (`FR-05`, `FR-07`, `ADR-002`, `ADR-005`)
+
+**Status:** `done`
+
+As a parent backing up a 4–25+ GB world library, I want path-backed streaming ingestion, optional selective-world backup (`world_ids` / repeatable `--world-id`), and per-category `skipped_by_category` counts and bytes in scan/backup previews so large libraries run with bounded memory and transparent filtering.
+
+**Technical Notes:** `src/worldchest/adapters/filesystem.py`, `src/worldchest/vault/store.py`, `src/worldchest/app/service.py`, `src/worldchest/cli.py`, `src/worldchest/web/ui.py`.
+
+**Acceptance Criteria:**
+- **Given** a multi-file local `com.mojang` directory, **When** inspecting via `inspect_com_mojang_dir` and backing up via `create_snapshot_from_paths`, **Then** files stream in chunks directly from disk without buffering whole world payloads in memory.
+- **Given** optional `world_ids` / repeatable `--world-id` filters are supplied, **When** creating a snapshot, **Then** only matching worlds are snapshotted and unknown IDs fail explicitly.
+- **Given** excluded crash/EULA/opt-in files are encountered during scan or backup preview, **When** returning summary telemetry, **Then** `skipped_by_category` reports exact file counts and byte totals per skip category (without persisting skip logs into `snapshots/<id>.json`).
+
+### Story 7.4: Whole-Vault Audit, `dataExtractionRules`, Export Guard & 6-Flag Clutter (`FR-08`, `FR-11`, `FR-13`, `FR-14`)
+
+**Status:** `done`
+
+As a parent verifying long-term backup health and preparing device transfers, I want whole-vault integrity verification (`verify --all`), `dataExtractionRules` diagnostics, optional `.mcworld` export version checks, and full 6-flag clutter inspection including unreadable directories.
+
+**Technical Notes:** `src/worldchest/vault/store.py`, `src/worldchest/adapters/adb.py`, `src/worldchest/domain/compatibility.py`, `src/worldchest/app/service.py`, `src/worldchest/cli.py`, `src/worldchest/web/server.py`, `src/worldchest/web/ui.py`.
+
+**Acceptance Criteria:**
+- **Given** snapshots, receipts, and blobs in a vault, **When** running `verify_vault_integrity()` / `worldchest verify --all` (or clicking `"Verify Entire Vault"` in `#snapshots`), **Then** all snapshot manifests, `receipts/*.json` files, and orphaned/corrupt/misplaced blobs are audited and reported with non-zero exit on defects.
+- **Given** `dumpsys package com.mojang.minecraftpe` contains `dataExtractionRules`, **When** `doctor()` runs, **Then** `DeviceDiagnosis.data_extraction_rules` is parsed and surfaced in CLI and Web Device Diagnostics.
+- **Given** `export-mcworld` receives `--target-version`, **When** the world's `MinimumCompatibleClientVersion` is newer than the target, **Then** export is blocked unless `--allow-downgrade` is explicitly passed.
+- **Given** world directories include default, blank, duplicate, missing/corrupt `level.dat`, tiny, or unreadable entries, **When** `analyze_clutter()` runs, **Then** all 6 flags (`default_name`, `blank_name`, `duplicate_name`, `missing_level_dat`, `corrupt_level_dat`, `tiny_save`) and unreadable directory warnings are reported without crashing or auto-deleting.
+
+---
+
+## Epic 8: Library Readiness Audit, Snapshot Diff & `v0.2.0` Release (`pending`)
+
+Delivers read-only `FR-17` and `FR-18` capabilities and verifies `v0.2.0` release hygiene with zero cloud, telemetry, billing, or third-party runtime dependencies.
+
+### Story 8.1: Read-Only Library Readiness & Bedrock `27.0` Version Audit (`FR-17`, `CL-05(c)`, `#63`, `#32`)
+
+**Status:** `pending`
+
+As a parent evaluating a large world library ahead of Bedrock `27.0` or a phone migration, I want a strictly read-only audit reporting size buckets, substitute limits, version distributions, experimental worlds, compatibility, and clutter without creating backups or uploading data.
+
+**Technical Notes:** `src/worldchest/domain/audit.py`, `src/worldchest/app/service.py`, `src/worldchest/cli.py`, `src/worldchest/web/server.py`, `src/worldchest/web/ui.py`.
+
+**Acceptance Criteria:**
+- **Given** `--folder`, `--adb`, or `--snapshot` (and optional `--target-version`), **When** running `worldchest audit` or `POST /api/audit`, **Then** output reports `<4_gb`/`4_to_10_gb`/`10_to_25_gb`/`gt_25_gb` size bucket, `exceeds_android_25mb_autobackup`, `exceeds_realms_3_slot_trial`, `exceeds_4gb_cloud_cap`, `min_version_distribution`, `last_opened_version_distribution`, `experimental_world_ids`, compatibility assessment, and 6-flag clutter counts.
+- **Given** any audit runs, **When** checking source directories and vault state, **Then** zero files are modified and zero snapshots are created; snapshot-backed audits require active consent on initialized vaults (`ADR-001`).
+
+### Story 8.2: Read-Only Snapshot Comparison / Rewind Diff (`FR-18`, `#38`, `#52`)
+
+**Status:** `pending`
+
+As a parent deciding whether to rewind, I want to compare two snapshots side by side to see added, removed, modified, and unchanged worlds plus byte/file/LDB deltas, hash-changed file counts, and title/version changes.
+
+**Technical Notes:** `src/worldchest/domain/diff.py`, `src/worldchest/app/service.py`, `src/worldchest/cli.py`, `src/worldchest/web/server.py`, `src/worldchest/web/ui.py`.
+
+**Acceptance Criteria:**
+- **Given** two valid snapshot IDs, **When** running `worldchest diff --from <id> --to <id>` or `GET /api/snapshots/diff?from=<id>&to=<id>`, **Then** added/removed/modified/unchanged worlds, byte/file/LDB deltas, changed file counts via SHA-256 content hash, and title / `MinimumCompatibleClientVersion` changes are returned without mutating any vault or world file.
+- **Given** consent is revoked on an initialized vault, **When** calling `diff`, **Then** `ConsentRequiredError` (HTTP `403`) is raised.
+
+### Story 8.3: `v0.2.0` Local-First Hardening Release Verification (`FR-01`..`FR-18`, `NFR-01`..`NFR-10`)
+
+**Status:** `pending`
+
+As a maintainer, I want full offline verification (unit + E2E tests, `>= 90%` branch coverage, `mypy --strict`, `ruff check`, `ruff format --check`, zero inline suppressions, zero runtime dependencies, `CL-03` brand checks, and `CL-13` zero-custody audit) before updating `sprint-status.yaml` verification metrics for `v0.2.0`.
+
+**Technical Notes:** Release checklist across `src/`, `tests/`, and `_bmad-output/implementation-artifacts/sprint-status.yaml`.
+
+**Acceptance Criteria:**
+- **Given** all Epic 7 and Epic 8 stories land, **When** running the local CI verification suite offline, **Then** `pytest`, `ruff check`, `ruff format --check`, and `mypy --strict` all pass cleanly with `>= 90%` branch coverage, zero inline suppression markers, and zero third-party runtime dependencies.
+- **Given** `v0.2.0` is verified, **When** updating `sprint-status.yaml`, **Then** measured `v0.2.0` verification numbers replace/supplement the `v0.1.0` baseline honestly (never pre-populated before execution) and `deferred_human_evidence` remains honestly `pending-human`.

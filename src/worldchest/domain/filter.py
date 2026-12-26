@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from worldchest.domain.models import UnsafeArchiveError
@@ -162,6 +163,27 @@ def classify_com_mojang_path(rel_path: str, *, include_media: bool = False) -> F
         reason="Unrecognized com.mojang path",
         category="unrecognized_path",
     )
+
+
+def summarize_skipped_paths(
+    entries: Iterable[tuple[str, int]],
+    *,
+    include_media: bool = False,
+) -> dict[str, dict[str, object]]:
+    """Summarize excluded com.mojang paths by category with count, bytes, and reason."""
+    totals: dict[str, tuple[int, int, str]] = {}
+    for rel_path, size_bytes in entries:
+        if isinstance(size_bytes, bool) or not isinstance(size_bytes, int) or size_bytes < 0:
+            raise ValueError(f"Expected non-negative integer size_bytes, got {size_bytes!r}")
+        decision = classify_com_mojang_path(rel_path, include_media=include_media)
+        if decision.included:
+            continue
+        count, byte_total, reason = totals.get(decision.category, (0, 0, decision.reason))
+        totals[decision.category] = (count + 1, byte_total + size_bytes, reason)
+    return {
+        category: {"count": count, "bytes": byte_total, "reason": reason}
+        for category, (count, byte_total, reason) in sorted(totals.items())
+    }
 
 
 def safe_world_cli_arg(world_id: str) -> str:
