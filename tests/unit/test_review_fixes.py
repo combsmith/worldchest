@@ -361,3 +361,21 @@ def test_cli_downgrade_override_and_argparse_disclaimer(
     assert main(["restore"]) == 2
     sub_err = capsys.readouterr().err
     assert OFFICIAL_DISCLAIMER in sub_err
+
+
+def test_restore_verifies_snapshot_integrity_only_once(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    snap = service.backup_from_folder(_source_dir(tmp_path))
+    dest = tmp_path / "dest"
+    with patch.object(
+        service.vault, "verify_snapshot_integrity", wraps=service.vault.verify_snapshot_integrity
+    ) as spy_verify:
+        receipt = service.restore_snapshot(
+            snap.snapshot_id,
+            target_kind="folder",
+            target_path_or_serial=str(dest),
+            world_ids=["a"],
+            verify_integrity=True,
+        )
+    assert receipt.world_ids == ("a",)
+    assert spy_verify.call_count == 1

@@ -1002,3 +1002,114 @@ def test_http_hardening_send_error_headers_smuggling_xss_and_confirm_replace(
         assert "/secret/local/path" not in raw.decode("utf-8")
         assert headers.get("connection", "").lower() == "close"
         assert json.loads(raw.decode("utf-8"))["error"] == "Internal server error."
+
+
+def test_server_close_waits_for_active_restore_thread(tmp_path: Path) -> None:
+    import time
+    from unittest.mock import patch
+
+    vault_dir = tmp_path / "vault"
+    service = WorldChestService(vault_dir, adb_runner=FakeAdbRunner())
+    service.init_vault()
+    service.grant_consent(guardian_confirmed_adult=True, guardian_label="Parent")
+    src = tmp_path / "src"
+    w = src / "minecraftWorlds" / "w1"
+    w.mkdir(parents=True)
+    (w / "level.dat").write_bytes(
+        build_bedrock_level_dat(level_name="W1", min_compatible_version=(26, 70, 0, 0, 0))
+    )
+    snap = service.backup_from_folder(src)
+    dest = tmp_path / "dest"
+
+    server, token = create_server(service, host="127.0.0.1", port=0)
+    assert server.daemon_threads is True
+    port = int(server.server_address[1])
+    serve_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    serve_thread.start()
+
+    from collections.abc import Sequence
+
+    from worldchest.domain.compatibility import CompatibilityReport
+    from worldchest.domain.models import BedrockVersion, RestoreReceipt
+    from worldchest.web.server import WorldChestHTTPServer, _ServerShuttingDownError
+
+    entered = threading.Event()
+    finished = threading.Event()
+    orig_restore = service.restore_snapshot_with_report
+
+    def _slow_restore(
+        snapshot_id: str,
+        *,
+        target_kind: str,
+        target_path_or_serial: str,
+        world_ids: Sequence[str] | None = None,
+        target_version: BedrockVersion | None = None,
+        allow_version_override: bool = False,
+        verify_integrity: bool = True,
+    ) -> tuple[RestoreReceipt, CompatibilityReport]:
+        entered.set()
+        time.sleep(0.15)
+        result = orig_restore(
+            snapshot_id,
+            target_kind=target_kind,
+            target_path_or_serial=target_path_or_serial,
+            world_ids=world_ids,
+            target_version=target_version,
+            allow_version_override=allow_version_override,
+            verify_integrity=verify_integrity,
+        )
+        finished.set()
+        return result
+
+    client_result: list[int] = []
+
+    def _client() -> None:
+        status, _h, _d = _post_json(
+            port,
+            "/api/restore",
+            {
+                "snapshot_id": snap.snapshot_id,
+                "target_kind": "folder",
+                "target_path_or_serial": str(dest),
+            },
+            header_value=token,
+        )
+        client_result.append(status)
+
+    with patch.object(service, "restore_snapshot_with_report", side_effect=_slow_restore):
+        client_thread = threading.Thread(target=_client)
+        client_thread.start()
+        assert entered.wait(timeout=5.0)
+        server.shutdown()
+        server.server_close()
+        assert finished.is_set()
+        serve_thread.join(timeout=5.0)
+        client_thread.join(timeout=5.0)
+    assert client_result == [200]
+    assert (dest / "minecraftWorlds" / "w1" / "level.dat").is_file()
+    assert len(service.list_receipts()) == 1
+    assert isinstance(server, WorldChestHTTPServer)
+    with pytest.raises(_ServerShuttingDownError), server.track_mutation():
+        pass
+
+    # Verify HTTP 503 ServerShuttingDownError when a POST arrives during shutdown drain.
+    server2, token2 = create_server(service, host="127.0.0.1", port=0)
+    assert isinstance(server2, WorldChestHTTPServer)
+    port2 = int(server2.server_address[1])
+    t2 = threading.Thread(target=server2.serve_forever, daemon=True)
+    t2.start()
+    try:
+        server2._shutting_down = True
+        status, headers, body = _post_json(
+            port2,
+            "/api/consent",
+            {"guardian_confirmed_adult": True, "guardian_label": "Parent"},
+            header_value=token2,
+        )
+        assert status == 503
+        assert body["error_type"] == "ServerShuttingDownError"
+        assert headers.get("connection", "").lower() == "close"
+    finally:
+        server2.shutdown()
+        server2.server_close()
+        t2.join(timeout=5.0)

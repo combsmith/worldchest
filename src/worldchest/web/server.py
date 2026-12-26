@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import html
 import json
 import re
@@ -11,7 +12,8 @@ import secrets
 import shutil
 import socket
 import tempfile
-from collections.abc import Callable, Mapping, Sequence
+import threading
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -74,6 +76,10 @@ class _PayloadTooLargeError(Exception):
     """Raised when an HTTP request body exceeds _MAX_BODY_BYTES."""
 
 
+class _ServerShuttingDownError(Exception):
+    """Raised when a POST arrives while server_close is draining active mutations."""
+
+
 class WorldChestHTTPServer(ThreadingHTTPServer):
     """Threaded loopback HTTP server carrying WorldChestService and CSRF token."""
 
@@ -88,7 +94,35 @@ class WorldChestHTTPServer(ThreadingHTTPServer):
     ) -> None:
         self.service = service
         self.csrf_token = csrf_token
+        self._mutation_cond = threading.Condition()
+        self._active_mutations = 0
+        self._shutting_down = False
         super().__init__(server_address, WorldChestRequestHandler)
+
+    @contextlib.contextmanager
+    def track_mutation(self) -> Iterator[None]:
+        """Track an in-flight POST request so graceful shutdown waits for completion."""
+        with self._mutation_cond:
+            if self._shutting_down:
+                raise _ServerShuttingDownError(
+                    "Server is shutting down; operation was not started."
+                )
+            self._active_mutations += 1
+        try:
+            yield
+        finally:
+            with self._mutation_cond:
+                self._active_mutations -= 1
+                if self._active_mutations == 0:
+                    self._mutation_cond.notify_all()
+
+    def server_close(self) -> None:
+        """Drain any in-flight state-changing requests before closing the server socket."""
+        with self._mutation_cond:
+            self._shutting_down = True
+            while self._active_mutations > 0:
+                self._mutation_cond.wait()
+        super().server_close()
 
     def server_bind(self) -> None:
         """Bind loopback socket directly without blocking on reverse DNS via getfqdn."""
@@ -486,6 +520,12 @@ class WorldChestRequestHandler(BaseHTTPRequestHandler):
                 str(exc),
                 "PayloadTooLargeError",
             )
+        except _ServerShuttingDownError as exc:
+            self._send_error_json(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                str(exc),
+                "ServerShuttingDownError",
+            )
         except WorldChestError as exc:
             self._send_error_json(_error_status(exc), str(exc), type(exc).__name__)
         except ValueError as exc:
@@ -520,7 +560,12 @@ class WorldChestRequestHandler(BaseHTTPRequestHandler):
             return
         parsed = urlsplit(self.path)
         query = parse_qs(parsed.query)
-        self._run_safely(lambda: self._dispatch_post(parsed.path, query))
+
+        def _handle() -> None:
+            with self._wc_server.track_mutation():
+                self._dispatch_post(parsed.path, query)
+
+        self._run_safely(_handle)
 
     def _dispatch_get(self, path: str, query: Mapping[str, list[str]]) -> None:
         if path == "/":

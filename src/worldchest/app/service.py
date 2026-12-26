@@ -371,7 +371,7 @@ class WorldChestService:
             snapshot_id,
             world_ids=selected_ids if world_ids is not None else None,
             include_media=include_media,
-            verify_integrity=verify_integrity,
+            verify_integrity=False,
         )
         tag = _timestamp_tag()
         with _destination_lock(target_kind, target_path_or_serial):
