@@ -8,7 +8,7 @@ be rewound to an earlier save on parent-owned storage.
 > OR MICROSOFT. "Minecraft" is used only as a secondary title, never in the
 > brand, domain, handles, or package names, per the Minecraft Usage Guidelines.
 
-**Status:** MVP `v0.1.0` (`STACK=backend-python`, Python 3.12+, zero external runtime dependencies).
+**Status:** `v0.2.0` (`STACK=backend-python`, Python 3.12+, zero external runtime dependencies).
 Published by **CombSmith LLC** (`support@combsmith.com`) at
 [worldchest.combsmith.com](https://worldchest.combsmith.com/).
 Planning artifacts (brainstorm, market research, decision brief, OST, and PRD) live in
@@ -24,7 +24,10 @@ validation evidence lives in [`_bmad-output/evidence/`](./_bmad-output/evidence/
 - **`level.dat` `MinimumCompatibleClientVersion` guard:** warns before restoring worlds whose saved client version is incompatible with the target device.
 - **Android 14/15 `fuse-bpf` `ext_data_rw` restore:** supports safe ADB restore paths compatible with scoped Android storage permissions.
 - **`.mcworld` import/export:** portable archive backup and restore with Zip-Slip path validation.
-- **Parent Web Companion UI:** localhost (`127.0.0.1`) dashboard served by `worldchest serve` with CSRF protection for reviewing worlds, snapshots, and restores.
+- **Library readiness audit (`worldchest audit`):** read-only size-bucket, substitute-cap (`25 MB` Android Auto Backup, `3-slot` Realms trial, `4 GB` cloud cap), Bedrock version-distribution, experimental-world, compatibility, and 6-flag clutter report across folders, ADB devices, and snapshots.
+- **Snapshot diff (`worldchest diff`):** side-by-side comparison of two snapshots showing added, removed, modified, and unchanged worlds, byte/file/LDB deltas, hash-changed file counts, renames, and `MinimumCompatibleClientVersion` shifts.
+- **Whole-vault integrity audit & selective backup:** `verify --all`, streaming `backup --world-id`, `skipped_by_category` telemetry, Android `dataExtractionRules` diagnostics, and optional `export-mcworld --target-version` downgrade guard.
+- **Parent Web Companion UI:** localhost (`127.0.0.1`) dashboard served by `worldchest serve` with CSRF protection for reviewing worlds, readiness audits, snapshot diffs, snapshots, and restores.
 
 ## Installation
 
@@ -45,14 +48,23 @@ python3.12 -m venv .venv
 .venv/bin/worldchest init
 .venv/bin/worldchest consent --adult --guardian "Parent"
 
-# Back up a local com.mojang folder (or --adb <serial>) into the vault
+# Back up a local com.mojang folder (or --adb <serial>) into the vault (repeatable --world-id)
 .venv/bin/worldchest backup --folder /path/to/com.mojang
 
-# List stored snapshots
-.venv/bin/worldchest snapshots
+# Run a read-only readiness & Bedrock 27.0 compatibility audit (no snapshot created)
+.venv/bin/worldchest audit --folder /path/to/com.mojang --target-version 27.0
 
-# Verify snapshot blob integrity
+# List stored snapshots and compare any two snapshots
+.venv/bin/worldchest snapshots
+.venv/bin/worldchest diff --from <snapshot-a> --to <snapshot-b>
+
+# Verify one snapshot or the entire vault (manifests, receipts, and sharded blobs)
 .venv/bin/worldchest verify --snapshot <snapshot-id>
+.venv/bin/worldchest verify --all
+
+# Export a single world to .mcworld with optional target-version downgrade protection
+.venv/bin/worldchest export-mcworld --snapshot <snapshot-id> --world-id <world-id> \
+  --output world.mcworld --target-version 26.70
 
 # Restore a snapshot (add --world-id <id> to rewind selectively while keeping sibling worlds)
 .venv/bin/worldchest restore --snapshot <snapshot-id> --folder /path/to/destination
@@ -75,7 +87,7 @@ The server binds exclusively to `127.0.0.1` so world data stays on the parent's 
 
 ## Privacy (COPPA / GDPR-K)
 
-WorldChest `v0.1.0` is strictly local-first and parent-owned: no cloud backend, no telemetry, and no transmission of player worlds or minor personal data off the parent's device. Any future cloud-storage tier requires parent-consent flows and minor-data handling safeguards before storing user content.
+WorldChest `v0.2.0` is strictly local-first and parent-owned: no cloud backend, no telemetry, and no transmission of player worlds or minor personal data off the parent's device. Any future cloud-storage tier requires parent-consent flows and minor-data handling safeguards before storing user content. See [`CHANGELOG.md`](./CHANGELOG.md) for release history.
 
 ## Working here
 

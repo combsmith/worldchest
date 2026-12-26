@@ -21,13 +21,13 @@ consult them before implementing changes, per the org `AGENTS.md` BMAD rules.
 ## Architecture
 
 - **Stack:** `STACK=backend-python` (Python 3.12+, zero external runtime dependencies).
-- **Storage model:** local-first, parent-owned vault for MVP v0.1.0 (no cloud storage of minor data).
+- **Storage model:** local-first, parent-owned vault for `v0.2.0` (no cloud storage of minor data).
 - **Package layout (`src/worldchest/`):** hexagonal architecture separating pure domain logic from I/O adapters:
-  - `src/worldchest/domain/` — world metadata, Include/Skip filtering, `level.dat` compatibility checks, and invariants
-  - `src/worldchest/vault/` — content-addressed local vault storage and LevelDB `.ldb` deduplication
-  - `src/worldchest/adapters/` — `.mcworld` import/export and ADB transport for Android backup/restore
-  - `src/worldchest/app/` — backup, restore, verify, and version-history use cases
-  - `src/worldchest/web/` — localhost (`127.0.0.1`) parent web companion UI
+  - `src/worldchest/domain/` — world metadata, Include/Skip filtering, `level.dat` compatibility & 6-flag clutter checks, library readiness audit (`audit.py`), snapshot diff (`diff.py`), and invariants
+  - `src/worldchest/vault/` — content-addressed local vault storage, LevelDB `.ldb` deduplication, `.vault.lock` consent gating, and POSIX `dir_fd` + `O_NOFOLLOW` helpers (`_dirfd.py`)
+  - `src/worldchest/adapters/` — `.mcworld` import/export, local/iOS folder adapter, and ADB transport for Android backup/restore
+  - `src/worldchest/app/` — backup, scan, readiness audit, snapshot diff, restore, verify, and version-history use cases
+  - `src/worldchest/web/` — localhost (`127.0.0.1`) parent web companion UI (`POST /api/audit`, `GET /api/snapshots/diff`, `POST /api/vault/verify`, and core backup/restore routes)
 
 ## Development Standards
 

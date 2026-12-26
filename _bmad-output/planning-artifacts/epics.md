@@ -345,13 +345,13 @@ As a parent verifying long-term backup health and preparing device transfers, I 
 
 ---
 
-## Epic 8: Library Readiness Audit, Snapshot Diff & `v0.2.0` Release (`pending`)
+## Epic 8: Library Readiness Audit, Snapshot Diff & `v0.2.0` Release (`done`)
 
 Delivers read-only `FR-17` and `FR-18` capabilities and verifies `v0.2.0` release hygiene with zero cloud, telemetry, billing, or third-party runtime dependencies.
 
 ### Story 8.1: Read-Only Library Readiness & Bedrock `27.0` Version Audit (`FR-17`, `CL-05(c)`, `#63`, `#32`)
 
-**Status:** `pending`
+**Status:** `done`
 
 As a parent evaluating a large world library ahead of Bedrock `27.0` or a phone migration, I want a strictly read-only audit reporting size buckets, substitute limits, version distributions, experimental worlds, compatibility, and clutter without creating backups or uploading data.
 
@@ -363,7 +363,7 @@ As a parent evaluating a large world library ahead of Bedrock `27.0` or a phone 
 
 ### Story 8.2: Read-Only Snapshot Comparison / Rewind Diff (`FR-18`, `#38`, `#52`)
 
-**Status:** `pending`
+**Status:** `done`
 
 As a parent deciding whether to rewind, I want to compare two snapshots side by side to see added, removed, modified, and unchanged worlds plus byte/file/LDB deltas, hash-changed file counts, and title/version changes.
 
@@ -375,7 +375,7 @@ As a parent deciding whether to rewind, I want to compare two snapshots side by 
 
 ### Story 8.3: `v0.2.0` Local-First Hardening Release Verification (`FR-01`..`FR-18`, `NFR-01`..`NFR-10`)
 
-**Status:** `pending`
+**Status:** `done`
 
 As a maintainer, I want full offline verification (unit + E2E tests, `>= 90%` branch coverage, `mypy --strict`, `ruff check`, `ruff format --check`, zero inline suppressions, zero runtime dependencies, `CL-03` brand checks, and `CL-13` zero-custody audit) before updating `sprint-status.yaml` verification metrics for `v0.2.0`.
 
