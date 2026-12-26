@@ -185,6 +185,9 @@ def _is_manifest_level_dat_corrupt(
     level_entry = meta_entries.get("level.dat")
     if level_entry is None:
         return False
+    if level_entry.size_bytes > _MAX_LEVEL_DAT_BYTES:
+        # Metadata beyond the parser's maximum size cannot be a valid level.dat.
+        return True
     try:
         level_bytes = _read_bounded_blob_entry_at(blobs_fd, level_entry, _MAX_LEVEL_DAT_BYTES)
     except OSError as exc:

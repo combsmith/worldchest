@@ -834,3 +834,14 @@ def test_metadata_blob_scan_enforces_symlinks_non_regular_missing_dir_and_size_b
         item for item in no_level_dict["files"] if not item["relative_path"].endswith("level.dat")
     ]
     assert store.find_blank_name_world_ids(SnapshotManifest.from_dict(no_level_dict)) == set()
+
+
+def test_find_corrupt_level_dat_world_ids_flags_oversized_level_dat(tmp_path: Path) -> None:
+    store = _make_consented_store(tmp_path)
+    oversized = b"\x00" * (16 * 1024 * 1024 + 9)
+    snap = store.create_snapshot(
+        {"minecraftWorlds/w_big/level.dat": oversized},
+        source_kind="folder",
+        source_label="t",
+    )
+    assert store.find_corrupt_level_dat_world_ids(snap) == {"w_big"}
