@@ -205,20 +205,25 @@ class VaultStore:
                     seen_paths.add(entry.relative_path)
         return errors
 
+    def _assert_snapshot_integrity(self, snapshot_id: str) -> None:
+        errors = self.verify_snapshot_integrity(snapshot_id)
+        if errors:
+            raise IntegrityMismatchError(
+                f"Snapshot {snapshot_id} failed integrity check: {'; '.join(errors)}"
+            )
+
     def materialize_snapshot_files(
         self,
         snapshot_id: str,
         *,
         world_ids: Sequence[str] | None = None,
         include_media: bool = True,
+        verify_integrity: bool = True,
     ) -> dict[str, bytes]:
         """Verify integrity and reconstruct requested snapshot files from blobs."""
         self.consent.require_consent()
-        errors = self.verify_snapshot_integrity(snapshot_id)
-        if errors:
-            raise IntegrityMismatchError(
-                f"Snapshot {snapshot_id} failed integrity check: {'; '.join(errors)}"
-            )
+        if verify_integrity:
+            self._assert_snapshot_integrity(snapshot_id)
 
         manifest = self.get_snapshot(snapshot_id)
         selected_worlds: set[str] | None = None
@@ -309,10 +314,16 @@ class VaultStore:
         return self._read_receipt_file(path)
 
     def confirm_worlds_loaded_in_game(
-        self, receipt_id: str, verified_world_ids: Sequence[str]
+        self, receipt_id: str, verified_world_ids: Sequence[str], *, replace: bool = False
     ) -> RestoreReceipt:
-        """Record parent confirmation that restored worlds opened cleanly in-game."""
+        """Record parent confirmation that restored worlds opened cleanly in-game.
+
+        By default IDs are merged into existing confirmations; ``replace=True`` makes them
+        the complete confirmed set (allowing a mistaken confirmation to be withdrawn).
+        """
         self.consent.require_consent()
+        if not replace and not verified_world_ids:
+            raise ValueError("At least one world_id is required to confirm in-game load")
         receipt = self.get_restore_receipt(receipt_id)
         allowed = set(receipt.world_ids)
         unknown = [wid for wid in verified_world_ids if wid not in allowed]
@@ -320,7 +331,8 @@ class VaultStore:
             raise WorldChestError(
                 f"Unknown world ID(s) for receipt {receipt_id}: {', '.join(unknown)}"
             )
-        merged = tuple(sorted(set(receipt.verified_world_ids) | set(verified_world_ids)))
+        base = set() if replace else set(receipt.verified_world_ids)
+        merged = tuple(sorted(base | set(verified_world_ids)))
         updated = RestoreReceipt(
             receipt_id=receipt.receipt_id,
             restored_at=receipt.restored_at,

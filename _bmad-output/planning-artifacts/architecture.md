@@ -119,7 +119,7 @@ Non-goals for v0.1.0: CombSmith-hosted cloud storage, user accounts/billing, And
 - **Status:** Accepted (`2026-12-25`)
 - **Context:** A local HTTP companion exposes filesystem and `adb` actions to the browser. Without strict controls, malicious websites visited in the same browser could mount CSRF or DNS-rebinding attacks against `localhost`, or clickjack the UI.
 - **Decision:** Implement `web/server.py` over stdlib `http.server.ThreadingHTTPServer` with mandatory hardening:
-  1. **Loopback bind only:** Bind strictly to `127.0.0.1` (default port ephemeral or configured local port; refuse non-loopback bind addresses unless explicitly disallowed — v0.1.0 rejects `0.0.0.0` / LAN IPs).
+  1. **Loopback bind only:** Bind strictly to `127.0.0.1` (or `localhost`; non-loopback and IPv6 bind addresses are refused — v0.1.0 rejects `0.0.0.0` / `::1` / LAN IPs).
   2. **Per-process CSRF token:** Generate a 32-byte CSPRNG token (`secrets.token_urlsafe(32)`) per server process, embed it in the rendered HTML bootstrap / meta tag on `GET /`, and require exact constant-time match (`hmac.compare_digest`) via `X-WorldChest-Token` on all mutating endpoints (`POST`).
   3. **Strict `Host` and `Origin` validation:** Allow only `127.0.0.1:<port>` (and `localhost:<port>` matching the bound port) in `Host`, rejecting unknown hosts (blocks DNS rebinding) and rejecting cross-origin `Origin` headers on mutating requests (`403 Forbidden`).
   4. **Security response headers on every response:**
@@ -500,11 +500,11 @@ Standard error envelope: `{ "error": "<plain_language_message>", "error_type": "
 | `POST` | `/api/backup` | Yes | Execute filtered content-addressed backup into vault and return new snapshot manifest summary | `{ "source_kind": "folder"\|"adb", "source_path_or_serial": "...", "note": "", "include_media": false, "source_version": [26,70,0,0,0] }` | `200` `{ snapshot }`; `403` no consent; `400` invalid source |
 | `GET` | `/api/snapshots` | No | List vault snapshots newest-first with world counts, byte totals, and dedup metrics | — | `200` `{ snapshots: [...] }` |
 | `POST` | `/api/snapshots/{id}/verify` | Yes | Re-read and verify SHA-256 + MD5 of every blob referenced by snapshot `{id}` | — | `200` `{ snapshot_id, ok, errors }`; `404` missing snapshot |
-| `POST` | `/api/mcworld/import` | Yes | Import a single `.mcworld` file (raw `application/octet-stream` or JSON `archive_base64`) into a new snapshot using hardened ZIP checks | Raw bytes (`?filename=&world_id=&note=`) or `{ "filename", "archive_base64", "world_id", "note" }` | `200` `{ snapshot }`; `400` unsafe archive / zip bomb; `403` no consent |
+| `POST` | `/api/mcworld/import` | Yes | Import a single `.mcworld` file (raw `application/octet-stream` or JSON `archive_base64`) into a new snapshot using hardened ZIP checks | Raw bytes (`?filename=&world_id=&note=`) or `{ "filename", "archive_base64", "world_id", "note" }` | `200` `{ snapshot }`; `422` unsafe archive / zip bomb / invalid payload; `403` no consent |
 | `GET` | `/api/snapshots/{id}/worlds/{world_id}/mcworld` | No | Stream a single world from snapshot `{id}` as a sanitized `.mcworld` ZIP download | Path params `id`, `world_id` (URL-encoded for leading `-` / `=`) | `200 application/octet-stream` (`Content-Disposition: attachment`); `404` missing |
 | `POST` | `/api/restore` | Yes | Non-destructively restore or rewind selected worlds (or full snapshot) with `MinimumCompatibleClientVersion` guard and receipt creation | `{ "snapshot_id": "...", "target_kind": "folder"\|"adb", "target_path_or_serial": "...", "world_ids": [...], "target_version": [26,70,0,0,0], "allow_version_override": false }` | `200` `{ receipt }`; `409` incompatible downgrade without override; `403` no consent |
 | `GET` | `/api/receipts` | No | List all restore/rewind verification receipts and `verified_world_ids` | — | `200` `{ receipts: [...] }` |
-| `POST` | `/api/receipts/{id}/confirm-load` | Yes | Record parent confirmation of restored worlds that opened in-game without crashing | `{ "verified_world_ids": ["..."] }` | `200` `{ receipt }`; `404` missing receipt; `422`/`400` invalid world IDs |
+| `POST` | `/api/receipts/{id}/confirm-load` | Yes | Record parent confirmation of restored worlds that opened in-game without crashing | `{ "verified_world_ids": ["..."], "replace": false }` (optional `"replace": true` replaces saved set) | `200` `{ receipt }`; `404` missing receipt; `422`/`400` invalid world IDs |
 
 ---
 
