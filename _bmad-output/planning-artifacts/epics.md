@@ -107,9 +107,9 @@ As a parent and legal stakeholder, I want one deterministic filter module exclud
 **Technical Notes:** `src/worldchest/domain/filter.py`.
 
 **Acceptance Criteria:**
-- **Given** paths matching `ud*.dat` (case-insensitive basename), `minecraftpe/...`, `archive.zip`, or `db/LOCK`, **When** classified by `classify_world_file(rel_path, opt_ins)`, **Then** decision is `skip` with reason `crash_risk`.
-- **Given** paths inside `resource_packs/`, `behavior_packs/`, `skin_packs/`, `world_templates/`, `premium_cache/`, `persona/`, `treatments/`, or matching `*.ent`, **When** classified, **Then** decision is `skip` with reason `proprietary_eula` regardless of opt-in flags.
-- **Given** paths inside `Screenshots/` or `custom_skins/`, **When** `opt_ins` defaults are `False`, **Then** decision is `skip` (`opt_in_excluded`); **When** corresponding opt-in flag is `True`, **Then** decision is `include`.
+- **Given** paths matching `ud*.dat` (case-insensitive basename), `minecraftpe/...`, `archive.zip`, or `db/LOCK`, **When** classified by `filter.py`, **Then** decision is excluded with category `crash_account_file`, `crash_settings_dir`, `excluded_archive`, or `excluded_lock_file`.
+- **Given** paths inside `resource_packs/`, `behavior_packs/`, `skin_packs/`, `world_templates/`, `premium_cache/`, `persona/`, `treatments/`, or matching `*.ent`, **When** classified, **Then** decision is excluded with category `excluded_mojang_asset` or `excluded_entitlement` regardless of `include_media` flags.
+- **Given** paths inside `Screenshots/` or `custom_skins/`, **When** `include_media` is `False` (default), **Then** decision is excluded with its media category; **When** `include_media` is `True`, **Then** decision is included.
 - **Given** user world files (`level.dat`, `level.dat_old`, `levelname.txt`, `world_icon.jpeg`, `db/000005.ldb`, `db/CURRENT`, `db/MANIFEST-000001`), **When** classified, **Then** decision is `include`.
 - **Given** traversal/unsafe paths (`../secret`, `/abs/path`, `C:\win\file`, NUL byte, empty), **When** classified, **Then** `UnsafePathError` is raised.
 
@@ -154,7 +154,7 @@ As a parent keeping multiple save versions, I want immutable snapshot manifests 
 
 **Acceptance Criteria:**
 - **Given** two successive backups of a multi-world library where only one small `*.log` file changed and immutable `*.ldb` files stayed identical, **When** manifests are written under `snapshots/<id>.json`, **Then** Snapshot 2 records `newly_stored_bytes < total_bytes`, `deduplicated_bytes > 0`, optional human `note`, and every file entry contains both 64-hex `content_hash` (SHA-256) and 32-hex `md5_digest` (computed with `usedforsecurity=False`).
-- **Given** `list_snapshots()` is called, **When** multiple snapshots exist, **Then** they are returned sorted newest-first with stats and skipped summaries matching `snapshot.v1.json`.
+- **Given** `list_snapshots()` is called, **When** multiple snapshots exist, **Then** they are returned sorted newest-first with byte totals and dedup metrics (`total_bytes`, `newly_stored_bytes`, `deduplicated_bytes`) matching `snapshot.v1.json`.
 - **Given** an existing snapshot ID already exists, **When** saving a snapshot with that duplicate ID, **Then** an error is raised instead of silently overwriting history.
 
 **Verification:** `tests/unit/test_vault_store.py`.

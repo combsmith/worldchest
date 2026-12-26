@@ -67,7 +67,7 @@ Non-goals for v0.1.0: CombSmith-hosted cloud storage, user accounts/billing, And
   - **Opt-in (default off, parent toggles explicitly):** `Screenshots/` and `custom_skins/`.
   - **Included (user save data):** `level.dat`, `level.dat_old`, `levelname.txt`, `world_icon.jpeg`, `world_behavior_packs.json`, `world_resource_packs.json` (lightweight user world-save reference metadata only; pack directories themselves are always excluded), and `db/` contents except `db/LOCK` (e.g., `*.ldb`, `*.log`, `CURRENT`, `MANIFEST-*`).
   - **Path normalization & safety:** Reject empty paths, NUL bytes, Windows drive prefixes, absolute paths, and `..` traversal segments prior to rule matching; normalize separators to POSIX `/`.
-- **Consequences:** Single source of truth guarantees EULA safety and crash-free restores across all adapters. Parents receive transparent skipped-file counts grouped by reason (`crash_risk`, `proprietary_eula`, `opt_in_excluded`).
+- **Consequences:** Single source of truth guarantees EULA safety and crash-free restores across all adapters. Each filter decision carries a structured category/reason (e.g., `crash_account_file`, `crash_settings_dir`, `excluded_archive`, `excluded_entitlement`, `excluded_mojang_asset`, `excluded_lock_file`, `unrecognized_path`) without bloating `snapshots/<id>.json`.
 - **Alternatives Considered:** Adapter-specific exclude lists (rejected: drift risks accidentally backing up `*.ent` or restoring `db/LOCK`).
 
 ### ADR-004: Pure-Python Bedrock Little-Endian `level.dat` NBT Parser & Compatibility Guard

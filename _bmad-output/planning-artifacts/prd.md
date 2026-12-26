@@ -234,8 +234,9 @@ All CLI banners/help/version output, Parent Web UI pages, generated reports/rece
 ### `FR-07` — Whole-Library & Selective-World Versioned Snapshots
 - Supports creating a snapshot of either the entire Library or a chosen subset of World IDs, with an
   optional human-readable `--note`.
-- Writes an immutable JSON snapshot manifest referencing each file's relative path, size, SHA-256,
-  MD5, parsed `level.dat` metadata, and skipped-category counts.
+- Writes an immutable JSON snapshot manifest referencing each included file's relative path, size,
+  SHA-256, MD5, and parsed `level.dat` metadata (skipped-category counts are computed by the filter
+  engine during classification and are not persisted inside `snapshots/<id>.json`).
 - Prints/returns a deduplication savings report: logical bytes in snapshot, physical new bytes
   written, reused bytes/percentage, and world count.
 
