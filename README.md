@@ -1,36 +1,85 @@
 # WorldChest
 
-Automatic backup, sync, restore and versioning for Minecraft Bedrock worlds, so
-a kid's worlds survive a new phone, a cracked screen or a bad update, and can be
-rewound to an earlier save without any technical work.
+Local-first backup, restore, and version history for Minecraft Bedrock worlds, so
+a kid's worlds survive a new phone, a cracked screen, or a bad update, and can
+be rewound to an earlier save on parent-owned storage.
 
 > NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG
 > OR MICROSOFT. "Minecraft" is used only as a secondary title, never in the
-> brand, domain, handles or packages, per the Minecraft Usage Guidelines.
+> brand, domain, handles, or package names, per the Minecraft Usage Guidelines.
 
-**Status:** pre-code, graduated from the incubator. The brainstorm, market
-research, decision brief, opportunity–solution tree and PRD live in
-[`_bmad-output/planning-artifacts/`](./_bmad-output/planning-artifacts/) (seeded
-from [combsmith/incubator discussion #5](https://github.com/combsmith/incubator/discussions/5);
-working name BlockVault; brand decision 2026-10-19: WorldChest; canonical domain
-[worldchest.combsmith.com](https://worldchest.combsmith.com/) standardized 2026-12-23).
-The brief's recommendation is to buy evidence first; the PRD scopes that work.
-The stack is not chosen yet; CI runs the org baseline checks until it is.
+**Status:** MVP `v0.1.0` (`STACK=backend-python`, Python 3.12+, zero external runtime dependencies).
+Published by **CombSmith LLC** (`support@combsmith.com`) at
+[worldchest.combsmith.com](https://worldchest.combsmith.com/).
+Planning artifacts (brainstorm, market research, decision brief, OST, and PRD) live in
+[`_bmad-output/planning-artifacts/`](./_bmad-output/planning-artifacts/), and
+validation evidence lives in [`_bmad-output/evidence/`](./_bmad-output/evidence/)
+(seeded from [combsmith/incubator discussion #5](https://github.com/combsmith/incubator/discussions/5)).
 
-## What it will do
+## Features
 
-- **Backup** a device's whole local world library to the cloud, integrity-verified.
-- **Restore** every world onto a new device with no cables and no corruption
-  (the naive Smart Switch path crashes the game; the in-scope file set is known).
-- **Version** saves so a player can rewind.
-- **Tiered device access:** `.mcworld` share-sheet baseline for everyone, Shizuku
-  (ADB, no root) power mode for automatic full-library backup, a desktop companion
-  for big migrations, and the official Mojang API as the long-term goal.
+- **Local-first vault:** content-addressed backup storage owned entirely by the parent on local disk (`.worldchest-vault/` or `WORLDCHEST_VAULT`).
+- **LevelDB `.ldb` deduplication:** shares immutable `.ldb` chunks across snapshots so repeated backups stay fast and compact.
+- **Crash-safe Include/Skip filter:** excludes transient/locked files that break naive file-copy migrations.
+- **`level.dat` `MinimumCompatibleClientVersion` guard:** warns before restoring worlds whose saved client version is incompatible with the target device.
+- **Android 14/15 `fuse-bpf` `ext_data_rw` restore:** supports safe ADB restore paths compatible with scoped Android storage permissions.
+- **`.mcworld` import/export:** portable archive backup and restore with Zip-Slip path validation.
+- **Parent Web Companion UI:** localhost (`127.0.0.1`) dashboard served by `worldchest serve` with CSRF protection for reviewing worlds, snapshots, and restores.
+
+## Installation
+
+Requires Python 3.12+.
+
+```bash
+python3.12 -m venv .venv
+.venv/bin/pip install -e ".[dev]"
+```
+
+## CLI Quickstart
+
+```bash
+# Inspect available commands
+.venv/bin/worldchest --help
+
+# Initialize the local vault and record adult parent/guardian consent
+.venv/bin/worldchest init
+.venv/bin/worldchest consent --adult --guardian "Parent"
+
+# Back up a local com.mojang folder (or --adb <serial>) into the vault
+.venv/bin/worldchest backup --folder /path/to/com.mojang
+
+# List stored snapshots
+.venv/bin/worldchest snapshots
+
+# Verify snapshot blob integrity
+.venv/bin/worldchest verify --snapshot <snapshot-id>
+
+# Restore a snapshot (add --world-id <id> to rewind selectively while keeping sibling worlds)
+.venv/bin/worldchest restore --snapshot <snapshot-id> --folder /path/to/destination
+
+# Confirm restored worlds opened cleanly in-game
+.venv/bin/worldchest confirm-load --receipt <receipt-id> --world-id <world-id>
+```
+
+Set `WORLDCHEST_VAULT` to choose a custom vault directory, or `ADB_PATH` to specify a custom `adb` binary when working with Android devices.
+
+## Parent Web Companion UI
+
+Start the local web interface:
+
+```bash
+.venv/bin/worldchest serve
+```
+
+The server binds exclusively to `127.0.0.1` so world data stays on the parent's machine, and enforces CSRF tokens on state-changing requests.
+
+## Privacy (COPPA / GDPR-K)
+
+WorldChest `v0.1.0` is strictly local-first and parent-owned: no cloud backend, no telemetry, and no transmission of player worlds or minor personal data off the parent's device. Any future cloud-storage tier requires parent-consent flows and minor-data handling safeguards before storing user content.
 
 ## Working here
 
-Read [`AGENTS.md`](./AGENTS.md) first. Frameworks such as BMAD are vendored from
-`combsmith/.github-private` or `software-factory`, never installed per repo.
+Read [`AGENTS.md`](./AGENTS.md) first for development standards, testing requirements (`>= 90%` branch coverage), and security rules. Frameworks such as BMAD are vendored from `combsmith/.github-private` or `software-factory`, never installed per repo.
 
 ---
 

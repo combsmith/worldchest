@@ -1,0 +1,577 @@
+"""Loopback-only HTTP server and REST API for the WorldChest Parent Companion UI."""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import json
+import re
+import secrets
+import socket
+import tempfile
+from collections.abc import Callable, Mapping
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from socketserver import TCPServer
+from urllib.parse import parse_qs, unquote, urlsplit
+
+from worldchest.app.service import WorldChestService
+from worldchest.brand import OFFICIAL_DISCLAIMER
+from worldchest.domain.models import (
+    BedrockVersion,
+    ConsentRequiredError,
+    DeviceAccessError,
+    IntegrityMismatchError,
+    SnapshotNotFoundError,
+    UnsafeArchiveError,
+    VersionIncompatibleError,
+    WorldChestError,
+)
+from worldchest.web.ui import render_dashboard_html
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_MAX_BODY_BYTES = 128 * 1024 * 1024
+_CSP_HEADER = (
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+    "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+    "base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+)
+_SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._\-]")
+_CSRF_HEADER = "X-WorldChest-Token"
+
+_VERIFY_ROUTE_RE = re.compile(r"^/api/snapshots/([^/]+)/verify$")
+_CONFIRM_LOAD_ROUTE_RE = re.compile(r"^/api/receipts/([^/]+)/confirm-load$")
+_MCWORLD_EXPORT_ROUTE_RE = re.compile(r"^/api/snapshots/([^/]+)/worlds/([^/]+)/mcworld$")
+
+
+class _PayloadTooLargeError(Exception):
+    """Raised when an HTTP request body exceeds _MAX_BODY_BYTES."""
+
+
+class WorldChestHTTPServer(ThreadingHTTPServer):
+    """Threaded loopback HTTP server carrying WorldChestService and CSRF token."""
+
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        service: WorldChestService,
+        csrf_token: str,
+    ) -> None:
+        self.service = service
+        self.csrf_token = csrf_token
+        super().__init__(server_address, WorldChestRequestHandler)
+
+    def server_bind(self) -> None:
+        """Bind loopback socket directly without blocking on reverse DNS via getfqdn."""
+        TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = int(port)
+
+
+class _IPv6WorldChestHTTPServer(WorldChestHTTPServer):
+    address_family = socket.AF_INET6
+
+
+def _validate_loopback_host(host: str) -> str:
+    normalized = host.strip().lower()
+    if normalized not in _LOOPBACK_HOSTS:
+        raise ValueError(f"WorldChest web server must bind to a loopback host only, got {host!r}")
+    return normalized
+
+
+def _is_allowed_origin(origin: str, port: int) -> bool:
+    try:
+        parsed = urlsplit(origin)
+        origin_port = parsed.port
+    except ValueError:
+        return False
+    hostname = (parsed.hostname or "").lower()
+    return (
+        parsed.scheme == "http"
+        and hostname in _LOOPBACK_HOSTS
+        and origin_port == port
+        and parsed.path == ""
+        and parsed.query == ""
+        and parsed.fragment == ""
+        and parsed.username is None
+        and parsed.password is None
+    )
+
+
+def _decode_path_segment(raw_segment: str, label: str) -> str:
+    decoded = unquote(raw_segment)
+    if not decoded or "/" in decoded or "\\" in decoded or "\x00" in decoded:
+        raise UnsafeArchiveError(f"Invalid {label} in request path: {raw_segment!r}")
+    return decoded
+
+
+def _safe_download_filename(world_id: str) -> str:
+    cleaned = _SAFE_FILENAME_RE.sub("_", world_id).strip("._") or "world"
+    return f"{cleaned}.mcworld"
+
+
+def _error_status(exc: Exception) -> HTTPStatus:
+    if isinstance(exc, ConsentRequiredError):
+        return HTTPStatus.FORBIDDEN
+    if isinstance(exc, VersionIncompatibleError):
+        return HTTPStatus.CONFLICT
+    if isinstance(exc, (IntegrityMismatchError, UnsafeArchiveError, ValueError)):
+        return HTTPStatus.UNPROCESSABLE_ENTITY
+    if isinstance(exc, SnapshotNotFoundError):
+        return HTTPStatus.NOT_FOUND
+    if isinstance(exc, DeviceAccessError):
+        return HTTPStatus.BAD_GATEWAY
+    if isinstance(exc, WorldChestError):
+        return HTTPStatus.BAD_REQUEST
+    return HTTPStatus.INTERNAL_SERVER_ERROR
+
+
+def _parse_json_object(raw_body: bytes) -> dict[str, object]:
+    if not raw_body:
+        return {}
+    try:
+        text = raw_body.decode("utf-8")
+        decoded: object = json.loads(text)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Invalid JSON request body: {exc}") from exc
+    if not isinstance(decoded, dict):
+        raise ValueError("JSON request body must be an object")
+    return decoded
+
+
+def _require_str(payload: Mapping[str, object], key: str, *, allow_empty: bool = False) -> str:
+    value = payload.get(key)
+    if not isinstance(value, str):
+        raise ValueError(f"Field '{key}' must be a string")
+    if not allow_empty and not value.strip():
+        raise ValueError(f"Field '{key}' must not be empty")
+    return value
+
+
+def _optional_str(payload: Mapping[str, object], key: str) -> str | None:
+    value = payload.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"Field '{key}' must be a string or null")
+    return value
+
+
+def _optional_bool(payload: Mapping[str, object], key: str, *, default: bool = False) -> bool:
+    value = payload.get(key)
+    if value is None:
+        return default
+    if not isinstance(value, bool):
+        raise ValueError(f"Field '{key}' must be a boolean")
+    return value
+
+
+def _require_str_list(payload: Mapping[str, object], key: str) -> list[str]:
+    value = payload.get(key)
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ValueError(f"Field '{key}' must be a list of strings")
+    return list(value)
+
+
+def _optional_str_list(payload: Mapping[str, object], key: str) -> list[str] | None:
+    value = payload.get(key)
+    if value is None:
+        return None
+    items = _require_str_list(payload, key)
+    if not items:
+        raise ValueError(f"Field '{key}' must not be empty when specified")
+    return items
+
+
+def _first_query_param(query: Mapping[str, list[str]], key: str) -> str | None:
+    values = query.get(key)
+    if not values:
+        return None
+    cleaned = values[0].strip()
+    return cleaned or None
+
+
+def _decode_base64_archive(raw_b64: str) -> bytes:
+    try:
+        decoded = base64.b64decode(raw_b64, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError(f"Field 'archive_base64' is not valid base64: {exc}") from exc
+    if not decoded:
+        raise ValueError("Uploaded .mcworld archive must not be empty")
+    return decoded
+
+
+class WorldChestRequestHandler(BaseHTTPRequestHandler):
+    """HTTP request handler enforcing CSRF, Origin, CSP, and payload limits."""
+
+    protocol_version = "HTTP/1.1"
+    timeout = 30.0
+
+    @property
+    def _wc_server(self) -> WorldChestHTTPServer:
+        if not isinstance(self.server, WorldChestHTTPServer):
+            raise TypeError("Unexpected HTTP server type for WorldChestRequestHandler")
+        return self.server
+
+    def log_message(self, format: str, *args: object) -> None:
+        """Suppress default stderr access logging to avoid leaking local identifiers."""
+        _ = (format, args)
+
+    def _apply_security_headers(self) -> None:
+        self.send_header("Content-Security-Policy", _CSP_HEADER)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+
+    def _send_bytes(
+        self,
+        status: HTTPStatus,
+        body: bytes,
+        content_type: str,
+        extra_headers: Mapping[str, str] | None = None,
+    ) -> None:
+        self.send_response(int(status))
+        self._apply_security_headers()
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        if extra_headers:
+            for key, value in extra_headers.items():
+                self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_json(self, status: HTTPStatus, payload: Mapping[str, object]) -> None:
+        body_dict = dict(payload)
+        body_dict["disclaimer"] = OFFICIAL_DISCLAIMER
+        encoded = json.dumps(body_dict).encode("utf-8")
+        self._send_bytes(status, encoded, "application/json; charset=utf-8")
+
+    def _send_error_json(self, status: HTTPStatus, message: str, error_type: str) -> None:
+        self._send_json(
+            status,
+            {"error": message, "error_type": error_type},
+        )
+
+    def _read_request_body(self) -> bytes:
+        transfer_encoding = self.headers.get("Transfer-Encoding")
+        if transfer_encoding and transfer_encoding.strip().lower() != "identity":
+            raise ValueError("Unsupported Transfer-Encoding; send a Content-Length header")
+        raw_len = self.headers.get("Content-Length")
+        if raw_len is None:
+            return b""
+        try:
+            length = int(raw_len.strip())
+        except ValueError as exc:
+            raise ValueError(f"Invalid Content-Length header: {raw_len!r}") from exc
+        if length < 0:
+            raise ValueError(f"Negative Content-Length header: {length}")
+        if length > _MAX_BODY_BYTES:
+            raise _PayloadTooLargeError(
+                f"Request body exceeds maximum size of {_MAX_BODY_BYTES} bytes"
+            )
+        if length == 0:
+            return b""
+        data = self.rfile.read(length)
+        if len(data) != length:
+            raise ValueError("Truncated HTTP request body")
+        return data
+
+    def _check_host_security(self) -> bool:
+        host_headers = self.headers.get_all("Host") or []
+        if len(host_headers) != 1 or "," in host_headers[0]:
+            self._send_error_json(
+                HTTPStatus.FORBIDDEN,
+                "Forbidden Host header: localhost requests only.",
+                "HostRejected",
+            )
+            return False
+        bound_port = int(self._wc_server.server_address[1])
+        allowed = {
+            "127.0.0.1",
+            f"127.0.0.1:{bound_port}",
+            "localhost",
+            f"localhost:{bound_port}",
+            "[::1]",
+            f"[::1]:{bound_port}",
+        }
+        if host_headers[0].strip().lower() not in allowed:
+            self._send_error_json(
+                HTTPStatus.FORBIDDEN,
+                "Forbidden Host header: localhost requests only.",
+                "HostRejected",
+            )
+            return False
+        return True
+
+    def _check_post_security(self) -> bool:
+        origin = self.headers.get("Origin")
+        bound_port = int(self._wc_server.server_address[1])
+        if origin is not None and not _is_allowed_origin(origin, bound_port):
+            self._send_error_json(
+                HTTPStatus.FORBIDDEN,
+                "Cross-origin POST requests are rejected.",
+                "OriginRejected",
+            )
+            return False
+
+        provided_token = self.headers.get(_CSRF_HEADER, "")
+        expected_token = self._wc_server.csrf_token
+        if not provided_token or not secrets.compare_digest(
+            provided_token.encode("utf-8"),
+            expected_token.encode("utf-8"),
+        ):
+            self._send_error_json(
+                HTTPStatus.FORBIDDEN,
+                f"Missing or invalid {_CSRF_HEADER} CSRF token.",
+                "CsrfValidationError",
+            )
+            return False
+        return True
+
+    def _run_safely(self, handler: Callable[[], None]) -> None:
+        try:
+            handler()
+        except _PayloadTooLargeError as exc:
+            self._send_error_json(
+                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                str(exc),
+                "PayloadTooLargeError",
+            )
+        except WorldChestError as exc:
+            self._send_error_json(_error_status(exc), str(exc), type(exc).__name__)
+        except ValueError as exc:
+            self._send_error_json(HTTPStatus.UNPROCESSABLE_ENTITY, str(exc), "ValueError")
+
+    def do_GET(self) -> None:
+        """Validate Host header and route GET requests for dashboard HTML and API reads."""
+        if not self._check_host_security():
+            return
+        parsed = urlsplit(self.path)
+        query = parse_qs(parsed.query)
+        self._run_safely(lambda: self._dispatch_get(parsed.path, query))
+
+    def do_POST(self) -> None:
+        """Validate Host, Origin, and CSRF token before dispatching POST API requests."""
+        if not self._check_host_security():
+            return
+        if not self._check_post_security():
+            return
+        parsed = urlsplit(self.path)
+        query = parse_qs(parsed.query)
+        self._run_safely(lambda: self._dispatch_post(parsed.path, query))
+
+    def _dispatch_get(self, path: str, query: Mapping[str, list[str]]) -> None:
+        if path == "/":
+            html_bytes = render_dashboard_html(self._wc_server.csrf_token).encode("utf-8")
+            self._send_bytes(HTTPStatus.OK, html_bytes, "text/html; charset=utf-8")
+            return
+        if path == "/api/status":
+            self._send_json(HTTPStatus.OK, self._wc_server.service.get_status())
+            return
+        if path == "/api/adb/doctor":
+            serial = _first_query_param(query, "serial")
+            diagnoses = self._wc_server.service.diagnose_adb(serial=serial)
+            self._send_json(HTTPStatus.OK, {"devices": [item.to_dict() for item in diagnoses]})
+            return
+        if path == "/api/snapshots":
+            snapshots = self._wc_server.service.list_snapshots()
+            self._send_json(HTTPStatus.OK, {"snapshots": [item.to_dict() for item in snapshots]})
+            return
+        if path == "/api/receipts":
+            receipts = self._wc_server.service.list_receipts()
+            self._send_json(HTTPStatus.OK, {"receipts": [item.to_dict() for item in receipts]})
+            return
+        export_match = _MCWORLD_EXPORT_ROUTE_RE.match(path)
+        if export_match is not None:
+            snapshot_id = _decode_path_segment(export_match.group(1), "snapshot_id")
+            world_id = _decode_path_segment(export_match.group(2), "world_id")
+            self._handle_mcworld_export(snapshot_id, world_id)
+            return
+        self._send_error_json(HTTPStatus.NOT_FOUND, f"Route not found: {path}", "NotFound")
+
+    def _dispatch_post(self, path: str, query: Mapping[str, list[str]]) -> None:
+        exact_handlers: dict[str, Callable[[], None]] = {
+            "/api/consent": self._handle_consent,
+            "/api/adb/pair": self._handle_adb_pair,
+            "/api/scan": self._handle_scan,
+            "/api/backup": self._handle_backup,
+            "/api/restore": self._handle_restore,
+        }
+        if path == "/api/mcworld/import":
+            self._handle_mcworld_import(query)
+            return
+        exact_handler = exact_handlers.get(path)
+        if exact_handler is not None:
+            exact_handler()
+            return
+        verify_match = _VERIFY_ROUTE_RE.match(path)
+        if verify_match is not None:
+            snapshot_id = _decode_path_segment(verify_match.group(1), "snapshot_id")
+            self._handle_verify_snapshot(snapshot_id)
+            return
+        confirm_match = _CONFIRM_LOAD_ROUTE_RE.match(path)
+        if confirm_match is not None:
+            receipt_id = _decode_path_segment(confirm_match.group(1), "receipt_id")
+            self._handle_confirm_load(receipt_id)
+            return
+        self._send_error_json(HTTPStatus.NOT_FOUND, f"Route not found: {path}", "NotFound")
+
+    def _handle_consent(self) -> None:
+        payload = _parse_json_object(self._read_request_body())
+        if _optional_bool(payload, "revoke", default=False):
+            self._wc_server.service.revoke_consent()
+            self._send_json(HTTPStatus.OK, {"revoked": True, "consent": None})
+            return
+        confirmed = _optional_bool(payload, "guardian_confirmed_adult", default=False)
+        label = _optional_str(payload, "guardian_label") or ""
+        record = self._wc_server.service.grant_consent(
+            guardian_confirmed_adult=confirmed,
+            guardian_label=label,
+        )
+        self._send_json(HTTPStatus.OK, {"revoked": False, "consent": record.to_dict()})
+
+    def _handle_adb_pair(self) -> None:
+        payload = _parse_json_object(self._read_request_body())
+        host_port = _require_str(payload, "host_port")
+        pairing_code = _require_str(payload, "pairing_code")
+        connect_host_port = _optional_str(payload, "connect_host_port")
+        result = self._wc_server.service.pair_adb_wireless(
+            host_port,
+            pairing_code,
+            connect_host_port=connect_host_port,
+        )
+        self._send_json(HTTPStatus.OK, result)
+
+    def _handle_scan(self) -> None:
+        payload = _parse_json_object(self._read_request_body())
+        source_kind = _require_str(payload, "source_kind")
+        source_target = _require_str(payload, "source_path_or_serial")
+        result = self._wc_server.service.scan_source(
+            source_kind=source_kind,
+            source_path_or_serial=source_target,
+        )
+        self._send_json(HTTPStatus.OK, result)
+
+    def _handle_backup(self) -> None:
+        payload = _parse_json_object(self._read_request_body())
+        source_kind = _require_str(payload, "source_kind")
+        source_target = _require_str(payload, "source_path_or_serial")
+        note = _optional_str(payload, "note") or ""
+        include_media = _optional_bool(payload, "include_media", default=False)
+        source_version = BedrockVersion.from_optional_raw(payload.get("source_version"))
+
+        if source_kind == "folder":
+            manifest = self._wc_server.service.backup_from_folder(
+                Path(source_target),
+                note=note,
+                include_media=include_media,
+                source_version=source_version,
+            )
+        elif source_kind == "adb":
+            manifest = self._wc_server.service.backup_from_adb(
+                source_target,
+                note=note,
+                include_media=include_media,
+            )
+        else:
+            raise WorldChestError(f"Unsupported backup source kind: {source_kind!r}")
+        self._send_json(HTTPStatus.OK, {"snapshot": manifest.to_dict()})
+
+    def _handle_verify_snapshot(self, snapshot_id: str) -> None:
+        _ = self._read_request_body()
+        errors = self._wc_server.service.verify_snapshot(snapshot_id)
+        self._send_json(
+            HTTPStatus.OK,
+            {"snapshot_id": snapshot_id, "ok": len(errors) == 0, "errors": errors},
+        )
+
+    def _handle_mcworld_import(self, query: Mapping[str, list[str]]) -> None:
+        raw_content_type = self.headers.get("Content-Type", "")
+        media_type = raw_content_type.split(";", 1)[0].strip().lower()
+        body = self._read_request_body()
+        if media_type == "application/octet-stream":
+            if not body:
+                raise ValueError("Uploaded .mcworld archive must not be empty")
+            archive_bytes = body
+            filename = _first_query_param(query, "filename") or "upload.mcworld"
+            world_id = _first_query_param(query, "world_id")
+            note = _first_query_param(query, "note") or ""
+        else:
+            payload = _parse_json_object(body)
+            filename = _optional_str(payload, "filename") or "upload.mcworld"
+            archive_bytes = _decode_base64_archive(_require_str(payload, "archive_base64"))
+            world_id = _optional_str(payload, "world_id")
+            note = _optional_str(payload, "note") or ""
+
+        manifest = self._wc_server.service.import_mcworld_bytes(
+            archive_bytes,
+            filename=filename,
+            world_id=world_id,
+            note=note,
+        )
+        self._send_json(HTTPStatus.OK, {"snapshot": manifest.to_dict()})
+
+    def _handle_mcworld_export(self, snapshot_id: str, world_id: str) -> None:
+        with tempfile.TemporaryDirectory(prefix="worldchest-export-") as tmp_dir:
+            output_path = Path(tmp_dir) / _safe_download_filename(world_id)
+            exported_path = self._wc_server.service.export_mcworld(
+                snapshot_id, world_id, output_path
+            )
+            archive_bytes = exported_path.read_bytes()
+        disposition = f'attachment; filename="{_safe_download_filename(world_id)}"'
+        self._send_bytes(
+            HTTPStatus.OK,
+            archive_bytes,
+            "application/octet-stream",
+            extra_headers={"Content-Disposition": disposition},
+        )
+
+    def _handle_restore(self) -> None:
+        payload = _parse_json_object(self._read_request_body())
+        snapshot_id = _require_str(payload, "snapshot_id")
+        target_kind = _require_str(payload, "target_kind")
+        target_path = _require_str(payload, "target_path_or_serial")
+        world_ids = _optional_str_list(payload, "world_ids")
+        target_version = BedrockVersion.from_optional_raw(payload.get("target_version"))
+        allow_override = _optional_bool(payload, "allow_version_override", default=False)
+        receipt = self._wc_server.service.restore_snapshot(
+            snapshot_id,
+            target_kind=target_kind,
+            target_path_or_serial=target_path,
+            world_ids=world_ids,
+            target_version=target_version,
+            allow_version_override=allow_override,
+        )
+        self._send_json(HTTPStatus.OK, {"receipt": receipt.to_dict()})
+
+    def _handle_confirm_load(self, receipt_id: str) -> None:
+        payload = _parse_json_object(self._read_request_body())
+        verified_world_ids = _require_str_list(payload, "verified_world_ids")
+        receipt = self._wc_server.service.confirm_in_game_load(receipt_id, verified_world_ids)
+        self._send_json(HTTPStatus.OK, {"receipt": receipt.to_dict()})
+
+
+def create_server(
+    service: WorldChestService,
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    *,
+    csrf_token: str | None = None,
+) -> tuple[ThreadingHTTPServer, str]:
+    """Create a loopback-locked ThreadingHTTPServer and return (server, csrf_token)."""
+    validated_host = _validate_loopback_host(host)
+    if csrf_token is None:
+        token = secrets.token_urlsafe(32)
+    else:
+        if not csrf_token.strip():
+            raise ValueError("CSRF token must not be empty")
+        token = csrf_token
+    server_cls = _IPv6WorldChestHTTPServer if validated_host == "::1" else WorldChestHTTPServer
+    server = server_cls((validated_host, port), service, token)
+    return server, token
