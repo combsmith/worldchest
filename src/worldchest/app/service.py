@@ -25,6 +25,7 @@ from worldchest.brand import (
     SECONDARY_TAGLINE,
     SUPPORT_EMAIL,
 )
+from worldchest.domain.audit import audit_world_library
 from worldchest.domain.compatibility import (
     CompatibilityReport,
     UnreadableWorldDir,
@@ -33,6 +34,7 @@ from worldchest.domain.compatibility import (
     find_prunable_worlds,
     is_blank_world_title,
 )
+from worldchest.domain.diff import SnapshotDiffReport, diff_snapshots
 from worldchest.domain.models import (
     BedrockVersion,
     DeviceAccessError,
@@ -246,6 +248,63 @@ class WorldChestService:
             worlds, unreadable, blank_ids = _extract_worlds_from_mapping(files)
             return worlds, unreadable, skipped, blank_ids
         raise WorldChestError(f"Unsupported scan source kind: {source_kind!r}")
+
+    def audit_library(
+        self,
+        *,
+        source_kind: str,
+        source_path_or_serial_or_id: str,
+        target_version: BedrockVersion | None = None,
+    ) -> dict[str, object]:
+        """Run a read-only readiness, version, and clutter audit over a library source."""
+        self.vault.consent.require_consent()
+        if not source_path_or_serial_or_id or not source_path_or_serial_or_id.strip():
+            raise ValueError("Audit source target must not be empty")
+        if source_kind == "folder":
+            worlds, unreadable, _skipped, blank_ids = (
+                self.filesystem.inspect_worlds_with_blanks_in_dir(Path(source_path_or_serial_or_id))
+            )
+        elif source_kind == "adb":
+            self._require_adb_device_ready(source_path_or_serial_or_id, action="audit")
+            files, _skipped = self.adb.pull_com_mojang_with_telemetry(
+                source_path_or_serial_or_id, include_media=False
+            )
+            worlds, unreadable, blank_ids = _extract_worlds_from_mapping(files)
+        elif source_kind == "snapshot":
+            manifest = self.vault.get_snapshot(source_path_or_serial_or_id)
+            corrupt_ids = self.vault.find_corrupt_level_dat_world_ids(manifest)
+            worlds = [world for world in manifest.worlds if world.world_id not in corrupt_ids]
+            unreadable = [
+                UnreadableWorldDir(
+                    world_id=world.world_id,
+                    reason="corrupt_level_dat",
+                    detail="Stored level.dat could not be parsed",
+                    total_bytes=world.total_bytes,
+                )
+                for world in manifest.worlds
+                if world.world_id in corrupt_ids
+            ]
+            blank_ids = self.vault.find_blank_name_world_ids(manifest) - corrupt_ids
+        else:
+            raise WorldChestError(f"Unsupported audit source kind: {source_kind!r}")
+        report = audit_world_library(
+            worlds,
+            target_version=target_version,
+            unreadable_worlds=unreadable,
+            blank_name_world_ids=blank_ids,
+        )
+        return {
+            "source_kind": source_kind,
+            "source_label": source_path_or_serial_or_id,
+            **report.to_dict(),
+        }
+
+    def diff_snapshots(self, from_snapshot_id: str, to_snapshot_id: str) -> SnapshotDiffReport:
+        """Compare two stored snapshots and return their deterministic diff report."""
+        self.vault.consent.require_consent()
+        from_manifest = self.vault.get_snapshot(from_snapshot_id)
+        to_manifest = self.vault.get_snapshot(to_snapshot_id)
+        return diff_snapshots(from_manifest, to_manifest)
 
     def backup_from_folder(
         self,

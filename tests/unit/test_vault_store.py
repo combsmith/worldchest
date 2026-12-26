@@ -16,6 +16,7 @@ from worldchest.domain.models import (
     ConsentRequiredError,
     GameMode,
     IntegrityMismatchError,
+    SnapshotManifest,
     SnapshotNotFoundError,
     UnsafeArchiveError,
     WorldChestError,
@@ -699,3 +700,184 @@ def test_verify_snapshot_integrity_rejects_duplicate_relative_paths(tmp_path: Pa
     assert errors and "duplicate relative path" in errors[0].lower()
     with pytest.raises(IntegrityMismatchError, match="duplicate relative path"):
         store.materialize_snapshot_files(manifest.snapshot_id)
+
+
+def test_find_blank_name_world_ids_distinguishes_blank_fallback_from_literal_id(
+    tmp_path: Path,
+) -> None:
+    store = _make_consented_store(tmp_path)
+    named_snap = store.create_snapshot(
+        _sample_world_files(world_id="w_named", level_name="Castle Oak"),
+        source_kind="folder",
+        source_label="t",
+    )
+    # Normal named world takes the zero-blob-I/O fast path.
+    with patch("worldchest.vault.store._read_bounded_blob_entry_at") as mocked_read:
+        assert store.find_blank_name_world_ids(named_snap) == set()
+        mocked_read.assert_not_called()
+
+    # Blank LevelName (with no levelname.txt) falls back to world_id, while literal-ID stays named.
+    files = {
+        "minecraftWorlds/w_blank/level.dat": _build_level_dat("   "),
+        "minecraftWorlds/w_literal/level.dat": _build_level_dat("w_literal"),
+        "minecraftWorlds/w_named/level.dat": _build_level_dat("Oak Base"),
+        "minecraftWorlds/w_txt_named/level.dat": _build_level_dat("   "),
+        "minecraftWorlds/w_txt_named/levelname.txt": b"Saved Title",
+    }
+    snap = store.create_snapshot(files, source_kind="folder", source_label="t")
+    assert store.find_blank_name_world_ids(snap) == {"w_blank"}
+
+    # Missing/corrupt blob during non-verifying audit read is tolerated cleanly.
+    blank_entry = next(
+        e for e in snap.files if e.relative_path == "minecraftWorlds/w_blank/level.dat"
+    )
+    store.blob_path(blank_entry.content_hash).unlink()
+    assert store.find_blank_name_world_ids(snap) == set()
+
+    # Revoked consent blocks find_blank_name_world_ids.
+    store.consent.revoke_consent()
+    with pytest.raises(ConsentRequiredError):
+        store.find_blank_name_world_ids(snap)
+
+
+def test_find_corrupt_level_dat_world_ids_flags_unparseable_snapshot_worlds(
+    tmp_path: Path,
+) -> None:
+    store = _make_consented_store(tmp_path)
+    files = {
+        "minecraftWorlds/w_bad/level.dat": b"corrupt",
+        "minecraftWorlds/w_bad/levelname.txt": b"Broken Title",
+    }
+    snap = store.create_snapshot(files, source_kind="folder", source_label="t")
+    assert store.find_corrupt_level_dat_world_ids(snap) == {"w_bad"}
+
+    good = store.create_snapshot(
+        {"minecraftWorlds/w_ok/level.dat": _build_level_dat("Fine")},
+        source_kind="folder",
+        source_label="t",
+    )
+    assert store.find_corrupt_level_dat_world_ids(good) == set()
+
+    entry = next(e for e in snap.files if e.relative_path.endswith("w_bad/level.dat"))
+    store.blob_path(entry.content_hash).unlink()
+    with pytest.raises(IntegrityMismatchError, match="could not be read"):
+        store.find_corrupt_level_dat_world_ids(snap)
+
+    store.consent.revoke_consent()
+    with pytest.raises(ConsentRequiredError):
+        store.find_corrupt_level_dat_world_ids(snap)
+
+
+def test_metadata_blob_scan_enforces_symlinks_non_regular_missing_dir_and_size_bounds(
+    tmp_path: Path,
+) -> None:
+    store = _make_consented_store(tmp_path)
+    files = {
+        "minecraftWorlds/w_blank/level.dat": _build_level_dat("   "),
+        "minecraftWorlds/w_blank/levelname.txt": b"   \n",
+    }
+    snap = store.create_snapshot(files, source_kind="folder", source_label="t")
+    blank_dat_entry = next(e for e in snap.files if e.relative_path.endswith("level.dat"))
+    blank_txt_entry = next(e for e in snap.files if e.relative_path.endswith("levelname.txt"))
+
+    # Oversized levelname.txt returns None and must NOT falsely classify world as blank_name.
+    with patch("worldchest.vault.store._MAX_LEVELNAME_BYTES", 2):
+        assert store.find_blank_name_world_ids(snap) == set()
+
+    # Oversized level.dat returns None without raising.
+    with patch("worldchest.vault.store._MAX_LEVEL_DAT_BYTES", 4):
+        assert store.find_blank_name_world_ids(snap) == set()
+
+    # Non-regular blob (directory occupying blob path) raises UnsafeArchiveError.
+    txt_blob = store.blob_path(blank_txt_entry.content_hash)
+    txt_backup = txt_blob.read_bytes()
+    txt_blob.unlink()
+    txt_blob.mkdir()
+    with pytest.raises(UnsafeArchiveError, match="non-regular"):
+        store.find_blank_name_world_ids(snap)
+    txt_blob.rmdir()
+
+    # Symlinked metadata blob raises UnsafeArchiveError.
+    outside_file = tmp_path / "outside.txt"
+    outside_file.write_bytes(txt_backup)
+    txt_blob.symlink_to(outside_file)
+    with pytest.raises(UnsafeArchiveError, match="symlink"):
+        store.find_blank_name_world_ids(snap)
+    txt_blob.unlink()
+    txt_blob.write_bytes(txt_backup)
+
+    # Blob growing on disk past max_bytes after manifest creation is rejected via fstat.
+    txt_blob.write_bytes(b" " * 1024)
+    with patch("worldchest.vault.store._MAX_LEVELNAME_BYTES", 512):
+        assert store.find_blank_name_world_ids(snap) == set()
+    txt_blob.write_bytes(txt_backup)
+
+    # Missing blobs directory short-circuits cleanly; symlinked blobs dir raises loudly.
+    assert blank_dat_entry.content_hash in {e.content_hash for e in snap.files}
+
+    no_blobs_store = _make_consented_store(tmp_path / "empty_vault")
+    blobs_dir = no_blobs_store.vault_dir / "blobs"
+    blobs_dir.rmdir()
+    assert no_blobs_store.find_blank_name_world_ids(snap) == set()
+
+    outside_blobs = tmp_path / "outside_blobs"
+    outside_blobs.mkdir()
+    blobs_dir.symlink_to(outside_blobs)
+    with pytest.raises(UnsafeArchiveError, match="symlink"):
+        no_blobs_store.find_blank_name_world_ids(snap)
+
+    # World with literal ID and no level.dat entry in manifest returns empty set cleanly.
+    no_level_dict = json.loads(
+        (store.vault_dir / "snapshots" / f"{snap.snapshot_id}.json").read_text(encoding="utf-8")
+    )
+    no_level_dict["files"] = [
+        item for item in no_level_dict["files"] if not item["relative_path"].endswith("level.dat")
+    ]
+    assert store.find_blank_name_world_ids(SnapshotManifest.from_dict(no_level_dict)) == set()
+
+
+def test_find_corrupt_level_dat_world_ids_flags_oversized_level_dat(tmp_path: Path) -> None:
+    store = _make_consented_store(tmp_path)
+    oversized = b"\x00" * (16 * 1024 * 1024 + 9)
+    snap = store.create_snapshot(
+        {"minecraftWorlds/w_big/level.dat": oversized},
+        source_kind="folder",
+        source_label="t",
+    )
+    assert store.find_corrupt_level_dat_world_ids(snap) == {"w_big"}
+
+    # Size mismatch, missing blob, and symlink on oversized blob must still fail loud.
+    big_entry = next(e for e in snap.files if e.relative_path.endswith("w_big/level.dat"))
+    big_blob = store.blob_path(big_entry.content_hash)
+    big_blob.write_bytes(b"short")
+    with pytest.raises(IntegrityMismatchError, match="size mismatch"):
+        store.find_corrupt_level_dat_world_ids(snap)
+    big_blob.unlink()
+    with pytest.raises(IntegrityMismatchError, match="could not be read"):
+        store.find_corrupt_level_dat_world_ids(snap)
+    outside = tmp_path / "outside_big.dat"
+    outside.write_bytes(oversized)
+    big_blob.symlink_to(outside)
+    with pytest.raises(UnsafeArchiveError, match="symlink"):
+        store.find_corrupt_level_dat_world_ids(snap)
+    big_blob.unlink()
+
+    # Corrupt-candidate blob tampered (expanded/hash mismatch) fails loud.
+    tamper_store = _make_consented_store(tmp_path / "tamper")
+    tamper_snap = tamper_store.create_snapshot(
+        {"minecraftWorlds/w_bad/level.dat": b"corrupt"},
+        source_kind="folder",
+        source_label="t",
+    )
+    bad_entry = next(e for e in tamper_snap.files if e.relative_path.endswith("w_bad/level.dat"))
+    bad_blob = tamper_store.blob_path(bad_entry.content_hash)
+    bad_blob.write_bytes(b"different-bytes")
+    with pytest.raises(IntegrityMismatchError, match="size/hash verification"):
+        tamper_store.find_corrupt_level_dat_world_ids(tamper_snap)
+
+    # Missing vault/blobs directory itself fails loud for find_corrupt_level_dat_world_ids.
+    bad_blob.unlink()
+    bad_blob.parent.rmdir()
+    (tamper_store.vault_dir / "blobs").rmdir()
+    with pytest.raises(IntegrityMismatchError, match="blobs directory is missing"):
+        tamper_store.find_corrupt_level_dat_world_ids(tamper_snap)

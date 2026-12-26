@@ -593,6 +593,14 @@ class WorldChestRequestHandler(BaseHTTPRequestHandler):
             snapshots = self._wc_server.service.list_snapshots()
             self._send_json(HTTPStatus.OK, {"snapshots": [item.to_dict() for item in snapshots]})
             return
+        if path == "/api/snapshots/diff":
+            from_id = _first_query_param(query, "from")
+            to_id = _first_query_param(query, "to")
+            if from_id is None or to_id is None:
+                raise ValueError("Query parameters 'from' and 'to' are required")
+            report = self._wc_server.service.diff_snapshots(from_id, to_id)
+            self._send_json(HTTPStatus.OK, report.to_dict())
+            return
         if path == "/api/receipts":
             receipts = self._wc_server.service.list_receipts()
             self._send_json(HTTPStatus.OK, {"receipts": [item.to_dict() for item in receipts]})
@@ -610,6 +618,7 @@ class WorldChestRequestHandler(BaseHTTPRequestHandler):
             "/api/consent": self._handle_consent,
             "/api/adb/pair": self._handle_adb_pair,
             "/api/scan": self._handle_scan,
+            "/api/audit": self._handle_audit,
             "/api/backup": self._handle_backup,
             "/api/restore": self._handle_restore,
             "/api/vault/verify": self._handle_verify_vault,
@@ -666,6 +675,23 @@ class WorldChestRequestHandler(BaseHTTPRequestHandler):
         result = self._wc_server.service.scan_source(
             source_kind=source_kind,
             source_path_or_serial=source_target,
+        )
+        self._send_json(HTTPStatus.OK, result)
+
+    def _handle_audit(self) -> None:
+        payload = _parse_json_object(self._read_request_body())
+        source_kind = _require_str(payload, "source_kind")
+        target_key = (
+            "source_path_or_serial"
+            if "source_path_or_serial_or_id" not in payload and "source_path_or_serial" in payload
+            else "source_path_or_serial_or_id"
+        )
+        source_target = _require_str(payload, target_key)
+        target_version = BedrockVersion.from_optional_raw(payload.get("target_version"))
+        result = self._wc_server.service.audit_library(
+            source_kind=source_kind,
+            source_path_or_serial_or_id=source_target,
+            target_version=target_version,
         )
         self._send_json(HTTPStatus.OK, result)
 
