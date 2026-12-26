@@ -93,62 +93,23 @@ jobs:
         with:
           persist-credentials: false
 
-      # ── NODE.JS / NPM ──────────────────────────────────────────────────────────
-      # Uncomment for repos using npm (TypeScript, React, Electron, Google Apps Script).
-      # Use node-version-file: .nvmrc if the repo maintains a .nvmrc; otherwise pin
-      # the version to match the CI pipeline and the org standard (Node.js 22 LTS).
-      #
-      # - name: Set up Node.js
-      #   uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-      #   with:
-      #     node-version: "22"           # or: node-version-file: .nvmrc
-      #     cache: "npm"
-      #
-      # - name: Install Node.js dependencies
-      #   run: npm ci --ignore-scripts
-
-      # ── NODE.JS / PNPM ────────────────────────────────────────────────────────
-      # Uncomment for repos using pnpm (e.g., broodly TypeScript layer).
-      # pnpm must be set up before setup-node when using pnpm cache.
-      #
-      # - name: Set up pnpm
-      #   uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
-      #
-      # - name: Set up Node.js (pnpm)
-      #   uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-      #   with:
-      #     node-version: "22"
-      #     cache: "pnpm"
-      #
-      # - name: Install Node.js dependencies (pnpm)
-      #   run: pnpm install --frozen-lockfile --ignore-scripts
-
-      # ── GO ────────────────────────────────────────────────────────────────────
-      # Uncomment for repos with Go code (e.g., broodly API layer).
-      # Pin go-version to match go.mod to avoid silent toolchain upgrades.
-      # For monorepos, set cache-dependency-path to the correct go.sum path.
-      #
-      # - name: Set up Go
-      #   uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
-      #   with:
-      #     go-version: "stable"         # or: go-version-file: go.mod
-      #     cache-dependency-path: go.sum
-      #
-      # - name: Download Go dependencies
-      #   run: go mod download
-
       # ── PYTHON ────────────────────────────────────────────────────────────────
-      # Uncomment for repos with Python code.
-      # Pin python-version to a specific minor version for reproducibility.
-      #
-      # - name: Set up Python
-      #   uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-      #   with:
-      #     python-version: "3.12"       # pin to match your runtime
-      #     cache: "pip"
-      #
-      # - name: Install Python dependencies
-      #   run: pip install -r requirements.txt
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies (with retry)
+        run: |
+          installed=0
+          for attempt in 1 2 3; do
+            if python -m pip install --upgrade pip && pip install -e ".[dev]"; then
+              installed=1
+              break
+            fi
+            [ "$attempt" -lt 3 ] && sleep $(( attempt * 15 ))
+          done
+          [ "$installed" -eq 1 ] || { echo "pip install failed after 3 attempts"; exit 1; }
 
       # ── OPTIONAL: Additional build artifacts ──────────────────────────────────
       # If the agent needs pre-built artifacts to run tests (e.g., a Next.js build,

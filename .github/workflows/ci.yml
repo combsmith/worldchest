@@ -48,38 +48,38 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install tools (with retry)
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies (with retry)
         run: |
+          installed=0
           for attempt in 1 2 3; do
-            sudo timeout 60 apt-get update -qq && \
-            sudo timeout 90 apt-get install -y -qq bats shellcheck && break
-            # Increasing backoff (15s, then 30s) so a transient apt/DNS/mirror blip
-            # or dpkg-lock contention that outlasts a fixed ~10s window is ridden
-            # out instead of exhausting all three attempts and fast-failing (#204).
+            if python -m pip install --upgrade pip && python -m pip install -e ".[dev]"; then
+              installed=1
+              break
+            fi
+            # Increasing backoff (15s, then 30s) so a transient PyPI/DNS blip
+            # is ridden out instead of exhausting all three attempts (#204).
             [ "$attempt" -lt 3 ] && sleep $(( attempt * 15 ))
           done
-          command -v bats || { echo "bats install failed after 3 attempts"; exit 1; }
-          command -v shellcheck || { echo "shellcheck install failed after 3 attempts"; exit 1; }
+          [ "$installed" -eq 1 ] || { echo "pip install failed after 3 attempts"; exit 1; }
 
-      - name: Lint shell scripts
+      - name: Lint and format check
         run: |
-          shopt -s globstar nullglob
-          shell_files=(*.sh)
-          if [ ${#shell_files[@]} -eq 0 ]; then
-            echo "No shell scripts found — skipping lint."
-          else
-            shellcheck "${shell_files[@]}"
-          fi
+          ruff check src tests
+          ruff format --check src tests
 
-      - name: Run bats tests
-        run: |
-          shopt -s globstar nullglob
-          bats_files=(tests/**/*.bats)
-          if [ ${#bats_files[@]} -eq 0 ]; then
-            echo "No bats tests found — skipping."
-            exit 0
-          fi
-          bats "${bats_files[@]}"
+      - name: Typecheck
+        run: mypy --strict src tests
+
+      - name: Bytecode compile check
+        run: python -m compileall -q src tests
+
+      - name: Run pytest
+        run: python -m pytest -q
 
   # Canonical secret-scan job — copied verbatim from push-protection.md#required-ci-job.
   # Produces the `Secret scan (gitleaks)` required check. Uses the gitleaks CLI (not
@@ -140,28 +140,29 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Coverage (shell/bats)
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies (with retry)
         run: |
-          shopt -s globstar nullglob
-          bats_files=(tests/**/*.bats)
-          if [ ${#bats_files[@]} -eq 0 ]; then
-            echo "No bats tests found — skipping."
-            exit 0
-          fi
+          installed=0
           for attempt in 1 2 3; do
-            sudo timeout 60 apt-get update -qq && \
-            sudo timeout 90 apt-get install -y -qq bats && break
-            # Increasing backoff (15s, then 30s) so a transient apt/DNS/mirror blip
-            # or dpkg-lock contention that outlasts a fixed ~10s window is ridden
-            # out instead of exhausting all three attempts and fast-failing (#204).
+            if python -m pip install --upgrade pip && python -m pip install -e ".[dev]"; then
+              installed=1
+              break
+            fi
+            # Increasing backoff (15s, then 30s) so a transient PyPI/DNS blip
+            # is ridden out instead of exhausting all three attempts (#204).
             [ "$attempt" -lt 3 ] && sleep $(( attempt * 15 ))
           done
-          command -v bats || { echo "bats install failed after 3 attempts"; exit 1; }
-          bats "${bats_files[@]}"
+          [ "$installed" -eq 1 ] || { echo "pip install failed after 3 attempts"; exit 1; }
 
-      # ── Per-stack expansion — replace/augment the shell block above for your stack.
-      #    Keep the job id and `name:` as `coverage` so the required check is unchanged.
-      #    Node:   npx jest --coverage
-      #    Go:     go test ./... -coverprofile=coverage.out && go tool cover -func=coverage.out
-      #    Python: pytest --cov
-      #    Rust:   cargo llvm-cov --workspace
+      - name: Coverage (pytest)
+        run: |
+          rc=0
+          python -m pytest --collect-only -q >/dev/null 2>&1 || rc=$?
+          if [ "$rc" -eq 5 ]; then echo "No tests found — coverage is green until tests exist."; exit 0; fi
+          [ "$rc" -eq 0 ] || exit "$rc"
+          python -m pytest -q --cov=worldchest --cov-report=term-missing --cov-report=xml --cov-fail-under=90

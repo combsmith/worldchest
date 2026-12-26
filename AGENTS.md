@@ -8,39 +8,65 @@ settings, or labels. Repo-specific deviations, if any, are documented below.
 
 ## Project overview
 
-WorldChest backs up, syncs, restores and versions Minecraft Bedrock worlds for
+WorldChest backs up, restores, and versions local Minecraft Bedrock worlds for
 young players on phones and tablets; parents are the buyer. The brief, the n=1
-proof (232 worlds migrated S22 → S24 by hand) and the open legal and platform
+proof (232 worlds migrated S22 → S24 by hand), and the open legal and platform
 questions are in
 [combsmith/incubator discussion #5](https://github.com/combsmith/incubator/discussions/5).
 The incubation package (brainstorm, market research, brief, OST, PRD) is in
-`_bmad-output/planning-artifacts/`; consult it before implementing anything, per
-the org `AGENTS.md` BMAD rules. No application code exists yet and no stack has
-been chosen (`STACK=none` at bootstrap). Candidates from the brief: Android app (Kotlin,
-share-sheet + Shizuku), desktop companion, cloud backend for storage/versioning.
-`.github/` holds the org-standard workflow stubs and the Copilot pointer file.
+[`_bmad-output/planning-artifacts/`](./_bmad-output/planning-artifacts/), and
+validation evidence lives in [`_bmad-output/evidence/`](./_bmad-output/evidence/);
+consult them before implementing changes, per the org `AGENTS.md` BMAD rules.
+
+## Architecture
+
+- **Stack:** `STACK=backend-python` (Python 3.12+, zero external runtime dependencies).
+- **Storage model:** local-first, parent-owned vault for MVP v0.1.0 (no cloud storage of minor data).
+- **Package layout (`src/worldchest/`):** hexagonal architecture separating pure domain logic from I/O adapters:
+  - `src/worldchest/domain/` — world metadata, Include/Skip filtering, `level.dat` compatibility checks, and invariants
+  - `src/worldchest/vault/` — content-addressed local vault storage and LevelDB `.ldb` deduplication
+  - `src/worldchest/adapters/` — `.mcworld` import/export and ADB transport for Android backup/restore
+  - `src/worldchest/app/` — backup, restore, verify, and version-history use cases
+  - `src/worldchest/web/` — localhost (`127.0.0.1`) parent web companion UI
+
+## Development Standards
+
+- Follow the path-scoped Python rules in
+  [`.github/instructions/python.instructions.md`](./.github/instructions/python.instructions.md).
+- Practice strict **TDD** (write failing tests before implementation) and keep changes small and cohesive.
+- Apply **SOLID/DDD** boundaries: keep domain rules pure and independent of filesystem, subprocess, and HTTP adapters.
+- **Fail loud:** raise explicit domain exceptions with context; never swallow errors silently.
+- Type annotations are required everywhere (`mypy --strict`).
+- Zero inline static-analysis suppression markers anywhere in the repository.
 
 ## Local Development Commands
 
-- Install: none yet (no application code)
-- Dev run: n/a
-- Test: none yet; CI runs the org baseline (`build-and-test` shell lint, `Secret scan (gitleaks)`, `coverage`) until a stack lands
-- Lint: n/a
-- Typecheck: n/a
-
-When the stack is chosen, replace this section and update `ci.yml`,
-`.github/dependabot.yml`, `copilot-setup-steps.yml` and
-`.github/copilot-instructions.md` per the org `AGENTS.md`
-"Creating a new repository" step 3 (the template's `BOOTSTRAP.md` steps 2–4 and 7).
+- Install (dev virtualenv): `.venv/bin/pip install -e ".[dev]"`
+- Dev run (Parent Web Companion UI on localhost): `.venv/bin/worldchest serve`
+- Test: `.venv/bin/pytest`
+- Lint: `.venv/bin/ruff check src tests`
+- Format check: `.venv/bin/ruff format --check src tests`
+- Typecheck: `.venv/bin/mypy --strict src tests`
 
 ## Required Environment Variables
 
-- None.
+- None required.
+- Optional:
+  - `WORLDCHEST_VAULT` — override the default local vault directory path.
+  - `ADB_PATH` — override the `adb` binary path for Android device operations.
 
 ## Testing
 
-- No test suite yet. First code must arrive with tests (org TDD rule); the
-  `coverage` CI job stays green until tests exist and enforces from then on.
+- Tests live in `tests/unit/` and `tests/e2e/` (`e2e` marker for full-stack functional requirement tests).
+- CI enforces **>= 90% branch coverage** via `pytest-cov` (`coverage.xml` emitted for SonarCloud).
+- Every behavioral change must land with unit tests (and E2E tests for CLI/workflow flows).
+
+## Security & Secrets
+
+- Never commit secrets, credentials, API keys, or minor PII (`gitleaks` runs in CI via `.gitleaks.toml` and push protection).
+- The parent web companion UI binds strictly to `127.0.0.1` and requires CSRF token protection on state-changing requests.
+- Validate all external paths and archive entries against Zip-Slip/path traversal, unsafe tar extraction, and unsanitized ADB arguments (never invoke `shell=True`).
+- Keep local vault artifacts (`.worldchest-vault/`) out of Git.
 
 ## Rules specific to this repository
 
@@ -51,9 +77,9 @@ When the stack is chosen, replace this section and update `ci.yml`,
 - **Minors' data.** Storing kids' worlds is COPPA / GDPR-K territory: treat any
   stored world data as a minor's data and design parent-consent flows and data
   handling before any backend stores user content.
-- **Language instruction files.** No language-specific instruction files are
-  deployed to `.github/instructions/` yet (`STACK=none`); add them with the stack
-  per the Copilot Instructions Standard.
+- **Language instruction files.** [`.github/instructions/python.instructions.md`](./.github/instructions/python.instructions.md)
+  is deployed for `STACK=backend-python` and should remain synchronized with
+  `combsmith/.github`.
 - **Frameworks are vendored, not installed.** BMAD and other agent frameworks
   come from `combsmith/.github-private` or `software-factory` as `git subtree`;
   never run `npx bmad-method install` here.
