@@ -56,6 +56,17 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Generate Python coverage for SonarCloud
+        continue-on-error: true
+        run: |
+          if [ -f pyproject.toml ]; then
+            python -m pip install -q -e ".[dev]" 2>/dev/null && \
+            python -m pytest -q --cov=worldchest --cov-report=xml 2>/dev/null || true
+          fi
       - name: SonarCloud Scan
         id: sonar
         if: env.SONAR_TOKEN != ''
