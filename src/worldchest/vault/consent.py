@@ -1,0 +1,155 @@
+"""Local vault initialization and adult parent/guardian consent persistence."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import tempfile
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from pathlib import Path
+
+from worldchest.brand import BRAND_NAME, OFFICIAL_DISCLAIMER, PUBLISHER_NAME, SUPPORT_EMAIL
+from worldchest.domain.models import ConsentRequiredError, ParentConsentRecord, WorldChestError
+
+SCHEMA_VERSION = 1
+
+
+def utc_now_iso() -> str:
+    """Return the current UTC timestamp in ISO-8601 format."""
+    return datetime.now(UTC).isoformat()
+
+
+def atomic_write_bytes(target: Path, data: bytes) -> None:
+    """Write bytes to target atomically via a same-directory temporary file."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=target.parent,
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, target)
+    except OSError:
+        if tmp_path is not None:
+            with contextlib.suppress(OSError):
+                tmp_path.unlink()
+        raise
+
+
+def atomic_write_json(target: Path, payload: Mapping[str, object]) -> None:
+    """Serialize a mapping as UTF-8 JSON and persist it atomically."""
+    encoded = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
+    atomic_write_bytes(target, encoded)
+
+
+class ParentConsentManager:
+    """Manages vault directory layout, metadata, and parental consent gates."""
+
+    def __init__(self, vault_dir: Path) -> None:
+        self.vault_dir = vault_dir
+        self.metadata_path = vault_dir / "vault.json"
+
+    def is_initialized(self) -> bool:
+        """Return True when vault.json exists on disk."""
+        return self.metadata_path.is_file()
+
+    def initialize(self) -> dict[str, object]:
+        """Create vault subdirectories and vault.json if absent, preserving consent."""
+        self.vault_dir.mkdir(parents=True, exist_ok=True)
+        (self.vault_dir / "blobs").mkdir(parents=True, exist_ok=True)
+        (self.vault_dir / "snapshots").mkdir(parents=True, exist_ok=True)
+        (self.vault_dir / "receipts").mkdir(parents=True, exist_ok=True)
+
+        if self.metadata_path.is_file():
+            return self.get_vault_metadata()
+
+        metadata: dict[str, object] = {
+            "schema_version": SCHEMA_VERSION,
+            "brand": BRAND_NAME,
+            "publisher": PUBLISHER_NAME,
+            "support_email": SUPPORT_EMAIL,
+            "disclaimer": OFFICIAL_DISCLAIMER,
+            "created_at": utc_now_iso(),
+            "consent": None,
+        }
+        atomic_write_json(self.metadata_path, metadata)
+        return metadata
+
+    def get_vault_metadata(self) -> dict[str, object]:
+        """Load and validate vault.json metadata from disk."""
+        if not self.metadata_path.is_file():
+            raise WorldChestError(f"Vault is not initialized at {self.vault_dir}.")
+        try:
+            raw: object = json.loads(self.metadata_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise WorldChestError(f"Corrupt vault metadata at {self.metadata_path}: {exc}") from exc
+        if not isinstance(raw, dict):
+            raise WorldChestError(
+                f"Corrupt vault metadata at {self.metadata_path}: expected a JSON object."
+            )
+        return raw
+
+    def get_consent(self) -> ParentConsentRecord | None:
+        """Return the stored ParentConsentRecord, or None if uninitialized or revoked."""
+        if not self.metadata_path.is_file():
+            return None
+        metadata = self.get_vault_metadata()
+        raw_consent = metadata.get("consent")
+        if raw_consent is None:
+            return None
+        if not isinstance(raw_consent, Mapping):
+            raise WorldChestError(
+                f"Corrupt consent record in {self.metadata_path}: expected a JSON object."
+            )
+        try:
+            return ParentConsentRecord.from_dict(raw_consent)
+        except ValueError as exc:
+            raise WorldChestError(f"Corrupt consent record in {self.metadata_path}: {exc}") from exc
+
+    def record_consent(
+        self, *, guardian_confirmed_adult: bool, guardian_label: str
+    ) -> ParentConsentRecord:
+        """Persist active adult parent/guardian consent in vault.json."""
+        if not guardian_confirmed_adult:
+            raise ConsentRequiredError(
+                "An adult parent or guardian must confirm consent before enabling vault access."
+            )
+        label = guardian_label.strip()
+        if not label:
+            raise ConsentRequiredError(
+                "A non-empty parent or guardian label is required to record consent."
+            )
+        metadata = self.initialize()
+        record = ParentConsentRecord(
+            guardian_confirmed_adult=True,
+            guardian_label=label,
+            consented_at=utc_now_iso(),
+        )
+        metadata["consent"] = record.to_dict()
+        atomic_write_json(self.metadata_path, metadata)
+        return record
+
+    def revoke_consent(self) -> None:
+        """Clear active parental consent in vault.json."""
+        metadata = self.initialize()
+        metadata["consent"] = None
+        atomic_write_json(self.metadata_path, metadata)
+
+    def require_consent(self) -> ParentConsentRecord:
+        """Return active consent record or fail loud with ConsentRequiredError."""
+        record = self.get_consent()
+        if record is None or not record.guardian_confirmed_adult:
+            raise ConsentRequiredError(
+                "Adult parent or guardian consent is required before accessing "
+                "Minecraft world data."
+            )
+        return record
