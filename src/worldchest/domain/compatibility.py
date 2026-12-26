@@ -26,6 +26,12 @@ class CompatibilityReport:
     compatible: bool
     target_version: BedrockVersion | None
     issues: tuple[CompatibilityIssue, ...]
+    unverified_world_ids: tuple[str, ...] = ()
+
+    @property
+    def fully_verified(self) -> bool:
+        """True only when the target build is known and every world declared a minimum version."""
+        return self.target_version is not None and not self.unverified_world_ids
 
 
 def check_restore_compatibility(
@@ -37,11 +43,11 @@ def check_restore_compatibility(
         return CompatibilityReport(compatible=True, target_version=None, issues=())
 
     issues: list[CompatibilityIssue] = []
+    unverified: list[str] = []
     for world in worlds:
-        if (
-            world.min_compatible_version is not None
-            and world.min_compatible_version > target_version
-        ):
+        if world.min_compatible_version is None:
+            unverified.append(world.world_id)
+        elif world.min_compatible_version > target_version:
             required = world.min_compatible_version
             issues.append(
                 CompatibilityIssue(
@@ -60,6 +66,7 @@ def check_restore_compatibility(
         compatible=not issues,
         target_version=target_version,
         issues=tuple(issues),
+        unverified_world_ids=tuple(unverified),
     )
 
 

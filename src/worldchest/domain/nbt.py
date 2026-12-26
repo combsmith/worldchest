@@ -247,7 +247,7 @@ def build_bedrock_level_dat(
 def _extract_version(raw: object) -> BedrockVersion | None:
     if (
         isinstance(raw, list)
-        and raw
+        and 0 < len(raw) <= 5
         and all(isinstance(item, int) and not isinstance(item, bool) and item >= 0 for item in raw)
     ):
         return BedrockVersion.from_sequence(raw)

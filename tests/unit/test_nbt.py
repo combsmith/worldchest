@@ -249,3 +249,10 @@ def test_extract_world_metadata_fallbacks_and_default_my_world() -> None:
 def test_extract_world_metadata_missing_level_dat_raises() -> None:
     with pytest.raises(UnsafeArchiveError, match="level.dat"):
         extract_world_metadata("world-missing", {"levelname.txt": b"Orphan"})
+
+
+def test_extract_version_rejects_oversized_sequence() -> None:
+    from worldchest.domain.nbt import _extract_version
+
+    assert _extract_version([1, 2, 3, 4, 5, 6]) is None
+    assert _extract_version([1, 2, 3, 4, 5]) is not None

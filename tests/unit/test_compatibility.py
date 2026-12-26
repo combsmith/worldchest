@@ -110,3 +110,13 @@ def test_find_prunable_worlds_filters_and_sorts() -> None:
 
     smaller_cap = find_prunable_worlds(worlds, max_bytes=20_000)
     assert [w.world_id for w in smaller_cap] == ["w1", "w2"]
+
+
+def test_check_restore_compatibility_reports_unverified_worlds() -> None:
+    target = BedrockVersion((26, 70, 0, 0, 0))
+    worlds = [_make_world("w3", "No Header Version", min_version=None, total_bytes=5_000)]
+    report = check_restore_compatibility(worlds, target)
+    assert report.unverified_world_ids == ("w3",)
+    assert report.fully_verified is False
+    assert check_restore_compatibility([], None).fully_verified is False
+    assert check_restore_compatibility([], target).fully_verified is True
