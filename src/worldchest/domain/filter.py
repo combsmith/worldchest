@@ -79,7 +79,7 @@ def _classify_hard_excluded(parts: list[str]) -> FilterDecision | None:
             category="crash_account_file",
         )
     nested_dirs = parts[2:-1] if top_lower == "minecraftworlds" else []
-    nested_tail = parts[2:] if top_lower == "minecraftworlds" else []
+    nested_tail = parts[2:] if top_lower == "minecraftworlds" else parts
     if top_lower == "minecraftpe" or any(part.lower() == "minecraftpe" for part in nested_tail):
         return FilterDecision(
             included=False,

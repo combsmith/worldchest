@@ -60,6 +60,7 @@ def test_validate_safe_relative_path_rejects_traversal_and_unsafe_paths(unsafe: 
         ("UD999.DAT", False, "crash_account_file"),
         ("minecraftpe/options.txt", False, "crash_settings_dir"),
         ("minecraftpe", False, "crash_settings_dir"),
+        ("Screenshots/minecraftpe/x.png", False, "crash_settings_dir"),
         ("archive.zip", False, "excluded_archive"),
         ("resource_packs/pack1/manifest.json", False, "excluded_mojang_asset"),
         ("behavior_packs/bp1/manifest.json", False, "excluded_mojang_asset"),
@@ -152,3 +153,9 @@ def test_nested_excluded_paths_are_skipped(path: str) -> None:
 )
 def test_ordinary_world_paths_remain_included(path: str) -> None:
     assert classify_com_mojang_path(path).included
+
+
+def test_nested_minecraftpe_excluded_even_with_media_enabled() -> None:
+    decision = classify_com_mojang_path("Screenshots/minecraftpe/x.png", include_media=True)
+    assert decision.included is False
+    assert decision.category == "crash_settings_dir"
