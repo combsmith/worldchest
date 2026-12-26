@@ -142,15 +142,14 @@ def _read_bounded_blob_entry_at(
         return None
     shard_fd = _dirfd.open_subdir_fd(blobs_fd, entry.content_hash[:2])
     try:
-        st = _dirfd.lstat_at(shard_fd, entry.content_hash)
-        if stat.S_ISLNK(st.st_mode):
-            raise UnsafeArchiveError(f"Refusing symlink inside vault: {entry.content_hash}")
-        if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
-            return None
-        data = _dirfd.read_regular_file_at(shard_fd, entry.content_hash)
+        return _dirfd.read_bounded_regular_file_at(
+            shard_fd,
+            entry.content_hash,
+            max_bytes=max_bytes,
+            display_path=f"{entry.content_hash[:2]}/{entry.content_hash}",
+        )
     finally:
         _dirfd.close_dir_handle(shard_fd)
-    return data if len(data) <= max_bytes else None
 
 
 def _is_manifest_world_blank(
@@ -169,6 +168,8 @@ def _is_manifest_world_blank(
             if name_entry is not None
             else None
         )
+        if name_entry is not None and levelname_bytes is None:
+            return False
     except OSError:
         return False
     try:
@@ -186,8 +187,10 @@ def _is_manifest_level_dat_corrupt(
         return False
     try:
         level_bytes = _read_bounded_blob_entry_at(blobs_fd, level_entry, _MAX_LEVEL_DAT_BYTES)
-    except OSError:
-        return False
+    except OSError as exc:
+        raise IntegrityMismatchError(
+            f"Stored metadata blob for {level_entry.relative_path!r} could not be read: {exc}"
+        ) from exc
     if level_bytes is None:
         return False
     try:

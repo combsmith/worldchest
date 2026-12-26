@@ -258,6 +258,8 @@ class WorldChestService:
     ) -> dict[str, object]:
         """Run a read-only readiness, version, and clutter audit over a library source."""
         self.vault.consent.require_consent()
+        if not source_path_or_serial_or_id or not source_path_or_serial_or_id.strip():
+            raise ValueError("Audit source target must not be empty")
         if source_kind == "folder":
             worlds, unreadable, _skipped, blank_ids = (
                 self.filesystem.inspect_worlds_with_blanks_in_dir(Path(source_path_or_serial_or_id))

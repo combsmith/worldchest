@@ -360,9 +360,10 @@ def _cmd_audit(args: argparse.Namespace, service: WorldChestService) -> _Command
     total_bytes = report["total_bytes"]
     byte_int = int(total_bytes) if isinstance(total_bytes, int) else 0
     exp_ids = report.get("experimental_world_ids")
-    exp_count = len(exp_ids) if isinstance(exp_ids, list) else 0
+    exp_list = [str(wid) for wid in exp_ids] if isinstance(exp_ids, list) else []
+    exp_text = f"{len(exp_list)} ({', '.join(exp_list)})" if exp_list else "0"
     clutter = report.get("clutter")
-    clutter_count = len(clutter) if isinstance(clutter, list) else 0
+    clutter_list = clutter if isinstance(clutter, list) else []
     lines = [
         f"Audit source: {source_kind} ({source_target})",
         (
@@ -381,10 +382,15 @@ def _cmd_audit(args: argparse.Namespace, service: WorldChestService) -> _Command
             "Last opened versions: "
             f"{_format_version_distribution(report['last_opened_version_distribution'])}"
         ),
-        f"Experimental worlds:  {exp_count}",
+        f"Experimental worlds:  {exp_text}",
         *_format_audit_compatibility(report.get("compatibility")),
-        f"Clutter findings:     {clutter_count}",
+        f"Clutter findings:     {len(clutter_list)}",
     ]
+    for item in clutter_list:
+        if isinstance(item, dict):
+            flags = item.get("flags")
+            flag_text = ", ".join(str(flag) for flag in flags) if isinstance(flags, list) else ""
+            lines.append(f"  ! {item.get('world_id')}: [{flag_text}]")
     return _CommandResult(exit_code=0, data=report, text="\n".join(lines))
 
 

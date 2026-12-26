@@ -208,6 +208,21 @@ def read_regular_file_at(handle: DirHandle, filename: str, *, display_path: str 
         return stream.read()
 
 
+def read_bounded_regular_file_at(
+    handle: DirHandle,
+    filename: str,
+    *,
+    max_bytes: int,
+    display_path: str = "",
+) -> bytes | None:
+    """Read up to max_bytes from a regular file handle; return None if larger than max_bytes."""
+    with _open_regular_read_at(handle, filename, display_path=display_path) as stream:
+        if os.fstat(stream.fileno()).st_size > max_bytes:
+            return None
+        data = stream.read(max_bytes + 1)
+    return data if len(data) <= max_bytes else None
+
+
 def read_regular_file_stat_and_hashes_at(
     handle: DirHandle,
     filename: str,

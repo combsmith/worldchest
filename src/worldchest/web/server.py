@@ -682,9 +682,9 @@ class WorldChestRequestHandler(BaseHTTPRequestHandler):
         payload = _parse_json_object(self._read_request_body())
         source_kind = _require_str(payload, "source_kind")
         target_key = (
-            "source_path_or_serial_or_id"
-            if "source_path_or_serial_or_id" in payload
-            else "source_path_or_serial"
+            "source_path_or_serial"
+            if "source_path_or_serial_or_id" not in payload and "source_path_or_serial" in payload
+            else "source_path_or_serial_or_id"
         )
         source_target = _require_str(payload, target_key)
         target_version = BedrockVersion.from_optional_raw(payload.get("target_version"))

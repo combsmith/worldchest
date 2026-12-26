@@ -222,7 +222,16 @@ def test_cli_audit_across_folder_adb_and_snapshot_and_revoked_consent(
     assert data["unreadable_world_count"] == 1
     assert data["exceeds_realms_3_slot_trial"] is True
     assert data["experimental_world_ids"] == ["w_exp"]
-    assert _as_dict(data["compatibility"])["compatible"] is True
+    compat = _as_dict(data["compatibility"])
+    assert compat["compatible"] is True
+    assert compat["fully_verified"] is False
+    assert "w_corrupt" in _as_list(compat["unverified_world_ids"])
+
+    # Empty/whitespace folder target fails loud instead of walking CWD.
+    with pytest.raises(ValueError, match="must not be empty"):
+        WorldChestService(vault_dir).audit_library(
+            source_kind="folder", source_path_or_serial_or_id="   "
+        )
 
     # Folder audit with older target 1.19.0 returns exit 0 with compatible=False + plain text.
     text_code = main(
@@ -238,6 +247,8 @@ def test_cli_audit_across_folder_adb_and_snapshot_and_revoked_consent(
     )
     text_out = capsys.readouterr().out
     assert text_code == 0
+    assert "Experimental worlds:  1 (w_exp)" in text_out
+    assert "! w_corrupt: [corrupt_level_dat]" in text_out
     assert "Compatibility: compatible=no, target=1.19.0" in text_out
     assert "w_exp:" in text_out
     assert OFFICIAL_DISCLAIMER in text_out
@@ -433,6 +444,15 @@ def test_web_api_and_ui_audit_and_diff_endpoints(tmp_path: Path) -> None:
             token=token,
         )
         assert bad_kind_status == 400
+
+        missing_target_status, missing_target_res = _post_json(
+            port,
+            "/api/audit",
+            {"source_kind": "folder"},
+            token=token,
+        )
+        assert missing_target_status == 422
+        assert "source_path_or_serial_or_id" in str(missing_target_res["error"])
 
         miss_snap_status, _ = _post_json(
             port,

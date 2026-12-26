@@ -16,6 +16,7 @@ from worldchest.domain.models import (
     ConsentRequiredError,
     GameMode,
     IntegrityMismatchError,
+    SnapshotManifest,
     SnapshotNotFoundError,
     UnsafeArchiveError,
     WorldChestError,
@@ -759,8 +760,77 @@ def test_find_corrupt_level_dat_world_ids_flags_unparseable_snapshot_worlds(
 
     entry = next(e for e in snap.files if e.relative_path.endswith("w_bad/level.dat"))
     store.blob_path(entry.content_hash).unlink()
-    assert store.find_corrupt_level_dat_world_ids(snap) == set()
+    with pytest.raises(IntegrityMismatchError, match="could not be read"):
+        store.find_corrupt_level_dat_world_ids(snap)
 
     store.consent.revoke_consent()
     with pytest.raises(ConsentRequiredError):
         store.find_corrupt_level_dat_world_ids(snap)
+
+
+def test_metadata_blob_scan_enforces_symlinks_non_regular_missing_dir_and_size_bounds(
+    tmp_path: Path,
+) -> None:
+    store = _make_consented_store(tmp_path)
+    files = {
+        "minecraftWorlds/w_blank/level.dat": _build_level_dat("   "),
+        "minecraftWorlds/w_blank/levelname.txt": b"   \n",
+    }
+    snap = store.create_snapshot(files, source_kind="folder", source_label="t")
+    blank_dat_entry = next(e for e in snap.files if e.relative_path.endswith("level.dat"))
+    blank_txt_entry = next(e for e in snap.files if e.relative_path.endswith("levelname.txt"))
+
+    # Oversized levelname.txt returns None and must NOT falsely classify world as blank_name.
+    with patch("worldchest.vault.store._MAX_LEVELNAME_BYTES", 2):
+        assert store.find_blank_name_world_ids(snap) == set()
+
+    # Oversized level.dat returns None without raising.
+    with patch("worldchest.vault.store._MAX_LEVEL_DAT_BYTES", 4):
+        assert store.find_blank_name_world_ids(snap) == set()
+
+    # Non-regular blob (directory occupying blob path) raises UnsafeArchiveError.
+    txt_blob = store.blob_path(blank_txt_entry.content_hash)
+    txt_backup = txt_blob.read_bytes()
+    txt_blob.unlink()
+    txt_blob.mkdir()
+    with pytest.raises(UnsafeArchiveError, match="non-regular"):
+        store.find_blank_name_world_ids(snap)
+    txt_blob.rmdir()
+
+    # Symlinked metadata blob raises UnsafeArchiveError.
+    outside_file = tmp_path / "outside.txt"
+    outside_file.write_bytes(txt_backup)
+    txt_blob.symlink_to(outside_file)
+    with pytest.raises(UnsafeArchiveError, match="symlink"):
+        store.find_blank_name_world_ids(snap)
+    txt_blob.unlink()
+    txt_blob.write_bytes(txt_backup)
+
+    # Blob growing on disk past max_bytes after manifest creation is rejected via fstat.
+    txt_blob.write_bytes(b" " * 1024)
+    with patch("worldchest.vault.store._MAX_LEVELNAME_BYTES", 512):
+        assert store.find_blank_name_world_ids(snap) == set()
+    txt_blob.write_bytes(txt_backup)
+
+    # Missing blobs directory short-circuits cleanly; symlinked blobs dir raises loudly.
+    assert blank_dat_entry.content_hash in {e.content_hash for e in snap.files}
+
+    no_blobs_store = _make_consented_store(tmp_path / "empty_vault")
+    blobs_dir = no_blobs_store.vault_dir / "blobs"
+    blobs_dir.rmdir()
+    assert no_blobs_store.find_blank_name_world_ids(snap) == set()
+
+    outside_blobs = tmp_path / "outside_blobs"
+    outside_blobs.mkdir()
+    blobs_dir.symlink_to(outside_blobs)
+    with pytest.raises(UnsafeArchiveError, match="symlink"):
+        no_blobs_store.find_blank_name_world_ids(snap)
+
+    # World with literal ID and no level.dat entry in manifest returns empty set cleanly.
+    no_level_dict = json.loads(
+        (store.vault_dir / "snapshots" / f"{snap.snapshot_id}.json").read_text(encoding="utf-8")
+    )
+    no_level_dict["files"] = [
+        item for item in no_level_dict["files"] if not item["relative_path"].endswith("level.dat")
+    ]
+    assert store.find_blank_name_world_ids(SnapshotManifest.from_dict(no_level_dict)) == set()
