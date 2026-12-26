@@ -141,6 +141,25 @@ def test_nested_excluded_paths_are_skipped(path: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("path", "expected_category"),
+    [
+        ("Screenshots/minecraftpe/options.txt", "crash_settings_dir"),
+        ("Screenshots/resource_packs/pack1/manifest.json", "excluded_mojang_asset"),
+        ("Screenshots/persona/profile.json", "excluded_mojang_asset"),
+        ("custom_skins/skin_packs/sp1/skins.json", "excluded_mojang_asset"),
+        ("custom_skins/minecraftpe/x.png", "crash_settings_dir"),
+    ],
+)
+@pytest.mark.parametrize("include_media", [False, True])
+def test_media_nested_excluded_dirs_are_always_skipped(
+    path: str, expected_category: str, include_media: bool
+) -> None:
+    decision = classify_com_mojang_path(path, include_media=include_media)
+    assert decision.included is False
+    assert decision.category == expected_category
+
+
+@pytest.mark.parametrize(
     "path",
     [
         "minecraftWorlds/persona/level.dat",

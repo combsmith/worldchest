@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 from pathlib import Path
 from typing import cast
 from unittest.mock import patch
@@ -251,6 +252,23 @@ def test_initialize_sets_private_directory_permissions(tmp_path: Path) -> None:
         ):
             assert (path.stat().st_mode & 0o777) == 0o700
         assert (manager.metadata_path.stat().st_mode & 0o777) == 0o600
+
+
+def test_mkdir_private_fails_loud_when_chmod_fails_on_non_private_dir(tmp_path: Path) -> None:
+    vault_dir = tmp_path / "public_vault"
+    non_private_mode = stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP
+    vault_dir.mkdir(mode=non_private_mode)
+    os.chmod(vault_dir, non_private_mode)
+    manager = ParentConsentManager(vault_dir)
+    if os.name == "posix":
+        with (
+            patch("worldchest.vault.consent.os.chmod", side_effect=OSError("EPERM")),
+            pytest.raises(WorldChestError, match="Failed to set private permissions"),
+        ):
+            manager.initialize()
+        os.chmod(vault_dir, stat.S_IRWXU)
+        with patch("worldchest.vault.consent.os.chmod", side_effect=OSError("EPERM")):
+            manager.initialize()
 
 
 def test_consent_and_atomic_write_reject_symlinks(tmp_path: Path) -> None:

@@ -27,8 +27,13 @@ def _mkdir_private(directory: Path) -> None:
     if directory.is_symlink():
         raise UnsafeArchiveError(f"Refusing symlinked vault directory: {directory}")
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with contextlib.suppress(OSError):
+    try:
         os.chmod(directory, 0o700)
+    except OSError as exc:
+        if os.name == "posix" and (directory.stat().st_mode & 0o077) != 0:
+            raise WorldChestError(
+                f"Failed to set private permissions (0700) on vault directory {directory}: {exc}"
+            ) from exc
 
 
 def utc_now_iso() -> str:

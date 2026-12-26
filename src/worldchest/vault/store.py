@@ -175,6 +175,7 @@ class VaultStore:
         """Load a single snapshot manifest by validated ID."""
         safe_id = _validate_identifier(snapshot_id, "snapshot_id")
         path = self._snapshots_dir / f"{safe_id}.json"
+        self._ensure_no_symlink_escape(path)
         if not path.is_file():
             raise SnapshotNotFoundError(f"Snapshot not found: {safe_id}")
         return self._read_snapshot_file(path)
@@ -183,6 +184,7 @@ class VaultStore:
         """Verify blob existence, size, SHA-256, and MD5 digests for every snapshot entry."""
         safe_id = _validate_identifier(snapshot_id, "snapshot_id")
         path = self._snapshots_dir / f"{safe_id}.json"
+        self._ensure_no_symlink_escape(path)
         if not path.is_file():
             raise SnapshotNotFoundError(f"Snapshot not found: {safe_id}")
         try:
@@ -190,9 +192,17 @@ class VaultStore:
         except WorldChestError as exc:
             return [str(exc)]
         errors: list[str] = []
+        seen_paths: set[str] = set()
         for entry in manifest.files:
             entry_error = self._verify_entry(entry)
             errors.extend(entry_error)
+            if not entry_error:
+                if entry.relative_path in seen_paths:
+                    errors.append(
+                        f"{entry.relative_path}: duplicate relative path in snapshot manifest"
+                    )
+                else:
+                    seen_paths.add(entry.relative_path)
         return errors
 
     def materialize_snapshot_files(
@@ -293,6 +303,7 @@ class VaultStore:
         """Load a single restore receipt by validated ID."""
         safe_id = _validate_identifier(receipt_id, "receipt_id")
         path = self._receipts_dir / f"{safe_id}.json"
+        self._ensure_no_symlink_escape(path)
         if not path.is_file():
             raise SnapshotNotFoundError(f"Restore receipt not found: {safe_id}")
         return self._read_receipt_file(path)

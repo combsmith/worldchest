@@ -613,6 +613,18 @@ def test_symlinks_inside_vault_are_rejected(tmp_path: Path) -> None:
     with pytest.raises(UnsafeArchiveError, match="symlink"):
         store.get_snapshot(manifest.snapshot_id)
 
+    dangling_snap = store.vault_dir / "snapshots" / "snap-dangling.json"
+    dangling_snap.symlink_to(tmp_path / "does-not-exist.json")
+    with pytest.raises(UnsafeArchiveError, match="symlink"):
+        store.get_snapshot("snap-dangling")
+    with pytest.raises(UnsafeArchiveError, match="symlink"):
+        store.verify_snapshot_integrity("snap-dangling")
+
+    dangling_rcpt = store.vault_dir / "receipts" / "rcpt-dangling.json"
+    dangling_rcpt.symlink_to(tmp_path / "does-not-exist-rcpt.json")
+    with pytest.raises(UnsafeArchiveError, match="symlink"):
+        store.get_restore_receipt("rcpt-dangling")
+
     resolved_escape = tmp_path / "other" / "file.json"
     with pytest.raises(UnsafeArchiveError, match="escapes vault root"):
         store._ensure_no_symlink_escape(resolved_escape)
@@ -620,6 +632,12 @@ def test_symlinks_inside_vault_are_rejected(tmp_path: Path) -> None:
     symlink_vault = tmp_path / "sym_vault"
     symlink_vault.symlink_to(store.vault_dir)
     sym_store = VaultStore(symlink_vault)
+    with pytest.raises(UnsafeArchiveError, match="symlink"):
+        sym_store.get_snapshot("snap-absent")
+    with pytest.raises(UnsafeArchiveError, match="symlink"):
+        sym_store.verify_snapshot_integrity("snap-absent")
+    with pytest.raises(UnsafeArchiveError, match="symlink"):
+        sym_store.get_restore_receipt("rcpt-absent")
     with pytest.raises(UnsafeArchiveError, match="symlink"):
         sym_store.list_snapshots()
     with pytest.raises(UnsafeArchiveError, match="symlink"):
@@ -667,3 +685,17 @@ def test_hidden_dotfiles_and_stray_files_are_ignored(tmp_path: Path) -> None:
     summary = store.storage_summary()
     assert summary["unique_blob_count"] == 4
     assert summary["vault_blob_bytes"] == snap.newly_stored_bytes
+
+
+def test_verify_snapshot_integrity_rejects_duplicate_relative_paths(tmp_path: Path) -> None:
+    store = _make_consented_store(tmp_path)
+    manifest = store.create_snapshot(_sample_world_files(), source_kind="folder", source_label="t")
+    path = store.vault_dir / "snapshots" / f"{manifest.snapshot_id}.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["files"].append(dict(data["files"][0]))
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    errors = store.verify_snapshot_integrity(manifest.snapshot_id)
+    assert errors and "duplicate relative path" in errors[0].lower()
+    with pytest.raises(IntegrityMismatchError, match="duplicate relative path"):
+        store.materialize_snapshot_files(manifest.snapshot_id)
