@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import struct
 from pathlib import Path
 from unittest.mock import patch
@@ -409,3 +410,39 @@ def test_restore_preserve_unselected_rejects_nested_symlink_and_swapped_file(
             {"minecraftWorlds/W1/level.dat": _encode_level_dat("W1")},
             timestamp_tag="swap_t",
         )
+
+
+def test_scan_raises_when_world_subdirectory_unreadable(tmp_path: Path) -> None:
+    root = tmp_path / "com.mojang"
+    _write_file(root / "minecraftWorlds" / "W1" / "level.dat", b"x")
+    _write_file(root / "minecraftWorlds" / "W1" / "db" / "000001.ldb", b"y")
+    real_scandir = os.scandir
+
+    def _failing_scandir(path: str = ".") -> object:
+        if str(path).endswith("db"):
+            raise PermissionError(13, "denied", str(path))
+        return real_scandir(path)
+
+    with (
+        patch("os.scandir", side_effect=_failing_scandir),
+        pytest.raises(DeviceAccessError, match="Failed to read directory"),
+    ):
+        FilesystemWorldAdapter.scan_com_mojang_dir(root)
+
+
+def test_restore_ancestor_symlink_creates_nothing_outside_root(tmp_path: Path) -> None:
+    root = tmp_path / "com.mojang"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (root / "minecraftWorlds").mkdir(parents=True)
+    (root / "Screenshots").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(UnsafeArchiveError):
+        FilesystemWorldAdapter.restore_to_com_mojang_dir(
+            root,
+            {
+                "minecraftWorlds/W1/level.dat": b"x",
+                "Screenshots/new/sub/file.png": b"png",
+            },
+            timestamp_tag="t1",
+        )
+    assert list(outside.iterdir()) == []

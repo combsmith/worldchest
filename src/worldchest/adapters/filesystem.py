@@ -198,7 +198,12 @@ class FilesystemWorldAdapter:
         resolved_root = base_dir.resolve()
         collected: dict[str, bytes] = {}
 
-        for dirpath, dirnames, filenames in os.walk(base_dir, followlinks=False):
+        def _walk_error(exc: OSError) -> None:
+            raise DeviceAccessError(f"Failed to read directory '{exc.filename}': {exc}") from exc
+
+        for dirpath, dirnames, filenames in os.walk(
+            base_dir, followlinks=False, onerror=_walk_error
+        ):
             current = Path(dirpath)
             safe_dirs: list[str] = []
             for dirname in sorted(dirnames):

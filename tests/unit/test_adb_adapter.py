@@ -77,8 +77,14 @@ class _StaticTarRunner:
         self._returncode = returncode
         self._stderr = stderr
 
-    def run(self, args: Sequence[str], *, timeout_sec: float = 120.0) -> AdbCommandResult:
-        _ = (args, timeout_sec)
+    def run(
+        self,
+        args: Sequence[str],
+        *,
+        timeout_sec: float = 120.0,
+        max_stdout_bytes: int | None = None,
+    ) -> AdbCommandResult:
+        _ = (args, timeout_sec, max_stdout_bytes)
         return AdbCommandResult(
             returncode=self._returncode,
             stdout=self._tar_bytes,
@@ -432,7 +438,14 @@ def test_restore_worlds_raises_when_on_device_verification_fails() -> None:
     base_runner = FakeAdbRunner([device])
 
     class _DroppingLsRunner:
-        def run(self, args: Sequence[str], *, timeout_sec: float = 120.0) -> AdbCommandResult:
+        def run(
+            self,
+            args: Sequence[str],
+            *,
+            timeout_sec: float = 120.0,
+            max_stdout_bytes: int | None = None,
+        ) -> AdbCommandResult:
+            _ = max_stdout_bytes
             if len(args) >= 4 and args[2] == "shell" and args[3].startswith("ls -1"):
                 return AdbCommandResult(returncode=0, stdout=b"", stderr=b"")
             return base_runner.run(args, timeout_sec=timeout_sec)
@@ -539,3 +552,29 @@ def test_restore_refuses_to_reuse_existing_staged_backup_tag() -> None:
     adapter.restore_worlds_android15_safe("S24_DUP", payload, timestamp_tag="dup_tag")
     with pytest.raises(DeviceAccessError, match="already exists"):
         adapter.restore_worlds_android15_safe("S24_DUP", payload, timestamp_tag="dup_tag")
+
+
+def test_pull_com_mojang_files_rejects_stream_over_limit() -> None:
+    device = FakeAdbDevice(serial="S24_01")
+    device.files["minecraftWorlds/W1/level.dat"] = b"x" * 4096
+    adapter = AdbDeviceAdapter(FakeAdbRunner([device]))
+    with pytest.raises(UnsafeArchiveError, match="exceeds maximum"):
+        adapter.pull_com_mojang_files("S24_01", max_uncompressed_bytes=1024)
+
+
+def test_subprocess_runner_bounded_stdout_kills_oversized_output() -> None:
+    runner = SubprocessAdbRunner("python3")
+    with pytest.raises(UnsafeArchiveError, match="exceeds maximum"):
+        runner.run(["-c", "print('x' * 100000)"], max_stdout_bytes=1000)
+    ok = runner.run(["-c", "print('hi')"], max_stdout_bytes=1000)
+    assert ok.returncode == 0
+    assert ok.stdout.strip() == b"hi"
+
+
+def test_subprocess_runner_bounded_missing_binary_and_timeout() -> None:
+    with pytest.raises(DeviceAccessError, match="not found"):
+        SubprocessAdbRunner("adb-missing-binary-xyz").run(["x"], max_stdout_bytes=10)
+    with pytest.raises(DeviceAccessError, match="timed out"):
+        SubprocessAdbRunner("python3").run(
+            ["-c", "import time; time.sleep(5)"], timeout_sec=0.2, max_stdout_bytes=10
+        )

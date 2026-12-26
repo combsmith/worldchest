@@ -9,6 +9,7 @@ import shlex
 import subprocess
 import tarfile
 import tempfile
+import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from io import BytesIO
@@ -65,8 +66,18 @@ class AdbCommandResult:
 class AdbRunner(Protocol):
     """Port abstracting ADB subprocess execution for testability."""
 
-    def run(self, args: Sequence[str], *, timeout_sec: float = 120.0) -> AdbCommandResult:
-        """Execute adb with the given argument vector."""
+    def run(
+        self,
+        args: Sequence[str],
+        *,
+        timeout_sec: float = 120.0,
+        max_stdout_bytes: int | None = None,
+    ) -> AdbCommandResult:
+        """Execute adb with the given argument vector.
+
+        When ``max_stdout_bytes`` is set, the process is terminated and
+        ``UnsafeArchiveError`` is raised as soon as stdout exceeds that bound.
+        """
 
 
 def _validate_serial(serial: str) -> str:
@@ -105,9 +116,76 @@ class SubprocessAdbRunner:
             raise DeviceAccessError("ADB binary path cannot be empty or contain NUL bytes")
         self.adb_binary = adb_binary
 
-    def run(self, args: Sequence[str], *, timeout_sec: float = 120.0) -> AdbCommandResult:
+    def run(
+        self,
+        args: Sequence[str],
+        *,
+        timeout_sec: float = 120.0,
+        max_stdout_bytes: int | None = None,
+    ) -> AdbCommandResult:
         """Invoke [adb_binary, *args] directly with captured stdout and stderr."""
         cmd = [self.adb_binary, *args]
+        if max_stdout_bytes is None:
+            return self._run_captured(cmd, args, timeout_sec)
+        return self._run_bounded(cmd, args, timeout_sec, max_stdout_bytes)
+
+    def _run_bounded(
+        self,
+        cmd: list[str],
+        args: Sequence[str],
+        timeout_sec: float,
+        max_stdout_bytes: int,
+    ) -> AdbCommandResult:
+        try:
+            with tempfile.TemporaryFile() as stderr_file:
+                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=stderr_file)
+                timed_out = threading.Event()
+
+                def _expire() -> None:
+                    timed_out.set()
+                    proc.kill()
+
+                timer = threading.Timer(timeout_sec, _expire)
+                timer.start()
+                chunks: list[bytes] = []
+                total = 0
+                try:
+                    stdout = proc.stdout
+                    if stdout is None:
+                        raise DeviceAccessError("ADB subprocess provided no stdout pipe")
+                    while chunk := stdout.read(65_536):
+                        total += len(chunk)
+                        if total > max_stdout_bytes:
+                            proc.kill()
+                            raise UnsafeArchiveError(
+                                f"ADB output exceeds maximum of {max_stdout_bytes} bytes"
+                            )
+                        chunks.append(chunk)
+                    returncode = proc.wait()
+                finally:
+                    timer.cancel()
+                    if proc.poll() is None:
+                        proc.kill()
+                    proc.wait()
+                    if proc.stdout is not None:
+                        proc.stdout.close()
+                if timed_out.is_set():
+                    raise DeviceAccessError(
+                        f"ADB command timed out after {timeout_sec}s: {' '.join(args[:2])}"
+                    )
+                stderr_file.seek(0)
+                stderr = stderr_file.read()
+        except FileNotFoundError as exc:
+            raise DeviceAccessError(f"ADB binary not found: {self.adb_binary}") from exc
+        except OSError as exc:
+            raise DeviceAccessError(
+                f"Failed to execute ADB binary '{self.adb_binary}': {exc}"
+            ) from exc
+        return AdbCommandResult(returncode=returncode, stdout=b"".join(chunks), stderr=stderr)
+
+    def _run_captured(
+        self, cmd: list[str], args: Sequence[str], timeout_sec: float
+    ) -> AdbCommandResult:
         try:
             completed = subprocess.run(
                 cmd,
@@ -161,9 +239,20 @@ class FakeAdbRunner:
         self.connected_hosts: set[str] = set()
         self.command_log: list[tuple[str, ...]] = []
 
-    def run(self, args: Sequence[str], *, timeout_sec: float = 120.0) -> AdbCommandResult:
+    def run(
+        self,
+        args: Sequence[str],
+        *,
+        timeout_sec: float = 120.0,
+        max_stdout_bytes: int | None = None,
+    ) -> AdbCommandResult:
         """Simulate supported ADB commands against in-memory devices."""
         _ = timeout_sec
+        if max_stdout_bytes is not None:
+            result = self.run(args, timeout_sec=timeout_sec)
+            if len(result.stdout) > max_stdout_bytes:
+                raise UnsafeArchiveError(f"ADB output exceeds maximum of {max_stdout_bytes} bytes")
+            return result
         cmd = tuple(args)
         self.command_log.append(cmd)
 
@@ -464,8 +553,17 @@ class AdbDeviceAdapter:
     def __init__(self, runner: AdbRunner) -> None:
         self._runner = runner
 
-    def _run_checked(self, args: Sequence[str], *, context: str) -> AdbCommandResult:
-        result = self._runner.run(args)
+    def _run_checked(
+        self,
+        args: Sequence[str],
+        *,
+        context: str,
+        max_stdout_bytes: int | None = None,
+    ) -> AdbCommandResult:
+        if max_stdout_bytes is None:
+            result = self._runner.run(args)
+        else:
+            result = self._runner.run(args, max_stdout_bytes=max_stdout_bytes)
         if result.returncode != 0:
             stderr = result.stderr.decode("utf-8", errors="replace").strip()
             raise DeviceAccessError(f"{context} failed (exit {result.returncode}): {stderr}")
@@ -608,6 +706,7 @@ class AdbDeviceAdapter:
         result = self._run_checked(
             ["-s", valid_serial, "exec-out", exec_cmd],
             context=f"Pulling Minecraft worlds from {valid_serial}",
+            max_stdout_bytes=max_uncompressed_bytes,
         )
         try:
             with tarfile.open(fileobj=BytesIO(result.stdout), mode="r:*") as tf:
@@ -679,7 +778,8 @@ class AdbDeviceAdapter:
                 f" && if [ -d {q_staged_worlds} ]; then for d in {q_staged_worlds}/*; do"
                 ' if [ -d "$d" ]; then if [ ! -L "$d" ]; then'
                 ' wid=$(basename "$d");'
-                f' if [ ! -e {q_worlds}/"$wid" ]; then cp -a "$d" {q_worlds}/"$wid"; fi;'
+                f' if [ ! -e {q_worlds}/"$wid" ]; then cp -a "$d" {q_worlds}/"$wid"'
+                " || exit 1; fi;"
                 " fi; fi; done; fi"
             )
         stage_script = (
