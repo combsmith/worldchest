@@ -259,16 +259,105 @@ def test_service_uses_adb_path_env_and_cli_handles_blank_vault(
         _format_server_endpoint((all_interfaces, 8765))
 
 
-def test_destination_lock_shared_between_com_mojang_and_worlds_dir(tmp_path: Path) -> None:
-    root = _destination_lock("folder", str(tmp_path / "com.mojang"))
-    worlds = _destination_lock("folder", str(tmp_path / "com.mojang" / "minecraftWorlds"))
-    assert root is worlds
+def test_destination_lock_unifies_com_mojang_and_minecraft_worlds(tmp_path: Path) -> None:
+    parent_lock = _destination_lock("folder", str(tmp_path / "com.mojang"))
+    child_lock = _destination_lock("folder", str(tmp_path / "com.mojang" / "minecraftWorlds"))
+    lower_lock = _destination_lock("folder", str(tmp_path / "com.mojang" / "minecraftworlds"))
+    assert parent_lock is child_lock
+    assert parent_lock is lower_lock
 
 
-def test_cli_usage_errors_carry_disclaimer_and_exit_2(
-    capsys: pytest.CaptureFixture[str],
+def test_cli_downgrade_override_and_argparse_disclaimer(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert main(["bogus-command"]) == 2
-    assert OFFICIAL_DISCLAIMER in capsys.readouterr().err
+    vault = tmp_path / "vault"
+    src = tmp_path / "src"
+    world = src / "minecraftWorlds" / "future"
+    world.mkdir(parents=True)
+    (world / "level.dat").write_bytes(
+        build_bedrock_level_dat(
+            level_name="Future",
+            min_compatible_version=(27, 0, 0, 0, 0),
+        )
+    )
+    dest = tmp_path / "dest"
+
+    assert main(["--vault", str(vault), "consent", "--adult", "--guardian", "Parent"]) == 0
+    capsys.readouterr()
+    assert main(["--vault", str(vault), "--json", "backup", "--folder", str(src)]) == 0
+    import json
+
+    snap_id = json.loads(capsys.readouterr().out)["data"]["snapshot_id"]
+
+    # Normal compatible restore sets downgrade_override_used=False
+    assert (
+        main(
+            [
+                "--vault",
+                str(vault),
+                "--json",
+                "restore",
+                "--snapshot",
+                snap_id,
+                "--folder",
+                str(dest),
+                "--target-version",
+                "27.0",
+            ]
+        )
+        == 0
+    )
+    normal_data = json.loads(capsys.readouterr().out)["data"]
+    assert normal_data["downgrade_override_used"] is False
+
+    # Override restore sets downgrade_override_used=True in JSON and prints Override line in text
+    assert (
+        main(
+            [
+                "--vault",
+                str(vault),
+                "--json",
+                "restore",
+                "--snapshot",
+                snap_id,
+                "--folder",
+                str(dest),
+                "--target-version",
+                "26.70",
+                "--allow-downgrade",
+            ]
+        )
+        == 0
+    )
+    override_data = json.loads(capsys.readouterr().out)["data"]
+    assert override_data["downgrade_override_used"] is True
+
+    assert (
+        main(
+            [
+                "--vault",
+                str(vault),
+                "restore",
+                "--snapshot",
+                snap_id,
+                "--folder",
+                str(dest),
+                "--target-version",
+                "26.70",
+                "--allow-downgrade",
+            ]
+        )
+        == 0
+    )
+    override_text = capsys.readouterr().out
+    assert "Override:" in override_text
+    assert "--allow-downgrade" in override_text
+
+    # Argparse usage errors carry OFFICIAL_DISCLAIMER on stderr and exit 2
+    assert main(["--unknown-flag"]) == 2
+    err = capsys.readouterr().err
+    assert OFFICIAL_DISCLAIMER in err
+
     assert main(["restore"]) == 2
-    assert OFFICIAL_DISCLAIMER in capsys.readouterr().err
+    sub_err = capsys.readouterr().err
+    assert OFFICIAL_DISCLAIMER in sub_err

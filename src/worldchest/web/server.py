@@ -720,6 +720,7 @@ class WorldChestRequestHandler(BaseHTTPRequestHandler):
                 "receipt": receipt.to_dict(),
                 "compatibility_fully_verified": compat_report.fully_verified,
                 "compatibility_warnings": warnings,
+                "downgrade_override_used": bool(allow_override and not compat_report.compatible),
             },
         )
 

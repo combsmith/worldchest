@@ -152,6 +152,8 @@ def test_dashboard_html_disclosures_headers_and_testids(tmp_path: Path) -> None:
         assert "Cleared in-game load confirmations" in page
         assert "compatibility_warnings" in page
         assert "Failed to load" in page
+        assert "[OK] Snapshot checksums verified & files copied" in page
+        assert "Vault snapshot checksums are verified before copying" in page
         assert OFFICIAL_DISCLAIMER in page
         assert PUBLISHER_NAME in page
         assert SUPPORT_EMAIL in page
@@ -958,6 +960,7 @@ def test_http_hardening_send_error_headers_smuggling_xss_and_confirm_replace(
         assert status == 200
         assert r_res["compatibility_fully_verified"] is False
         assert r_res["compatibility_warnings"]
+        assert r_res["downgrade_override_used"] is False
         rcpt_id = str(_as_dict(r_res["receipt"])["receipt_id"])
 
         # confirm-load rejects [] when replace omitted/false; accepts [] when replace=true.

@@ -698,7 +698,9 @@ def _build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", default=argparse.SUPPRESS, help=argparse.SUPPRESS
     )
 
-    subparsers = parser.add_subparsers(dest="command", required=True)
+    subparsers = parser.add_subparsers(
+        dest="command", required=True, parser_class=_WorldChestArgumentParser
+    )
     _register_vault_commands(subparsers, common)
     _register_adb_commands(subparsers, common)
     _register_transfer_commands(subparsers, common)
