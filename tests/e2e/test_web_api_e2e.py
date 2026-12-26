@@ -110,25 +110,48 @@ def _build_mcworld_bytes(
     return buf.getvalue()
 
 
-def _assert_security_headers(headers: dict[str, str]) -> None:
+def _assert_security_headers(
+    headers: dict[str, str],
+    *,
+    expect_script_nonce: bool = False,
+) -> str | None:
     csp = headers["content-security-policy"]
     assert "default-src 'self'" in csp
+    assert "connect-src 'self'" in csp
     assert "frame-ancestors 'none'" in csp
     assert "base-uri 'none'" in csp
+    assert "form-action 'self'" in csp
     assert headers["x-content-type-options"] == "nosniff"
     assert headers["x-frame-options"] == "DENY"
     assert headers["cache-control"] == "no-store"
+    assert headers["referrer-policy"] == "no-referrer"
+    script_match = re.search(r"script-src ([^;]+)", csp)
+    assert script_match is not None
+    script_src = script_match.group(1)
+    assert "'unsafe-inline'" not in script_src
+    if expect_script_nonce:
+        nonce_match = re.search(r"'nonce-([A-Za-z0-9_\-]+)'", script_src)
+        assert nonce_match is not None
+        return nonce_match.group(1)
+    assert "'none'" in script_src
+    return None
 
 
 def test_dashboard_html_disclosures_headers_and_testids(tmp_path: Path) -> None:
-    # Functional requirement: Dashboard serves compliant copy, CSRF meta tag, CSP, and test IDs.
+    # Functional requirement: Dashboard serves compliant copy, CSRF meta, CSP nonce, and test IDs.
     with _live_server(tmp_path / "vault") as (port, csrf_token, _runner):
         status, headers, raw = _request(port, "GET", "/")
         assert status == 200
         assert headers["content-type"].startswith("text/html")
-        _assert_security_headers(headers)
+        nonce1 = _assert_security_headers(headers, expect_script_nonce=True)
+        assert nonce1 is not None
 
         page = raw.decode("utf-8")
+        assert f'<script nonce="{nonce1}">' in page
+        assert "replace: true" in page
+        assert "Cleared in-game load confirmations" in page
+        assert "compatibility_warnings" in page
+        assert "Failed to load" in page
         assert OFFICIAL_DISCLAIMER in page
         assert PUBLISHER_NAME in page
         assert SUPPORT_EMAIL in page
@@ -138,6 +161,11 @@ def test_dashboard_html_disclosures_headers_and_testids(tmp_path: Path) -> None:
         )
         assert meta_match is not None
         assert meta_match.group(1) == csrf_token
+
+        status2, headers2, _raw2 = _request(port, "GET", "/")
+        assert status2 == 200
+        nonce2 = _assert_security_headers(headers2, expect_script_nonce=True)
+        assert nonce2 is not None and nonce2 != nonce1
 
         for testid in (
             "official-disclaimer",
@@ -730,7 +758,7 @@ def test_filesystem_error_returns_structured_json_error(tmp_path: Path) -> None:
     vault_path = tmp_path / "vault-is-a-file"
     vault_path.write_text("not a directory", encoding="utf-8")
     with _live_server(vault_path) as (port, token, _runner):
-        status, _h, data = _post_json(
+        status, headers, data = _post_json(
             port,
             "/api/consent",
             {"guardian_confirmed_adult": True, "guardian_label": "Parent"},
@@ -738,3 +766,236 @@ def test_filesystem_error_returns_structured_json_error(tmp_path: Path) -> None:
         )
         assert status == 500
         assert "error" in data
+        assert headers.get("connection", "").lower() == "close"
+        _assert_security_headers(headers)
+
+
+def test_http_hardening_send_error_headers_smuggling_xss_and_confirm_replace(
+    tmp_path: Path,
+) -> None:
+    import socket
+    from unittest.mock import patch
+
+    from worldchest.web.server import _encode_xss_safe_json, _is_allowed_origin
+
+    # XSS-safe JSON escaping is lossless under json.loads and escapes markup chars on the wire.
+    tricky = {"msg": "<script>alert(1)</script>&\"'&lt;", "ok": True}
+    wire = _encode_xss_safe_json(tricky).decode("utf-8")
+    assert "<script>" not in wire
+    assert "\\u003c" in wire
+    assert "\\u003e" in wire
+    assert "\\u0026" in wire
+    assert json.loads(wire) == tricky
+    assert _is_allowed_origin("http://127.0.0.1", 80) is True
+    assert _is_allowed_origin("http://localhost", 80) is True
+    assert _is_allowed_origin("http://127.0.0.1:8080", 80) is False
+
+    vault_dir = tmp_path / "vault"
+    src_dir = tmp_path / "src"
+    world_dir = src_dir / "minecraftWorlds" / "w1"
+    world_dir.mkdir(parents=True)
+    (world_dir / "level.dat").write_bytes(
+        build_bedrock_level_dat(level_name="Safe World", min_compatible_version=(26, 70, 0, 0, 0))
+    )
+    restore_dir = tmp_path / "restore_dest"
+
+    with _live_server(vault_dir) as (port, token, _runner):
+        # Unsupported verb returns JSON 501 with full security headers + Connection: close.
+        status, headers, raw = _request(port, "OPTIONS", "/api/status")
+        assert status == 501
+        _assert_security_headers(headers)
+        assert headers.get("connection", "").lower() == "close"
+        err_501 = json.loads(raw.decode("utf-8"))
+        assert err_501["disclaimer"] == OFFICIAL_DISCLAIMER
+        assert err_501["error_type"] == "HTTPError"
+
+        # HEAD omits body on send_error.
+        status, headers, raw = _request(port, "HEAD", "/api/status")
+        assert status == 501
+        assert raw == b""
+        _assert_security_headers(headers)
+
+        # Grant consent with valid loopback Referer when Origin is absent.
+        status, _h, _d = _request(
+            port,
+            "POST",
+            "/api/consent",
+            body=json.dumps(
+                {"guardian_confirmed_adult": True, "guardian_label": "Parent"}
+            ).encode(),
+            headers={
+                "Content-Type": "application/json",
+                "X-WorldChest-Token": token,
+                "Referer": f"http://127.0.0.1:{port}/",
+            },
+        )
+        assert status == 200
+
+        # Invalid Referer when Origin is absent -> 403.
+        status, _h, _d = _request(
+            port,
+            "POST",
+            "/api/consent",
+            body=json.dumps(
+                {"guardian_confirmed_adult": True, "guardian_label": "Parent"}
+            ).encode(),
+            headers={
+                "Content-Type": "application/json",
+                "X-WorldChest-Token": token,
+                "Referer": "https://evil.example/",
+            },
+        )
+        assert status == 403
+
+        # Duplicate headers and non-RFC Content-Length -> 403 / 422 with Connection: close.
+        raw_cases = [
+            (
+                f"POST /api/consent HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                f"X-WorldChest-Token: {token}\r\nOrigin: http://127.0.0.1:{port}\r\n"
+                f"Origin: http://127.0.0.1:{port}\r\nContent-Length: 2\r\n\r\n{{}}",
+                403,
+            ),
+            (
+                f"POST /api/consent HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                f"X-WorldChest-Token: {token}\r\nX-WorldChest-Token: {token}\r\n"
+                f"Content-Length: 2\r\n\r\n{{}}",
+                403,
+            ),
+            (
+                f"POST /api/consent HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                f"X-WorldChest-Token: {token}\r\nTransfer-Encoding: identity\r\n"
+                f"Content-Length: 2\r\n\r\n{{}}",
+                422,
+            ),
+            (
+                f"POST /api/consent HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                f"X-WorldChest-Token: {token}\r\nTransfer-Encoding: identity\r\n"
+                f"Transfer-Encoding: chunked\r\n\r\n",
+                422,
+            ),
+            (
+                f"POST /api/consent HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                f"X-WorldChest-Token: {token}\r\n"
+                f"Content-Length: 2\r\nContent-Length: 2\r\n\r\n{{}}",
+                422,
+            ),
+            (
+                f"POST /api/consent HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                f"X-WorldChest-Token: {token}\r\nContent-Length: +2\r\n\r\n{{}}",
+                422,
+            ),
+            (
+                f"GET /api/status HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                f"Content-Length: 5\r\n\r\nhello",
+                422,
+            ),
+        ]
+        for wire_req, expected_status in raw_cases:
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                sock.sendall(wire_req.encode("ascii"))
+                resp = sock.recv(4096).decode("utf-8", errors="replace")
+            assert f" {expected_status} " in resp.splitlines()[0], resp
+            assert "connection: close" in resp.lower()
+
+        # Rejected 403 POST with pipelined body closes connection cleanly (no smuggling).
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+            smuggle = (
+                f"POST /api/consent HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                f"Content-Length: 36\r\n\r\n"
+                f"GET /api/status HTTP/1.1\r\nHost: x\r\n\r\n"
+            )
+            sock.sendall(smuggle.encode("ascii"))
+            first = sock.recv(4096).decode("utf-8", errors="replace")
+            assert " 403 " in first.splitlines()[0]
+            assert "connection: close" in first.lower()
+            remainder = sock.recv(4096)
+            assert remainder == b"" or b"200 OK" not in remainder
+
+        # ADB backup with source_version -> 422.
+        status, _h, adb_ver_err = _post_json(
+            port,
+            "/api/backup",
+            {
+                "source_kind": "adb",
+                "source_path_or_serial": "S1",
+                "source_version": "26.70",
+            },
+            header_value=token,
+        )
+        assert status == 422
+        assert adb_ver_err["error_type"] == "ValueError"
+
+        # Backup, verify unknown export world_id -> 404, dot-dot -> 422, control char -> 422.
+        status, _h, b_res = _post_json(
+            port,
+            "/api/backup",
+            {"source_kind": "folder", "source_path_or_serial": str(src_dir)},
+            header_value=token,
+        )
+        assert status == 200
+        snap_id = str(_as_dict(b_res["snapshot"])["snapshot_id"])
+
+        status, _h, _raw = _request(port, "GET", f"/api/snapshots/{snap_id}/worlds/nope/mcworld")
+        assert status == 404
+        status, _h, _raw = _request(port, "GET", f"/api/snapshots/{snap_id}/worlds/%2e%2e/mcworld")
+        assert status == 422
+        status, _h, _raw = _request(
+            port, "GET", f"/api/snapshots/{snap_id}/worlds/bad%0Aid/mcworld"
+        )
+        assert status == 422
+
+        # Folder restore without target_version surfaces compatibility warnings.
+        status, _h, r_res = _post_json(
+            port,
+            "/api/restore",
+            {
+                "snapshot_id": snap_id,
+                "target_kind": "folder",
+                "target_path_or_serial": str(restore_dir),
+            },
+            header_value=token,
+        )
+        assert status == 200
+        assert r_res["compatibility_fully_verified"] is False
+        assert r_res["compatibility_warnings"]
+        rcpt_id = str(_as_dict(r_res["receipt"])["receipt_id"])
+
+        # confirm-load rejects [] when replace omitted/false; accepts [] when replace=true.
+        status, _h, empty_err = _post_json(
+            port,
+            f"/api/receipts/{rcpt_id}/confirm-load",
+            {"verified_world_ids": []},
+            header_value=token,
+        )
+        assert status == 422
+        assert empty_err["error_type"] == "ValueError"
+
+        status, _h, ok_add = _post_json(
+            port,
+            f"/api/receipts/{rcpt_id}/confirm-load",
+            {"verified_world_ids": ["w1"]},
+            header_value=token,
+        )
+        assert status == 200
+        assert _as_dict(ok_add["receipt"])["verified_world_ids"] == ["w1"]
+
+        status, _h, ok_clear = _post_json(
+            port,
+            f"/api/receipts/{rcpt_id}/confirm-load",
+            {"verified_world_ids": [], "replace": True},
+            header_value=token,
+        )
+        assert status == 200
+        assert _as_dict(ok_clear["receipt"])["verified_world_ids"] == []
+
+        # Unexpected RuntimeError returns sanitized 500 JSON without leaking detail.
+        with patch.object(
+            WorldChestService,
+            "get_status",
+            side_effect=RuntimeError("/secret/local/path boom"),
+        ):
+            status, headers, raw = _request(port, "GET", "/api/status")
+        assert status == 500
+        assert "/secret/local/path" not in raw.decode("utf-8")
+        assert headers.get("connection", "").lower() == "close"
+        assert json.loads(raw.decode("utf-8"))["error"] == "Internal server error."

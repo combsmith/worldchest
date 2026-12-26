@@ -732,7 +732,7 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
     </footer>
   </div>
 
-  <script>
+  <script nonce="__CSP_NONCE__">
     (() => {
       const csrfMeta = document.querySelector('meta[name="worldchest-csrf-token"]');
       const CSRF_TOKEN = csrfMeta ? csrfMeta.getAttribute("content") || "" : "";
@@ -1024,10 +1024,18 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
             const res = await apiRequest(
               "POST",
               `/api/receipts/${encodeURIComponent(rcpt.receipt_id)}/confirm-load`,
-              { verified_world_ids: checked }
+              { verified_world_ids: checked, replace: true }
             );
             if (!res.ok) return setError(res.data.error || "Could not save load check");
-            setStatus(`[OK] Saved in-game load confirmation for ${rcpt.receipt_id}.`, "ok");
+            if (checked.length === 0) {
+              setStatus(`[!] Cleared in-game load confirmations for ${rcpt.receipt_id}.`, "warn");
+            } else {
+              setStatus(
+                `[OK] Saved in-game load confirmation for ${rcpt.receipt_id} ` +
+                  `(${checked.length}/${rcpt.world_ids.length} confirmed).`,
+                "ok"
+              );
+            }
             await refreshAll();
           });
           card.appendChild(saveBtn);
@@ -1041,13 +1049,27 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
           apiRequest("GET", "/api/snapshots"),
           apiRequest("GET", "/api/receipts"),
         ]);
-        if (statusRes.ok) renderStatus(statusRes.data);
+        const errors = [];
+        if (statusRes.ok) {
+          renderStatus(statusRes.data);
+        } else {
+          errors.push(statusRes.data.error || `Status request failed (${statusRes.status})`);
+        }
         if (snapsRes.ok) {
           const snaps = snapsRes.data.snapshots || [];
           renderSnapshots(snaps);
           if (snaps.length) renderClutter(snaps[0].worlds, "My World Clutter (Latest Snapshot)");
+        } else {
+          errors.push(snapsRes.data.error || `Snapshots request failed (${snapsRes.status})`);
         }
-        if (rcptRes.ok) renderReceipts(rcptRes.data.receipts || []);
+        if (rcptRes.ok) {
+          renderReceipts(rcptRes.data.receipts || []);
+        } else {
+          errors.push(rcptRes.data.error || `Receipts request failed (${rcptRes.status})`);
+        }
+        if (errors.length) {
+          throw new Error(errors.join("; "));
+        }
       }
 
       document.getElementById("consent-form").addEventListener("submit", async (evt) => {
@@ -1191,10 +1213,23 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
           return;
         }
         if (!res.ok) return setError(res.data.error || "Restore failed");
-        setStatus(
-          `[OK] Files copied (${res.data.receipt.receipt_id}). Open worlds in Minecraft to verify.`,
-          "ok"
-        );
+        const compatWarnings = res.data.compatibility_warnings || [];
+        if (compatWarnings.length) {
+          compatWarning.textContent = `[!] ${compatWarnings.join(" ")}`;
+          compatWarning.hidden = false;
+          setStatus(
+            `[!] Files copied (${res.data.receipt.receipt_id}), ` +
+              "but compatibility check could not verify all worlds. " +
+              "Check Minecraft version before opening.",
+            "warn"
+          );
+        } else {
+          setStatus(
+            `[OK] Files copied (${res.data.receipt.receipt_id}). ` +
+              "Open worlds in Minecraft to verify.",
+            "ok"
+          );
+        }
         await refreshAll();
       });
 
@@ -1208,10 +1243,11 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
 """
 
 
-def render_dashboard_html(csrf_token: str) -> str:
+def render_dashboard_html(csrf_token: str, *, csp_nonce: str = "") -> str:
     """Render the self-contained Parent Companion dashboard HTML with escaped tokens."""
     replacements = {
         "__CSRF_TOKEN__": html.escape(csrf_token, quote=True),
+        "__CSP_NONCE__": html.escape(csp_nonce, quote=True),
         "__BRAND_NAME__": html.escape(BRAND_NAME, quote=True),
         "__SECONDARY_TAGLINE__": html.escape(SECONDARY_TAGLINE, quote=True),
         "__OFFICIAL_DISCLAIMER__": html.escape(OFFICIAL_DISCLAIMER, quote=True),

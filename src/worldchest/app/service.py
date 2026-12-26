@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import os
+import secrets
 import threading
+import weakref
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,7 +25,11 @@ from worldchest.brand import (
     SECONDARY_TAGLINE,
     SUPPORT_EMAIL,
 )
-from worldchest.domain.compatibility import check_restore_compatibility, find_prunable_worlds
+from worldchest.domain.compatibility import (
+    CompatibilityReport,
+    check_restore_compatibility,
+    find_prunable_worlds,
+)
 from worldchest.domain.models import (
     BedrockVersion,
     DeviceAccessError,
@@ -31,6 +38,7 @@ from worldchest.domain.models import (
     ParentConsentRecord,
     RestoreReceipt,
     SnapshotManifest,
+    SnapshotNotFoundError,
     VersionIncompatibleError,
     WorldChestError,
     WorldMetadata,
@@ -38,19 +46,42 @@ from worldchest.domain.models import (
 from worldchest.vault.store import VaultStore
 
 _MAX_RECEIPT_LABEL_LEN = 200
-_DESTINATION_LOCKS: dict[tuple[str, str], threading.Lock] = {}
+_DESTINATION_LOCKS: weakref.WeakValueDictionary[tuple[str, str], threading.Lock] = (
+    weakref.WeakValueDictionary()
+)
 _DESTINATION_LOCKS_GUARD = threading.Lock()
+
+
+def _lexical_folder_key(raw_target: str) -> str:
+    """Normalize a folder path lexically without querying the filesystem."""
+    candidate = raw_target.replace("\\", "/")
+    if not candidate.startswith("/"):
+        candidate = f"{Path.cwd().as_posix()}/{candidate}"
+    parts: list[str] = []
+    for segment in candidate.split("/"):
+        if segment in ("", "."):
+            continue
+        if segment == "..":
+            if parts:
+                parts.pop()
+            continue
+        parts.append(segment)
+    return "/" + "/".join(parts)
 
 
 def _destination_lock(target_kind: str, target: str) -> threading.Lock:
     """Return the process-wide lock serializing restores to one destination."""
-    key = (target_kind, str(Path(target).resolve()) if target_kind == "folder" else target)
+    key = (target_kind, _lexical_folder_key(target) if target_kind == "folder" else target)
     with _DESTINATION_LOCKS_GUARD:
-        return _DESTINATION_LOCKS.setdefault(key, threading.Lock())
+        lock = _DESTINATION_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _DESTINATION_LOCKS[key] = lock
+        return lock
 
 
 def _timestamp_tag() -> str:
-    return datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    return f"{datetime.now(UTC).strftime('%Y%m%dT%H%M%S%fZ')}-{secrets.token_hex(3)}"
 
 
 class WorldChestService:
@@ -60,8 +91,21 @@ class WorldChestService:
         self.vault_dir = vault_dir
         self.vault = VaultStore(vault_dir)
         self.filesystem = FilesystemWorldAdapter()
-        self.adb_runner: AdbRunner = adb_runner if adb_runner is not None else SubprocessAdbRunner()
+        if adb_runner is not None:
+            self.adb_runner: AdbRunner = adb_runner
+        else:
+            env_adb = os.environ.get("ADB_PATH", "").strip()
+            self.adb_runner = (
+                SubprocessAdbRunner(adb_binary=env_adb) if env_adb else SubprocessAdbRunner()
+            )
         self.adb = AdbDeviceAdapter(self.adb_runner)
+
+    def _require_adb_device_ready(self, serial: str, *, action: str) -> DeviceDiagnosis:
+        diagnosis = self.adb.diagnose_device(serial)
+        if diagnosis.state != "device":
+            details = "; ".join(diagnosis.warnings) or f"Device state is {diagnosis.state!r}"
+            raise DeviceAccessError(f"Device {serial!r} is not ready for {action}: {details}")
+        return diagnosis
 
     def init_vault(self) -> dict[str, object]:
         """Initialize the local/parent-owned vault directory and return metadata."""
@@ -134,17 +178,19 @@ class WorldChestService:
         if source_kind == "folder":
             return self.filesystem.list_worlds_in_dir(Path(source_path_or_serial))
         if source_kind == "adb":
+            self._require_adb_device_ready(source_path_or_serial, action="scan")
             files = self.adb.pull_com_mojang_files(source_path_or_serial, include_media=False)
             grouped: dict[str, dict[str, bytes]] = {}
             for rel_path, content in files.items():
                 parts = rel_path.split("/")
-                if len(parts) >= 3 and parts[0] == "minecraftWorlds":
+                if len(parts) >= 3 and parts[0].lower() == "minecraftworlds":
                     grouped.setdefault(parts[1], {})["/".join(parts[2:])] = content
             from worldchest.domain.nbt import extract_world_metadata
 
             return [
                 extract_world_metadata(world_id, inner)
                 for world_id, inner in sorted(grouped.items())
+                if "level.dat" in inner
             ]
         raise WorldChestError(f"Unsupported scan source kind: {source_kind!r}")
 
@@ -173,10 +219,7 @@ class WorldChestService:
     ) -> SnapshotManifest:
         """Stream worlds from an Android device over ADB into a deduplicated snapshot."""
         self.vault.consent.require_consent()
-        diagnosis = self.adb.diagnose_device(serial)
-        if diagnosis.state != "device":
-            details = "; ".join(diagnosis.warnings) or f"Device state is {diagnosis.state!r}"
-            raise DeviceAccessError(f"Device {serial!r} is not ready for backup: {details}")
+        diagnosis = self._require_adb_device_ready(serial, action="backup")
         files = self.adb.pull_com_mojang_files(serial, include_media=include_media)
         return self.vault.create_snapshot(
             files,
@@ -223,6 +266,9 @@ class WorldChestService:
     def export_mcworld(self, snapshot_id: str, world_id: str, output_path: Path) -> Path:
         """Export a single world from a verified snapshot as a .mcworld archive."""
         self.vault.consent.require_consent()
+        manifest = self.vault.get_snapshot(snapshot_id)
+        if world_id not in {world.world_id for world in manifest.worlds}:
+            raise SnapshotNotFoundError(f"World {world_id!r} not found in snapshot {snapshot_id!r}")
         files = self.vault.materialize_snapshot_files(
             snapshot_id, world_ids=[world_id], include_media=False
         )
@@ -240,6 +286,23 @@ class WorldChestService:
         """Verify SHA-256, MD5, and size integrity of every blob in a snapshot."""
         return self.vault.verify_snapshot_integrity(snapshot_id)
 
+    @staticmethod
+    def compatibility_warnings(report: CompatibilityReport) -> list[str]:
+        """Return plain-language soft warnings when restore compatibility is unverified."""
+        warnings: list[str] = []
+        if report.target_version is None:
+            warnings.append(
+                "Target Minecraft version is unknown; downgrade protection could not run. "
+                "Confirm the destination runs a compatible or newer Minecraft release "
+                "before opening worlds."
+            )
+        if report.unverified_world_ids:
+            joined = ", ".join(report.unverified_world_ids)
+            warnings.append(
+                f"Minimum compatible Minecraft version is missing for world(s): {joined}."
+            )
+        return warnings
+
     def restore_snapshot(
         self,
         snapshot_id: str,
@@ -252,6 +315,29 @@ class WorldChestService:
         verify_integrity: bool = True,
     ) -> RestoreReceipt:
         """Restore or rewind a snapshot non-destructively after integrity and version checks."""
+        receipt, _report = self.restore_snapshot_with_report(
+            snapshot_id,
+            target_kind=target_kind,
+            target_path_or_serial=target_path_or_serial,
+            world_ids=world_ids,
+            target_version=target_version,
+            allow_version_override=allow_version_override,
+            verify_integrity=verify_integrity,
+        )
+        return receipt
+
+    def restore_snapshot_with_report(
+        self,
+        snapshot_id: str,
+        *,
+        target_kind: str,
+        target_path_or_serial: str,
+        world_ids: Sequence[str] | None = None,
+        target_version: BedrockVersion | None = None,
+        allow_version_override: bool = False,
+        verify_integrity: bool = True,
+    ) -> tuple[RestoreReceipt, CompatibilityReport]:
+        """Restore a snapshot and return both its receipt and compatibility report."""
         self.vault.consent.require_consent()
         manifest = self.vault.get_snapshot(snapshot_id)
         if verify_integrity:
@@ -277,9 +363,13 @@ class WorldChestService:
                 f"(max {_MAX_RECEIPT_LABEL_LEN} characters); nothing was changed."
             )
 
+        selected_ids = [world.world_id for world in selected_worlds]
         include_media = world_ids is None
         files = self.vault.materialize_snapshot_files(
-            snapshot_id, world_ids=world_ids, include_media=include_media
+            snapshot_id,
+            world_ids=selected_ids if world_ids is not None else None,
+            include_media=include_media,
+            verify_integrity=verify_integrity,
         )
         tag = _timestamp_tag()
         with _destination_lock(target_kind, target_path_or_serial):
@@ -290,23 +380,26 @@ class WorldChestService:
                 tag,
                 preserve_unselected=(world_ids is not None),
             )
-            return self.vault.record_restore_receipt(
+            receipt = self.vault.record_restore_receipt(
                 snapshot_id=snapshot_id,
                 target_kind=target_kind,
                 target_label=target_path_or_serial,
                 target_game_version=effective_target_version,
-                world_ids=[world.world_id for world in selected_worlds],
+                world_ids=selected_ids,
                 staged_backup_path=staged_backup_path,
             )
+        return receipt, report
 
     def _select_worlds_for_restore(
         self, manifest: SnapshotManifest, world_ids: Sequence[str] | None
     ) -> list[WorldMetadata]:
         if world_ids is None:
             return list(manifest.worlds)
+        if not world_ids:
+            raise ValueError("world_ids must not be empty when specified")
         by_id = {world.world_id: world for world in manifest.worlds}
         selected: list[WorldMetadata] = []
-        for wid in world_ids:
+        for wid in dict.fromkeys(world_ids):
             if wid not in by_id:
                 raise WorldChestError(
                     f"World {wid!r} is not present in snapshot {manifest.snapshot_id!r}"
@@ -317,12 +410,10 @@ class WorldChestService:
     def _resolve_target_version(
         self, target_kind: str, target_path_or_serial: str, explicit_version: BedrockVersion | None
     ) -> BedrockVersion | None:
-        if explicit_version is not None:
-            return explicit_version
         if target_kind == "adb":
-            diagnosis = self.adb.diagnose_device(target_path_or_serial)
-            return diagnosis.minecraft_version
-        return None
+            diagnosis = self._require_adb_device_ready(target_path_or_serial, action="restore")
+            return explicit_version if explicit_version is not None else diagnosis.minecraft_version
+        return explicit_version
 
     def _execute_restore_target(
         self,

@@ -35,6 +35,11 @@ from worldchest.domain.models import (
 DEFAULT_VAULT_DIR = ".worldchest-vault"
 DEFAULT_SERVE_HOST = "127.0.0.1"
 DEFAULT_SERVE_PORT = 8765
+_LOOPBACK_URL_PREFIXES: dict[str, str] = {
+    "127.0.0.1": "http://127.0.0.1",
+    "localhost": "http://localhost",
+    "::1": "http://[::1]",
+}
 
 _CLI_EPILOG = (
     f"{OFFICIAL_DISCLAIMER}\n"
@@ -364,7 +369,7 @@ def _cmd_restore(args: argparse.Namespace, service: WorldChestService) -> _Comma
     target_version = (
         BedrockVersion.parse(args.target_version) if args.target_version is not None else None
     )
-    receipt = service.restore_snapshot(
+    receipt, report = service.restore_snapshot_with_report(
         args.snapshot,
         target_kind=target_kind,
         target_path_or_serial=target_dest,
@@ -372,6 +377,7 @@ def _cmd_restore(args: argparse.Namespace, service: WorldChestService) -> _Comma
         target_version=target_version,
         allow_version_override=args.allow_downgrade,
     )
+    compat_warnings = service.compatibility_warnings(report)
     lines = [
         f"Restore complete: {receipt.receipt_id}",
         f"  Snapshot: {receipt.snapshot_id}",
@@ -380,11 +386,16 @@ def _cmd_restore(args: argparse.Namespace, service: WorldChestService) -> _Comma
     ]
     if receipt.staged_backup_path is not None:
         lines.append(f"  Previous games staged at: {receipt.staged_backup_path}")
+    for warning in compat_warnings:
+        lines.append(f"  Warning:  {warning}")
     lines.append(
         "Next step: open each world in-game, then run "
         f"'worldchest confirm-load --receipt {receipt.receipt_id} --world-id <id>'."
     )
-    return _CommandResult(exit_code=0, data=receipt.to_dict(), text="\n".join(lines))
+    payload = receipt.to_dict()
+    payload["compatibility_fully_verified"] = report.fully_verified
+    payload["compatibility_warnings"] = compat_warnings
+    return _CommandResult(exit_code=0, data=payload, text="\n".join(lines))
 
 
 def _cmd_receipts(_args: argparse.Namespace, service: WorldChestService) -> _CommandResult:
@@ -423,8 +434,10 @@ def _format_server_endpoint(server_address: tuple[object, ...]) -> tuple[str, in
     host = raw_host.decode("ascii") if isinstance(raw_host, (bytes, bytearray)) else str(raw_host)
     if not isinstance(raw_port, int):
         raise WorldChestError(f"Unexpected server port value: {raw_port!r}")
-    formatted_host = f"[{host}]" if ":" in host else host
-    return f"http://{formatted_host}:{raw_port}/", raw_port
+    prefix = _LOOPBACK_URL_PREFIXES.get(host.strip().lower())
+    if prefix is None:
+        raise WorldChestError(f"Unexpected non-loopback server host: {host!r}")
+    return f"{prefix}:{raw_port}/", raw_port
 
 
 def _cmd_serve(args: argparse.Namespace, service: WorldChestService) -> _CommandResult:
@@ -640,7 +653,8 @@ def _register_server_command(
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    default_vault = os.environ.get("WORLDCHEST_VAULT", DEFAULT_VAULT_DIR)
+    env_vault = os.environ.get("WORLDCHEST_VAULT", "").strip()
+    default_vault = env_vault or DEFAULT_VAULT_DIR
     parser = argparse.ArgumentParser(
         prog="worldchest",
         description=f"{BRAND_NAME} — {SECONDARY_TAGLINE}",
@@ -701,9 +715,19 @@ def _emit_result(command: str, use_json: bool, result: _CommandResult) -> int:
         envelope = _build_json_envelope(command=command, ok=ok, data=result.data, error=error)
         _write_stdout(json.dumps(envelope, indent=2))
     elif result.exit_code == 0:
-        _write_stdout(f"{result.text}\n{OFFICIAL_DISCLAIMER}")
+        output = (
+            result.text
+            if OFFICIAL_DISCLAIMER in result.text
+            else f"{result.text}\n{OFFICIAL_DISCLAIMER}"
+        )
+        _write_stdout(output)
     else:
-        _write_stderr(f"Error: {result.text}\n{OFFICIAL_DISCLAIMER}")
+        output = (
+            result.text
+            if OFFICIAL_DISCLAIMER in result.text
+            else f"{result.text}\n{OFFICIAL_DISCLAIMER}"
+        )
+        _write_stderr(f"Error: {output}")
     return result.exit_code
 
 
@@ -720,7 +744,10 @@ def main(argv: Sequence[str] | None = None, *, adb_runner: AdbRunner | None = No
     command: str = args.command
     use_json: bool = bool(args.json)
     try:
-        service = _build_service(Path(args.vault), adb_runner)
+        vault_raw = str(args.vault).strip()
+        if not vault_raw:
+            raise ValueError("Vault directory path must not be empty")
+        service = _build_service(Path(vault_raw), adb_runner)
         handler = _DISPATCH[command]
         result = handler(args, service)
     except (WorldChestError, ValueError, OSError) as exc:

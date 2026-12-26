@@ -179,10 +179,10 @@ epics:
 
 verification:
   date: 2026-12-26
-  tests_passed: 333
-  statements: 3175
-  branches: 1134
-  branch_coverage_pct: 95.99
+  tests_passed: 358
+  statements: 3345
+  branches: 1192
+  branch_coverage_pct: 95.97
   mypy_strict: clean
   ruff_check: clean
   ruff_format: clean

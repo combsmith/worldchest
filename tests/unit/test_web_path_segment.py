@@ -8,7 +8,10 @@ from worldchest.domain.models import UnsafeArchiveError
 from worldchest.web.server import _decode_path_segment
 
 
-@pytest.mark.parametrize("raw", [".", "..", "%2e%2e", "a%2Fb", "a%5Cb", "a%00b", ""])
+@pytest.mark.parametrize(
+    "raw",
+    [".", "..", "%2e%2e", "a%2Fb", "a%5Cb", "a%00b", "a%0ab", "a%1fb", "a%7fb", ""],
+)
 def test_decode_path_segment_rejects_unsafe(raw: str) -> None:
     with pytest.raises(UnsafeArchiveError):
         _decode_path_segment(raw, "snapshot id")

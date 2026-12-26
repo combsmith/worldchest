@@ -4,17 +4,17 @@ from __future__ import annotations
 
 import base64
 import binascii
+import html
 import json
 import re
 import secrets
 import shutil
 import socket
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from socketserver import TCPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from worldchest.app.service import WorldChestService
@@ -33,13 +33,37 @@ from worldchest.web.ui import render_dashboard_html
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _MAX_BODY_BYTES = 128 * 1024 * 1024
-_CSP_HEADER = (
-    "default-src 'self'; script-src 'self' 'unsafe-inline'; "
-    "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
-    "base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
-)
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._\-]")
 _CSRF_HEADER = "X-WorldChest-Token"
+_UNEXPECTED_RUNTIME_ERRORS = (
+    RuntimeError,
+    LookupError,
+    ArithmeticError,
+    TypeError,
+    AttributeError,
+    AssertionError,
+)
+
+
+def _build_csp_header(script_nonce: str | None) -> str:
+    script_directive = (
+        f"script-src 'self' 'nonce-{script_nonce}'" if script_nonce else "script-src 'none'"
+    )
+    return (
+        f"default-src 'self'; {script_directive}; "
+        "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+        "connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+    )
+
+
+def _encode_xss_safe_json(payload: Mapping[str, object]) -> bytes:
+    """Serialize JSON while neutralizing HTML markup chars as RFC 8259 Unicode escapes."""
+    escaped = html.escape(json.dumps(payload, ensure_ascii=True), quote=False)
+    safe_json = (
+        escaped.replace("&lt;", "\\u003c").replace("&gt;", "\\u003e").replace("&amp;", "\\u0026")
+    )
+    return safe_json.encode("utf-8")
+
 
 _VERIFY_ROUTE_RE = re.compile(r"^/api/snapshots/([^/]+)/verify$")
 _CONFIRM_LOAD_ROUTE_RE = re.compile(r"^/api/receipts/([^/]+)/confirm-load$")
@@ -68,10 +92,17 @@ class WorldChestHTTPServer(ThreadingHTTPServer):
 
     def server_bind(self) -> None:
         """Bind loopback socket directly without blocking on reverse DNS via getfqdn."""
-        TCPServer.server_bind(self)
+        if self.allow_reuse_address and hasattr(socket, "SO_REUSEADDR"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.socket.bind(self.server_address)
+        self.server_address = self.socket.getsockname()
         host, port = self.server_address[:2]
         self.server_name = str(host)
         self.server_port = int(port)
+
+    def handle_error(self, request: object, client_address: object) -> None:
+        """Suppress raw stderr tracebacks on socket disconnects to avoid path leakage."""
+        _ = (request, client_address)
 
 
 class _IPv6WorldChestHTTPServer(WorldChestHTTPServer):
@@ -85,10 +116,18 @@ def _validate_loopback_host(host: str) -> str:
     return normalized
 
 
+def _effective_http_port(scheme: str, port: int | None) -> int | None:
+    if port is not None:
+        return port
+    return 80 if scheme == "http" else None
+
+
 def _is_allowed_origin(origin: str, port: int) -> bool:
+    if "," in origin or any(ch.isspace() for ch in origin):
+        return False
     try:
         parsed = urlsplit(origin)
-        origin_port = parsed.port
+        origin_port = _effective_http_port(parsed.scheme, parsed.port)
     except ValueError:
         return False
     hostname = (parsed.hostname or "").lower()
@@ -104,13 +143,54 @@ def _is_allowed_origin(origin: str, port: int) -> bool:
     )
 
 
+def _is_allowed_referer(referer: str, port: int) -> bool:
+    if "," in referer or any(ch.isspace() for ch in referer):
+        return False
+    try:
+        parsed = urlsplit(referer)
+        referer_port = _effective_http_port(parsed.scheme, parsed.port)
+    except ValueError:
+        return False
+    hostname = (parsed.hostname or "").lower()
+    return (
+        parsed.scheme == "http"
+        and hostname in _LOOPBACK_HOSTS
+        and referer_port == port
+        and parsed.username is None
+        and parsed.password is None
+    )
+
+
+def _parse_body_length(raw_te: Sequence[str], raw_cl: Sequence[str]) -> int:
+    if raw_te and raw_cl:
+        raise ValueError(
+            "Simultaneous Transfer-Encoding and Content-Length headers are not allowed"
+        )
+    if len(raw_te) > 1:
+        raise ValueError("Multiple Transfer-Encoding headers are not allowed")
+    if len(raw_te) == 1 and raw_te[0].strip().lower() != "identity":
+        raise ValueError("Unsupported Transfer-Encoding; send a Content-Length header")
+    if len(raw_cl) > 1:
+        raise ValueError("Multiple Content-Length headers are not allowed")
+    if not raw_cl:
+        return 0
+    cl_token = raw_cl[0].strip()
+    if not cl_token or not cl_token.isascii() or not cl_token.isdigit():
+        raise ValueError(f"Invalid Content-Length header: {raw_cl[0]!r}")
+    return int(cl_token)
+
+
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+
+
 def _decode_path_segment(raw_segment: str, label: str) -> str:
     decoded = unquote(raw_segment)
     if (
         not decoded
         or "/" in decoded
         or "\\" in decoded
-        or "\x00" in decoded
+        or _has_control_chars(decoded)
         or decoded in (".", "..")
     ):
         raise UnsafeArchiveError(f"Invalid {label} in request path: {raw_segment!r}")
@@ -229,35 +309,39 @@ class WorldChestRequestHandler(BaseHTTPRequestHandler):
         """Suppress default stderr access logging to avoid leaking local identifiers."""
         _ = (format, args)
 
-    def _apply_security_headers(self) -> None:
-        self.send_header("Content-Security-Policy", _CSP_HEADER)
+    def _apply_security_headers(self, *, script_nonce: str | None = None) -> None:
+        self.send_header("Content-Security-Policy", _build_csp_header(script_nonce))
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
 
-    def _send_bytes(
+    def _send_html(self, html_bytes: bytes, *, script_nonce: str) -> None:
+        self.send_response(int(HTTPStatus.OK))
+        self._apply_security_headers(script_nonce=script_nonce)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(html_bytes)))
+        self.end_headers()
+        self.wfile.write(html_bytes)
+
+    def _send_json(
         self,
         status: HTTPStatus,
-        body: bytes,
-        content_type: str,
-        extra_headers: Mapping[str, str] | None = None,
+        payload: Mapping[str, object],
+        *,
+        close_conn: bool = False,
     ) -> None:
-        self.send_response(int(status))
-        self._apply_security_headers()
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
-        if extra_headers:
-            for key, value in extra_headers.items():
-                self.send_header(key, value)
-        self.end_headers()
-        self.wfile.write(body)
-
-    def _send_json(self, status: HTTPStatus, payload: Mapping[str, object]) -> None:
         body_dict = dict(payload)
         body_dict["disclaimer"] = OFFICIAL_DISCLAIMER
-        encoded = json.dumps(body_dict).encode("utf-8")
-        self._send_bytes(status, encoded, "application/json; charset=utf-8")
+        encoded = _encode_xss_safe_json(body_dict)
+        self.send_response(int(status))
+        self._apply_security_headers(script_nonce=None)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(encoded)))
+        if close_conn:
+            self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(encoded)
 
     def _send_error_json(self, status: HTTPStatus, message: str, error_type: str) -> None:
         # Request bodies may be unread on error paths; close to avoid keep-alive poisoning.
@@ -265,21 +349,43 @@ class WorldChestRequestHandler(BaseHTTPRequestHandler):
         self._send_json(
             status,
             {"error": message, "error_type": error_type},
+            close_conn=True,
         )
 
-    def _read_request_body(self) -> bytes:
-        transfer_encoding = self.headers.get("Transfer-Encoding")
-        if transfer_encoding and transfer_encoding.strip().lower() != "identity":
-            raise ValueError("Unsupported Transfer-Encoding; send a Content-Length header")
-        raw_len = self.headers.get("Content-Length")
-        if raw_len is None:
-            return b""
+    def send_error(
+        self,
+        code: int,
+        message: str | None = None,
+        explain: str | None = None,
+    ) -> None:
+        """Override stdlib error HTML with JSON, security headers, and Connection: close."""
+        _ = (message, explain)
+        self.close_connection = True
         try:
-            length = int(raw_len.strip())
-        except ValueError as exc:
-            raise ValueError(f"Invalid Content-Length header: {raw_len!r}") from exc
-        if length < 0:
-            raise ValueError(f"Negative Content-Length header: {length}")
+            phrase = HTTPStatus(code).phrase
+        except ValueError:
+            phrase = "HTTP Error"
+        encoded = _encode_xss_safe_json(
+            {
+                "error": phrase,
+                "error_type": "HTTPError",
+                "disclaimer": OFFICIAL_DISCLAIMER,
+            }
+        )
+        omit_body = self.command == "HEAD" or code in (204, 304) or code < 200
+        self.send_response(code)
+        self._apply_security_headers(script_nonce=None)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", "0" if omit_body else str(len(encoded)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        if not omit_body:
+            self.wfile.write(encoded)
+
+    def _read_request_body(self) -> bytes:
+        raw_te = self.headers.get_all("Transfer-Encoding") or []
+        raw_cl = self.headers.get_all("Content-Length") or []
+        length = _parse_body_length(raw_te, raw_cl)
         if length > _MAX_BODY_BYTES:
             raise _PayloadTooLargeError(
                 f"Request body exceeds maximum size of {_MAX_BODY_BYTES} bytes"
@@ -290,6 +396,12 @@ class WorldChestRequestHandler(BaseHTTPRequestHandler):
         if len(data) != length:
             raise ValueError("Truncated HTTP request body")
         return data
+
+    def _reject_get_with_body(self) -> None:
+        raw_te = self.headers.get_all("Transfer-Encoding") or []
+        raw_cl = self.headers.get_all("Content-Length") or []
+        if raw_te or _parse_body_length(raw_te, raw_cl) > 0:
+            raise ValueError("GET requests must not include a request body")
 
     def _check_host_security(self) -> bool:
         host_headers = self.headers.get_all("Host") or []
@@ -318,22 +430,44 @@ class WorldChestRequestHandler(BaseHTTPRequestHandler):
             return False
         return True
 
-    def _check_post_security(self) -> bool:
-        origin = self.headers.get("Origin")
-        bound_port = int(self._wc_server.server_address[1])
-        if origin is not None and not _is_allowed_origin(origin, bound_port):
+    def _validate_origin_and_referer(self, bound_port: int) -> bool:
+        origins = self.headers.get_all("Origin") or []
+        if len(origins) > 1 or (
+            len(origins) == 1 and not _is_allowed_origin(origins[0].strip(), bound_port)
+        ):
             self._send_error_json(
                 HTTPStatus.FORBIDDEN,
                 "Cross-origin POST requests are rejected.",
                 "OriginRejected",
             )
             return False
+        if not origins:
+            referers = self.headers.get_all("Referer") or []
+            if len(referers) > 1 or (
+                len(referers) == 1 and not _is_allowed_referer(referers[0].strip(), bound_port)
+            ):
+                self._send_error_json(
+                    HTTPStatus.FORBIDDEN,
+                    "Cross-origin POST requests are rejected.",
+                    "OriginRejected",
+                )
+                return False
+        return True
 
-        provided_token = self.headers.get(_CSRF_HEADER, "")
+    def _check_post_security(self) -> bool:
+        bound_port = int(self._wc_server.server_address[1])
+        if not self._validate_origin_and_referer(bound_port):
+            return False
+        tokens = self.headers.get_all(_CSRF_HEADER) or []
         expected_token = self._wc_server.csrf_token
-        if not provided_token or not secrets.compare_digest(
-            provided_token.encode("utf-8"),
-            expected_token.encode("utf-8"),
+        if (
+            len(tokens) != 1
+            or "," in tokens[0]
+            or not tokens[0]
+            or not secrets.compare_digest(
+                tokens[0].encode("utf-8"),
+                expected_token.encode("utf-8"),
+            )
         ):
             self._send_error_json(
                 HTTPStatus.FORBIDDEN,
@@ -362,7 +496,7 @@ class WorldChestRequestHandler(BaseHTTPRequestHandler):
                 f"Filesystem error: {exc.strerror or type(exc).__name__}",
                 type(exc).__name__,
             )
-        except Exception as exc:
+        except _UNEXPECTED_RUNTIME_ERRORS as exc:
             self._send_error_json(_error_status(exc), "Internal server error.", type(exc).__name__)
 
     def do_GET(self) -> None:
@@ -371,7 +505,12 @@ class WorldChestRequestHandler(BaseHTTPRequestHandler):
             return
         parsed = urlsplit(self.path)
         query = parse_qs(parsed.query)
-        self._run_safely(lambda: self._dispatch_get(parsed.path, query))
+
+        def _handle() -> None:
+            self._reject_get_with_body()
+            self._dispatch_get(parsed.path, query)
+
+        self._run_safely(_handle)
 
     def do_POST(self) -> None:
         """Validate Host, Origin, and CSRF token before dispatching POST API requests."""
@@ -385,8 +524,11 @@ class WorldChestRequestHandler(BaseHTTPRequestHandler):
 
     def _dispatch_get(self, path: str, query: Mapping[str, list[str]]) -> None:
         if path == "/":
-            html_bytes = render_dashboard_html(self._wc_server.csrf_token).encode("utf-8")
-            self._send_bytes(HTTPStatus.OK, html_bytes, "text/html; charset=utf-8")
+            nonce = secrets.token_urlsafe(16)
+            html_bytes = render_dashboard_html(self._wc_server.csrf_token, csp_nonce=nonce).encode(
+                "utf-8"
+            )
+            self._send_html(html_bytes, script_nonce=nonce)
             return
         if path == "/api/status":
             self._send_json(HTTPStatus.OK, self._wc_server.service.get_status())
@@ -410,7 +552,7 @@ class WorldChestRequestHandler(BaseHTTPRequestHandler):
             world_id = _decode_path_segment(export_match.group(2), "world_id")
             self._handle_mcworld_export(snapshot_id, world_id)
             return
-        self._send_error_json(HTTPStatus.NOT_FOUND, f"Route not found: {path}", "NotFound")
+        self._send_error_json(HTTPStatus.NOT_FOUND, "Requested route was not found.", "NotFound")
 
     def _dispatch_post(self, path: str, query: Mapping[str, list[str]]) -> None:
         exact_handlers: dict[str, Callable[[], None]] = {
@@ -437,7 +579,7 @@ class WorldChestRequestHandler(BaseHTTPRequestHandler):
             receipt_id = _decode_path_segment(confirm_match.group(1), "receipt_id")
             self._handle_confirm_load(receipt_id)
             return
-        self._send_error_json(HTTPStatus.NOT_FOUND, f"Route not found: {path}", "NotFound")
+        self._send_error_json(HTTPStatus.NOT_FOUND, "Requested route was not found.", "NotFound")
 
     def _handle_consent(self) -> None:
         payload = _parse_json_object(self._read_request_body())
@@ -491,6 +633,10 @@ class WorldChestRequestHandler(BaseHTTPRequestHandler):
                 source_version=source_version,
             )
         elif source_kind == "adb":
+            if source_version is not None:
+                raise ValueError(
+                    "Field 'source_version' is only supported when source_kind is 'folder'"
+                )
             manifest = self._wc_server.service.backup_from_adb(
                 source_target,
                 note=note,
@@ -559,7 +705,7 @@ class WorldChestRequestHandler(BaseHTTPRequestHandler):
         world_ids = _optional_str_list(payload, "world_ids")
         target_version = BedrockVersion.from_optional_raw(payload.get("target_version"))
         allow_override = _optional_bool(payload, "allow_version_override", default=False)
-        receipt = self._wc_server.service.restore_snapshot(
+        receipt, compat_report = self._wc_server.service.restore_snapshot_with_report(
             snapshot_id,
             target_kind=target_kind,
             target_path_or_serial=target_path,
@@ -567,13 +713,22 @@ class WorldChestRequestHandler(BaseHTTPRequestHandler):
             target_version=target_version,
             allow_version_override=allow_override,
         )
-        self._send_json(HTTPStatus.OK, {"receipt": receipt.to_dict()})
+        warnings = self._wc_server.service.compatibility_warnings(compat_report)
+        self._send_json(
+            HTTPStatus.OK,
+            {
+                "receipt": receipt.to_dict(),
+                "compatibility_fully_verified": compat_report.fully_verified,
+                "compatibility_warnings": warnings,
+            },
+        )
 
     def _handle_confirm_load(self, receipt_id: str) -> None:
         payload = _parse_json_object(self._read_request_body())
         verified_world_ids = _require_str_list(payload, "verified_world_ids")
+        replace = _optional_bool(payload, "replace", default=False)
         receipt = self._wc_server.service.confirm_in_game_load(
-            receipt_id, verified_world_ids, replace=True
+            receipt_id, verified_world_ids, replace=replace
         )
         self._send_json(HTTPStatus.OK, {"receipt": receipt.to_dict()})
 

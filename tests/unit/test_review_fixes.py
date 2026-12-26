@@ -2,15 +2,23 @@
 
 from __future__ import annotations
 
+import re
 import threading
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
-from worldchest.app.service import WorldChestService, _destination_lock
+from worldchest.adapters.adb import FakeAdbDevice, FakeAdbRunner, SubprocessAdbRunner
+from worldchest.app.service import WorldChestService, _destination_lock, _timestamp_tag
 from worldchest.brand import OFFICIAL_DISCLAIMER
-from worldchest.cli import main
-from worldchest.domain.models import WorldChestError
+from worldchest.cli import DEFAULT_VAULT_DIR, _format_server_endpoint, main
+from worldchest.domain.models import (
+    BedrockVersion,
+    DeviceAccessError,
+    SnapshotNotFoundError,
+    WorldChestError,
+)
 from worldchest.domain.nbt import build_bedrock_level_dat
 
 
@@ -103,5 +111,149 @@ def test_cli_plain_text_output_carries_disclaimer(
     vault = str(tmp_path / "vault")
     assert main(["--vault", vault, "init"]) == 0
     assert OFFICIAL_DISCLAIMER in capsys.readouterr().out
+    assert main(["--vault", vault, "status"]) == 0
+    status_out = capsys.readouterr().out
+    assert status_out.count(OFFICIAL_DISCLAIMER) == 1
     assert main(["--vault", vault, "backup", "--folder", str(tmp_path / "missing")]) != 0
     assert OFFICIAL_DISCLAIMER in capsys.readouterr().err
+
+
+def test_timestamp_tag_has_microsecond_and_random_hex_uniqueness() -> None:
+    first = _timestamp_tag()
+    second = _timestamp_tag()
+    assert re.fullmatch(r"\d{8}T\d{12}Z-[0-9a-f]{6}", first)
+    assert re.fullmatch(r"\d{8}T\d{12}Z-[0-9a-f]{6}", second)
+    assert first != second
+
+
+def test_destination_lock_uses_lexical_normalization_without_resolve(tmp_path: Path) -> None:
+    with patch.object(Path, "resolve", side_effect=AssertionError("must not call resolve")):
+        first = _destination_lock("folder", str(tmp_path / "dir"))
+        second = _destination_lock("folder", f"{tmp_path / 'dir' / 'sub' / '..'}")
+    assert first is second
+
+
+def test_confirm_in_game_load_rejects_empty_additive_and_allows_empty_replace(
+    tmp_path: Path,
+) -> None:
+    service = _service(tmp_path)
+    snap = service.backup_from_folder(_source_dir(tmp_path))
+    receipt = service.restore_snapshot(
+        snap.snapshot_id, target_kind="folder", target_path_or_serial=str(tmp_path / "dest")
+    )
+    with pytest.raises(ValueError, match="At least one world_id"):
+        service.confirm_in_game_load(receipt.receipt_id, [])
+    service.confirm_in_game_load(receipt.receipt_id, ["a"])
+    cleared = service.confirm_in_game_load(receipt.receipt_id, [], replace=True)
+    assert cleared.verified_world_ids == ()
+
+
+def test_restore_deduplicates_world_ids_rejects_empty_and_reports_unknown_compat(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    service = _service(tmp_path)
+    snap = service.backup_from_folder(_source_dir(tmp_path))
+    dest = tmp_path / "dest"
+    with pytest.raises(ValueError, match="world_ids"):
+        service.restore_snapshot(
+            snap.snapshot_id,
+            target_kind="folder",
+            target_path_or_serial=str(dest),
+            world_ids=[],
+        )
+    with patch.object(
+        service.vault, "verify_snapshot_integrity", wraps=service.vault.verify_snapshot_integrity
+    ) as spy_verify:
+        receipt, report = service.restore_snapshot_with_report(
+            snap.snapshot_id,
+            target_kind="folder",
+            target_path_or_serial=str(dest),
+            world_ids=["a", "a"],
+            verify_integrity=False,
+        )
+    assert spy_verify.call_count == 0
+    assert receipt.world_ids == ("a",)
+    assert not report.fully_verified
+    assert report.target_version is None
+
+    assert (
+        main(
+            [
+                "--vault",
+                str(tmp_path / "vault"),
+                "rewind",
+                "--snapshot",
+                snap.snapshot_id,
+                "--folder",
+                str(dest),
+            ]
+        )
+        == 0
+    )
+    rewind_out = capsys.readouterr().out
+    assert "Warning:" in rewind_out
+
+
+def test_export_mcworld_raises_not_found_for_missing_world_id(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    snap = service.backup_from_folder(_source_dir(tmp_path))
+    with pytest.raises(SnapshotNotFoundError, match="missing-world"):
+        service.export_mcworld(snap.snapshot_id, "missing-world", tmp_path / "out.mcworld")
+
+
+def test_adb_scan_and_restore_check_readiness_case_and_partial_worlds(tmp_path: Path) -> None:
+    unauth = FakeAdbDevice(serial="UNAUTH-1", state="unauthorized", files={})
+    mixed = FakeAdbDevice(
+        serial="OK-1",
+        state="device",
+        android_release="15",
+        minecraft_version="26.70.0",
+        files={
+            "MinecraftWorlds/w1/level.dat": build_bedrock_level_dat(
+                level_name="Valid", min_compatible_version=(26, 70, 0, 0, 0)
+            ),
+            "minecraftWorlds/partial/levelname.txt": b"no-level-dat",
+        },
+    )
+    runner = FakeAdbRunner([unauth, mixed])
+    service = WorldChestService(tmp_path / "vault", adb_runner=runner)
+    service.init_vault()
+    service.grant_consent(guardian_confirmed_adult=True, guardian_label="Parent")
+
+    with pytest.raises(DeviceAccessError, match="not ready"):
+        service.scan_source(source_kind="adb", source_path_or_serial="UNAUTH-1")
+
+    scan = service.scan_source(source_kind="adb", source_path_or_serial="OK-1")
+    assert scan["world_count"] == 1
+
+    snap = service.backup_from_folder(_source_dir(tmp_path))
+    with pytest.raises(DeviceAccessError, match="not ready"):
+        service.restore_snapshot(
+            snap.snapshot_id,
+            target_kind="adb",
+            target_path_or_serial="UNAUTH-1",
+            target_version=BedrockVersion.parse("26.70"),
+        )
+
+
+def test_service_uses_adb_path_env_and_cli_handles_blank_vault(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("ADB_PATH", "/custom/bin/adb")
+    service = WorldChestService(tmp_path / "vault")
+    assert isinstance(service.adb_runner, SubprocessAdbRunner)
+    assert service.adb_runner.adb_binary == "/custom/bin/adb"
+
+    monkeypatch.setenv("WORLDCHEST_VAULT", "   ")
+    assert main(["status"]) == 0
+    assert str(Path(DEFAULT_VAULT_DIR)) in capsys.readouterr().out
+
+    assert main(["--vault", "   ", "init"]) == 1
+    assert "must not be empty" in capsys.readouterr().err
+
+    assert _format_server_endpoint(("127.0.0.1", 8765)) == ("http://127.0.0.1:8765/", 8765)
+    assert _format_server_endpoint(("localhost", 8765)) == ("http://localhost:8765/", 8765)
+    assert _format_server_endpoint(("::1", 8765)) == ("http://[::1]:8765/", 8765)
+    all_interfaces = ".".join(("0", "0", "0", "0"))
+    with pytest.raises(WorldChestError, match="non-loopback"):
+        _format_server_endpoint((all_interfaces, 8765))
