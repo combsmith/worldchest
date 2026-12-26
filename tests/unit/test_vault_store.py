@@ -699,3 +699,41 @@ def test_verify_snapshot_integrity_rejects_duplicate_relative_paths(tmp_path: Pa
     assert errors and "duplicate relative path" in errors[0].lower()
     with pytest.raises(IntegrityMismatchError, match="duplicate relative path"):
         store.materialize_snapshot_files(manifest.snapshot_id)
+
+
+def test_find_blank_name_world_ids_distinguishes_blank_fallback_from_literal_id(
+    tmp_path: Path,
+) -> None:
+    store = _make_consented_store(tmp_path)
+    named_snap = store.create_snapshot(
+        _sample_world_files(world_id="w_named", level_name="Castle Oak"),
+        source_kind="folder",
+        source_label="t",
+    )
+    # Normal named world takes the zero-blob-I/O fast path.
+    with patch("worldchest.vault.store._read_bounded_blob_entry_at") as mocked_read:
+        assert store.find_blank_name_world_ids(named_snap) == set()
+        mocked_read.assert_not_called()
+
+    # Blank LevelName (with no levelname.txt) falls back to world_id, while literal-ID stays named.
+    files = {
+        "minecraftWorlds/w_blank/level.dat": _build_level_dat("   "),
+        "minecraftWorlds/w_literal/level.dat": _build_level_dat("w_literal"),
+        "minecraftWorlds/w_named/level.dat": _build_level_dat("Oak Base"),
+        "minecraftWorlds/w_txt_named/level.dat": _build_level_dat("   "),
+        "minecraftWorlds/w_txt_named/levelname.txt": b"Saved Title",
+    }
+    snap = store.create_snapshot(files, source_kind="folder", source_label="t")
+    assert store.find_blank_name_world_ids(snap) == {"w_blank"}
+
+    # Missing/corrupt blob during non-verifying audit read is tolerated cleanly.
+    blank_entry = next(
+        e for e in snap.files if e.relative_path == "minecraftWorlds/w_blank/level.dat"
+    )
+    store.blob_path(blank_entry.content_hash).unlink()
+    assert store.find_blank_name_world_ids(snap) == set()
+
+    # Revoked consent blocks find_blank_name_world_ids.
+    store.consent.revoke_consent()
+    with pytest.raises(ConsentRequiredError):
+        store.find_blank_name_world_ids(snap)

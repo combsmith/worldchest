@@ -382,6 +382,7 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
         <a href="#setup">Setup &amp; Consent</a>
         <a href="#devices">Device Setup</a>
         <a href="#backup">Back Up &amp; Import</a>
+        <a href="#audit">Readiness Audit</a>
         <a href="#snapshots">Snapshots</a>
         <a href="#restore">Restore</a>
         <a href="#receipts">Load Check</a>
@@ -641,6 +642,50 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
         </form>
       </section>
 
+      <section class="card" id="audit">
+        <h2>Library Readiness Audit</h2>
+        <p class="muted">
+          Check library size buckets, substitute limits, Bedrock version distributions, and
+          target-version compatibility without modifying any files.
+        </p>
+        <form id="audit-form" data-testid="audit-form">
+          <div class="grid-2">
+            <div class="field">
+              <label for="audit-source-kind">Audit source type</label>
+              <select id="audit-source-kind">
+                <option value="folder">Local or copied com.mojang folder</option>
+                <option value="adb">Android device (ADB serial)</option>
+                <option value="snapshot">Stored vault snapshot ID</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="audit-source-target">Folder path, device serial, or snapshot ID</label>
+              <input
+                id="audit-source-target"
+                type="text"
+                placeholder="/path/to/com.mojang, serial, or snap-..."
+              >
+            </div>
+          </div>
+          <div class="field">
+            <label for="audit-target-version">Target Minecraft version (optional)</label>
+            <input
+              id="audit-target-version"
+              type="text"
+              placeholder="e.g., 27.0"
+            >
+          </div>
+          <div class="btn-row">
+            <button
+              type="submit"
+              class="primary"
+              data-testid="audit-submit-btn"
+            >Run Readiness Audit</button>
+          </div>
+        </form>
+        <div id="audit-results" data-testid="audit-results" class="item-card" hidden></div>
+      </section>
+
       <section class="card" id="snapshots">
         <h2>Snapshots &amp; Version History</h2>
         <p class="muted">
@@ -655,6 +700,23 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
           >Verify Entire Vault</button>
         </div>
         <div id="vault-verify-result" class="item-card" hidden></div>
+        <h3>Compare Snapshots</h3>
+        <form id="diff-form" data-testid="diff-form">
+          <div class="grid-2">
+            <div class="field">
+              <label for="diff-from-snapshot">From snapshot (older baseline)</label>
+              <select id="diff-from-snapshot"></select>
+            </div>
+            <div class="field">
+              <label for="diff-to-snapshot">To snapshot (newer target)</label>
+              <select id="diff-to-snapshot"></select>
+            </div>
+          </div>
+          <div class="btn-row">
+            <button type="submit" data-testid="diff-submit-btn">Compare Snapshots</button>
+          </div>
+        </form>
+        <div id="diff-results" data-testid="diff-results" class="item-card" hidden></div>
         <div id="snapshots-list" data-testid="snapshots-list">
           <p class="muted">No snapshots recorded yet.</p>
         </div>
@@ -924,22 +986,33 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
       function renderSnapshots(snapshots) {
         const container = document.getElementById("snapshots-list");
         const select = document.getElementById("restore-snapshot-id");
+        const diffFrom = document.getElementById("diff-from-snapshot");
+        const diffTo = document.getElementById("diff-to-snapshot");
         const previousSelection = select.value;
+        const previousFrom = diffFrom.value;
+        const previousTo = diffTo.value;
         container.replaceChildren();
         select.replaceChildren();
+        diffFrom.replaceChildren();
+        diffTo.replaceChildren();
 
         if (!snapshots.length) {
           container.appendChild(el("p", "muted", "No snapshots recorded yet."));
-          const opt = el("option", "", "No snapshots available");
-          opt.value = "";
-          select.appendChild(opt);
+          for (const target of [select, diffFrom, diffTo]) {
+            const opt = el("option", "", "No snapshots available");
+            opt.value = "";
+            target.appendChild(opt);
+          }
           return;
         }
 
         for (const snap of snapshots) {
-          const opt = el("option", "", `${snap.snapshot_id} (${snap.worlds.length} worlds)`);
-          opt.value = snap.snapshot_id;
-          select.appendChild(opt);
+          const label = `${snap.snapshot_id} (${snap.worlds.length} worlds)`;
+          for (const target of [select, diffFrom, diffTo]) {
+            const opt = el("option", "", label);
+            opt.value = snap.snapshot_id;
+            target.appendChild(opt);
+          }
 
           const card = el("div", "item-card");
           const header = el("div");
@@ -1025,6 +1098,14 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
 
         if (previousSelection) select.value = previousSelection;
         if (!select.value && snapshots.length) select.value = snapshots[0].snapshot_id;
+        if (previousFrom) diffFrom.value = previousFrom;
+        if (!diffFrom.value && snapshots.length) {
+          diffFrom.value = snapshots.length > 1
+            ? snapshots[1].snapshot_id
+            : snapshots[0].snapshot_id;
+        }
+        if (previousTo) diffTo.value = previousTo;
+        if (!diffTo.value && snapshots.length) diffTo.value = snapshots[0].snapshot_id;
       }
 
       function renderReceipts(receipts) {
@@ -1116,21 +1197,31 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
       function clearProtectedViews() {
         const snapList = document.getElementById("snapshots-list");
         const snapSelect = document.getElementById("restore-snapshot-id");
+        const diffFrom = document.getElementById("diff-from-snapshot");
+        const diffTo = document.getElementById("diff-to-snapshot");
         const rcptList = document.getElementById("load-verification-list");
         const clutterBox = document.getElementById("clutter-review");
         snapList.replaceChildren(
           el("p", "muted", "Grant adult consent above to view snapshots and restore receipts.")
         );
-        snapSelect.replaceChildren();
-        const emptyOpt = el("option", "", "Consent required");
-        emptyOpt.value = "";
-        snapSelect.appendChild(emptyOpt);
+        for (const target of [snapSelect, diffFrom, diffTo]) {
+          target.replaceChildren();
+          const emptyOpt = el("option", "", "Consent required");
+          emptyOpt.value = "";
+          target.appendChild(emptyOpt);
+        }
         rcptList.replaceChildren(
           el("p", "muted", "Grant adult consent above to view snapshots and restore receipts.")
         );
         clutterBox.replaceChildren();
         clutterBox.hidden = true;
-        for (const id of ["vault-verify-result", "dedup-savings", "compat-warning"]) {
+        for (const id of [
+          "vault-verify-result",
+          "dedup-savings",
+          "compat-warning",
+          "audit-results",
+          "diff-results",
+        ]) {
           const panel = document.getElementById(id);
           if (panel) {
             panel.replaceChildren();
@@ -1285,6 +1376,162 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
           );
           setError("Vault integrity check found issues.");
         }
+      });
+
+      function formatSignedBytes(delta) {
+        const n = Number(delta) || 0;
+        const sign = n >= 0 ? "+" : "-";
+        return `${sign}${formatBytes(Math.abs(n))}`;
+      }
+
+      function formatDistMap(dist) {
+        const entries = dist && typeof dist === "object" ? Object.entries(dist) : [];
+        return entries.length ? entries.map(([k, v]) => `${k}: ${v}`).join(", ") : "none";
+      }
+
+      function renderAuditResults(data) {
+        const box = document.getElementById("audit-results");
+        box.replaceChildren();
+        box.hidden = false;
+        box.appendChild(
+          el(
+            "strong",
+            "",
+            `Readiness Audit: ${data.world_count} world(s) ` +
+              `(${data.meaningful_world_count} meaningful, ` +
+              `${data.unreadable_world_count} unreadable)`
+          )
+        );
+        box.appendChild(
+          el(
+            "p",
+            "muted",
+            `Total size: ${formatBytes(data.total_bytes)} | Bucket: ${data.size_bucket}`
+          )
+        );
+        const badges = el("div");
+        const caps = [
+          ["exceeds_android_25mb_autobackup", "Over 25 MB Android Auto Backup"],
+          ["exceeds_realms_3_slot_trial", "Over 3-slot Realms trial"],
+          ["exceeds_4gb_cloud_cap", "Over 4 GB cloud cap"],
+        ];
+        for (const [key, label] of caps) {
+          badges.appendChild(
+            el("span", data[key] ? "badge badge-warn" : "badge badge-ok", label)
+          );
+        }
+        box.appendChild(badges);
+        box.appendChild(
+          el(
+            "p",
+            "muted",
+            `Min versions: ${formatDistMap(data.min_version_distribution)} | ` +
+              `Last opened: ${formatDistMap(data.last_opened_version_distribution)}`
+          )
+        );
+        const expIds = Array.isArray(data.experimental_world_ids)
+          ? data.experimental_world_ids
+          : [];
+        const clutterCount = Array.isArray(data.clutter) ? data.clutter.length : 0;
+        box.appendChild(
+          el(
+            "p",
+            "muted",
+            `Experimental worlds: ${expIds.length} | Clutter findings: ${clutterCount}`
+          )
+        );
+        const compat = data.compatibility || {};
+        const compatMsg = compat.compatible
+          ? `Compatible (target: ${compat.target_version || "unspecified"})`
+          : `Incompatible with ${compat.target_version} (${(compat.issues || []).length} issue(s))`;
+        box.appendChild(
+          el("p", compat.compatible ? "badge badge-ok" : "badge badge-err", compatMsg)
+        );
+        for (const issue of compat.issues || []) {
+          box.appendChild(el("p", "muted", `${issue.world_id}: ${issue.message}`));
+        }
+      }
+
+      function renderDiffResults(data) {
+        const box = document.getElementById("diff-results");
+        box.replaceChildren();
+        box.hidden = false;
+        const added = Array.isArray(data.added_worlds) ? data.added_worlds : [];
+        const removed = Array.isArray(data.removed_worlds) ? data.removed_worlds : [];
+        const modified = Array.isArray(data.modified_worlds) ? data.modified_worlds : [];
+        const unchanged = Array.isArray(data.unchanged_world_ids) ? data.unchanged_world_ids : [];
+        box.appendChild(
+          el("strong", "mono", `${data.from_snapshot_id} -> ${data.to_snapshot_id}`)
+        );
+        box.appendChild(
+          el(
+            "p",
+            "muted",
+            `Byte delta: ${formatSignedBytes(data.total_bytes_delta)} | ` +
+              `${added.length} added, ${removed.length} removed, ` +
+              `${modified.length} modified, ${unchanged.length} unchanged`
+          )
+        );
+        for (const [label, tone, list] of [
+          ["added", "badge badge-ok", added],
+          ["removed", "badge badge-err", removed],
+          ["modified", "badge badge-warn", modified],
+        ]) {
+          for (const item of list) {
+            const row = el("div", "world-row");
+            const left = el("div");
+            left.appendChild(el("span", tone, label));
+            const title = item.new_level_name || item.old_level_name || item.world_id;
+            left.appendChild(el("strong", "", title));
+            left.appendChild(
+              el(
+                "span",
+                "muted mono",
+                ` (${item.world_id}: ${formatSignedBytes(item.bytes_delta)}, ` +
+                  `files ${item.file_count_delta >= 0 ? "+" : ""}${item.file_count_delta}, ` +
+                  `ldb ${item.ldb_file_count_delta >= 0 ? "+" : ""}${item.ldb_file_count_delta}, ` +
+                  `changed ${item.changed_file_count})`
+              )
+            );
+            row.appendChild(left);
+            box.appendChild(row);
+          }
+        }
+      }
+
+      document.getElementById("audit-form").addEventListener("submit", async (evt) => {
+        evt.preventDefault();
+        const box = document.getElementById("audit-results");
+        const payload = {
+          source_kind: document.getElementById("audit-source-kind").value,
+          source_path_or_serial_or_id: document.getElementById("audit-source-target").value.trim(),
+        };
+        const targetVer = document.getElementById("audit-target-version").value.trim();
+        if (targetVer) payload.target_version = targetVer;
+        const res = await apiRequest("POST", "/api/audit", payload);
+        if (!res.ok) {
+          box.replaceChildren();
+          box.hidden = true;
+          return setError(res.data.error || "Audit failed");
+        }
+        renderAuditResults(res.data);
+        setStatus(`[OK] Readiness audit complete (${res.data.world_count} world(s)).`, "ok");
+      });
+
+      document.getElementById("diff-form").addEventListener("submit", async (evt) => {
+        evt.preventDefault();
+        const box = document.getElementById("diff-results");
+        const fromId = document.getElementById("diff-from-snapshot").value;
+        const toId = document.getElementById("diff-to-snapshot").value;
+        const qs = new URLSearchParams({ from: fromId, to: toId });
+        const res = await apiRequest("GET", `/api/snapshots/diff?${qs.toString()}`);
+        if (!res.ok) {
+          box.replaceChildren();
+          box.hidden = true;
+          return setError(res.data.error || "Snapshot diff failed");
+        }
+        renderDiffResults(res.data);
+        setStatus("[OK] Snapshot comparison complete.", "ok");
       });
 
       document.getElementById("scan-btn").addEventListener("click", async () => {

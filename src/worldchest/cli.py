@@ -315,6 +315,150 @@ def _format_scan_extras(report: dict[str, object]) -> list[str]:
     return lines
 
 
+def _resolve_audit_source(args: argparse.Namespace) -> tuple[str, str]:
+    if args.folder is not None:
+        return "folder", str(args.folder)
+    if args.adb is not None:
+        return "adb", str(args.adb)
+    return "snapshot", str(args.snapshot)
+
+
+def _format_version_distribution(raw: object) -> str:
+    if not isinstance(raw, dict) or not raw:
+        return "none"
+    return ", ".join(f"{ver}={count}" for ver, count in raw.items())
+
+
+def _format_audit_compatibility(raw: object) -> list[str]:
+    if not isinstance(raw, dict):
+        return []
+    target = raw.get("target_version") or "unspecified"
+    compatible = "yes" if raw.get("compatible") is True else "no"
+    verified = "yes" if raw.get("fully_verified") is True else "no"
+    lines = [f"Compatibility: compatible={compatible}, target={target}, fully_verified={verified}"]
+    issues = raw.get("issues")
+    if isinstance(issues, list):
+        for issue in issues:
+            if isinstance(issue, dict):
+                lines.append(f"  ! {issue.get('world_id')}: {issue.get('message')}")
+    unverified = raw.get("unverified_world_ids")
+    if isinstance(unverified, list) and unverified:
+        lines.append(f"  Unverified min-version worlds: {', '.join(str(w) for w in unverified)}")
+    return lines
+
+
+def _cmd_audit(args: argparse.Namespace, service: WorldChestService) -> _CommandResult:
+    source_kind, source_target = _resolve_audit_source(args)
+    target_version = (
+        BedrockVersion.parse(args.target_version) if args.target_version is not None else None
+    )
+    report = service.audit_library(
+        source_kind=source_kind,
+        source_path_or_serial_or_id=source_target,
+        target_version=target_version,
+    )
+    total_bytes = report["total_bytes"]
+    byte_int = int(total_bytes) if isinstance(total_bytes, int) else 0
+    exp_ids = report.get("experimental_world_ids")
+    exp_count = len(exp_ids) if isinstance(exp_ids, list) else 0
+    clutter = report.get("clutter")
+    clutter_count = len(clutter) if isinstance(clutter, list) else 0
+    lines = [
+        f"Audit source: {source_kind} ({source_target})",
+        (
+            f"Worlds: {report['world_count']} total "
+            f"({report['meaningful_world_count']} meaningful, "
+            f"{report['unreadable_world_count']} unreadable)"
+        ),
+        f"Size:   {_format_bytes(byte_int)} (bucket: {report['size_bucket']})",
+        (
+            f"Caps:   android_25mb={report['exceeds_android_25mb_autobackup']}, "
+            f"realms_3_slot={report['exceeds_realms_3_slot_trial']}, "
+            f"cloud_4gb={report['exceeds_4gb_cloud_cap']}"
+        ),
+        f"Min versions:         {_format_version_distribution(report['min_version_distribution'])}",
+        (
+            "Last opened versions: "
+            f"{_format_version_distribution(report['last_opened_version_distribution'])}"
+        ),
+        f"Experimental worlds:  {exp_count}",
+        *_format_audit_compatibility(report.get("compatibility")),
+        f"Clutter findings:     {clutter_count}",
+    ]
+    return _CommandResult(exit_code=0, data=report, text="\n".join(lines))
+
+
+def _format_signed_bytes(delta: int) -> str:
+    sign = "+" if delta >= 0 else "-"
+    return f"{sign}{_format_bytes(abs(delta))}"
+
+
+def _format_diff_world_lines(label: str, raw_entries: object) -> list[str]:
+    if not isinstance(raw_entries, list) or not raw_entries:
+        return []
+    lines = [f"{label} ({len(raw_entries)}):"]
+    for item in raw_entries:
+        if not isinstance(item, dict):
+            continue
+        wid = str(item.get("world_id", ""))
+        byte_delta = int(item["bytes_delta"]) if isinstance(item.get("bytes_delta"), int) else 0
+        file_delta = (
+            int(item["file_count_delta"]) if isinstance(item.get("file_count_delta"), int) else 0
+        )
+        ldb_delta = (
+            int(item["ldb_file_count_delta"])
+            if isinstance(item.get("ldb_file_count_delta"), int)
+            else 0
+        )
+        changed = (
+            int(item["changed_file_count"])
+            if isinstance(item.get("changed_file_count"), int)
+            else 0
+        )
+        name_text = _format_diff_label(item)
+        lines.append(
+            f"  - {wid} ({name_text}): {_format_signed_bytes(byte_delta)}, "
+            f"files {file_delta:+d}, ldb {ldb_delta:+d}, changed {changed}"
+        )
+    return lines
+
+
+def _format_diff_label(item: dict[object, object]) -> str:
+    old_name = item.get("old_level_name")
+    new_name = item.get("new_level_name")
+    old_ver = item.get("old_min_version") or "unknown"
+    new_ver = item.get("new_min_version") or "unknown"
+    if old_name is None:
+        return f"{new_name}, min {new_ver}"
+    if new_name is None:
+        return f"{old_name}, min {old_ver}"
+    parts: list[str] = []
+    if old_name != new_name:
+        parts.append(f"{old_name} -> {new_name}")
+    else:
+        parts.append(str(new_name))
+    if old_ver != new_ver:
+        parts.append(f"min {old_ver} -> {new_ver}")
+    return ", ".join(parts)
+
+
+def _cmd_diff(args: argparse.Namespace, service: WorldChestService) -> _CommandResult:
+    report = service.diff_snapshots(args.from_snapshot, args.to_snapshot)
+    data = report.to_dict()
+    lines = [
+        f"Snapshot diff: {report.from_snapshot_id} -> {report.to_snapshot_id}",
+        f"Total byte delta: {_format_signed_bytes(report.total_bytes_delta)}",
+        (
+            f"Summary: {len(report.added_worlds)} added, {len(report.removed_worlds)} removed, "
+            f"{len(report.modified_worlds)} modified, {len(report.unchanged_world_ids)} unchanged"
+        ),
+        *_format_diff_world_lines("Added", data["added_worlds"]),
+        *_format_diff_world_lines("Removed", data["removed_worlds"]),
+        *_format_diff_world_lines("Modified", data["modified_worlds"]),
+    ]
+    return _CommandResult(exit_code=0, data=data, text="\n".join(lines))
+
+
 def _cmd_backup(args: argparse.Namespace, service: WorldChestService) -> _CommandResult:
     source_kind, source_target = _resolve_source(args)
     if source_kind == "folder":
@@ -573,6 +717,8 @@ _DISPATCH: dict[str, _Handler] = {
     "doctor": _cmd_doctor,
     "pair": _cmd_pair,
     "scan": _cmd_scan,
+    "audit": _cmd_audit,
+    "diff": _cmd_diff,
     "backup": _cmd_backup,
     "snapshots": _cmd_snapshots,
     "verify": _cmd_verify,
@@ -676,6 +822,34 @@ def _register_transfer_commands(
         subparsers, "scan", "Inspect worlds without writing a snapshot.", common
     )
     _add_source_group(scan_parser)
+
+    audit_parser = _add_subparser(
+        subparsers,
+        "audit",
+        "Run a read-only library readiness, substitute-cap, and version audit.",
+        common,
+    )
+    audit_group = audit_parser.add_mutually_exclusive_group(required=True)
+    audit_group.add_argument("--folder", help="Local com.mojang directory path to audit.")
+    audit_group.add_argument("--adb", help="Android ADB serial to audit.")
+    audit_group.add_argument("--snapshot", help="Stored snapshot ID to audit.")
+    audit_parser.add_argument(
+        "--target-version",
+        help="Optional target Bedrock version for readiness check (e.g., 27.0).",
+    )
+
+    diff_parser = _add_subparser(
+        subparsers,
+        "diff",
+        "Compare two snapshots and summarize added, removed, and modified worlds.",
+        common,
+    )
+    diff_parser.add_argument(
+        "--from", dest="from_snapshot", required=True, help="Earlier baseline snapshot ID."
+    )
+    diff_parser.add_argument(
+        "--to", dest="to_snapshot", required=True, help="Later target snapshot ID."
+    )
 
     backup_parser = _add_subparser(
         subparsers, "backup", "Create a deduplicated backup snapshot.", common

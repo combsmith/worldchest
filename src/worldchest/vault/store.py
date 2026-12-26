@@ -13,6 +13,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
+from worldchest.domain.compatibility import is_blank_world_title
 from worldchest.domain.filter import classify_com_mojang_path, validate_safe_relative_path
 from worldchest.domain.models import (
     BedrockVersion,
@@ -25,7 +26,7 @@ from worldchest.domain.models import (
     WorldChestError,
     WorldMetadata,
 )
-from worldchest.domain.nbt import extract_world_metadata
+from worldchest.domain.nbt import extract_world_metadata, parse_bedrock_level_dat
 from worldchest.vault import _dirfd
 from worldchest.vault.consent import ParentConsentManager, utc_now_iso
 
@@ -34,6 +35,8 @@ _SHARD_RE = re.compile(r"[0-9a-f]{2}")
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{2,80}$")
 _WORLD_PREFIX = "minecraftWorlds/"
 _META_FILENAMES = frozenset({"level.dat", "levelname.txt"})
+_MAX_LEVEL_DAT_BYTES = 16 * 1024 * 1024 + 8
+_MAX_LEVELNAME_BYTES = 64 * 1024
 
 
 def _validate_identifier(identifier: str, kind: str) -> str:
@@ -130,6 +133,49 @@ def _read_blob_by_hash_at(blobs_fd: _dirfd.DirHandle, content_hash: str) -> byte
         return _dirfd.read_regular_file_at(shard_fd, content_hash)
     finally:
         _dirfd.close_dir_handle(shard_fd)
+
+
+def _read_bounded_blob_entry_at(
+    blobs_fd: _dirfd.DirHandle, entry: SnapshotFileEntry, max_bytes: int
+) -> bytes | None:
+    if _SHA256_RE.fullmatch(entry.content_hash) is None or entry.size_bytes > max_bytes:
+        return None
+    shard_fd = _dirfd.open_subdir_fd(blobs_fd, entry.content_hash[:2])
+    try:
+        st = _dirfd.lstat_at(shard_fd, entry.content_hash)
+        if stat.S_ISLNK(st.st_mode):
+            raise UnsafeArchiveError(f"Refusing symlink inside vault: {entry.content_hash}")
+        if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
+            return None
+        data = _dirfd.read_regular_file_at(shard_fd, entry.content_hash)
+    finally:
+        _dirfd.close_dir_handle(shard_fd)
+    return data if len(data) <= max_bytes else None
+
+
+def _is_manifest_world_blank(
+    blobs_fd: _dirfd.DirHandle, meta_entries: Mapping[str, SnapshotFileEntry]
+) -> bool:
+    level_entry = meta_entries.get("level.dat")
+    if level_entry is None:
+        return False
+    try:
+        level_bytes = _read_bounded_blob_entry_at(blobs_fd, level_entry, _MAX_LEVEL_DAT_BYTES)
+        if level_bytes is None:
+            return False
+        name_entry = meta_entries.get("levelname.txt")
+        levelname_bytes = (
+            _read_bounded_blob_entry_at(blobs_fd, name_entry, _MAX_LEVELNAME_BYTES)
+            if name_entry is not None
+            else None
+        )
+    except OSError:
+        return False
+    try:
+        parsed = parse_bedrock_level_dat(level_bytes)
+    except (WorldChestError, ValueError):
+        return False
+    return is_blank_world_title(parsed, levelname_bytes)
 
 
 def _compare_blob_hashes(
@@ -448,6 +494,41 @@ class VaultStore:
                 _dirfd.close_dir_handle(snaps_fd)
         finally:
             _dirfd.close_dir_handle(vault_fd)
+
+    def find_blank_name_world_ids(self, manifest: SnapshotManifest) -> set[str]:
+        """Return world IDs in manifest whose underlying level.dat/levelname.txt title is blank."""
+        self.consent.require_consent()
+        blank_ids = {world.world_id for world in manifest.worlds if not world.level_name.strip()}
+        candidates = {
+            world.world_id
+            for world in manifest.worlds
+            if world.level_name == world.world_id and world.world_id not in blank_ids
+        }
+        if not candidates:
+            return blank_ids
+        meta_by_world: dict[str, dict[str, SnapshotFileEntry]] = {}
+        for entry in manifest.files:
+            split = _split_world_path(entry.relative_path)
+            if split is not None and split[0] in candidates and split[1] in _META_FILENAMES:
+                meta_by_world.setdefault(split[0], {})[split[1]] = entry
+        if not meta_by_world:
+            return blank_ids
+        vault_fd = _dirfd.open_vault_dir_fd(self.vault_dir)
+        try:
+            blobs_fd = self._open_optional_blobs_fd(vault_fd)
+            if isinstance(blobs_fd, str):
+                raise UnsafeArchiveError(blobs_fd)
+            if blobs_fd is None:
+                return blank_ids
+            try:
+                for world_id, meta_entries in meta_by_world.items():
+                    if _is_manifest_world_blank(blobs_fd, meta_entries):
+                        blank_ids.add(world_id)
+            finally:
+                _dirfd.close_dir_handle(blobs_fd)
+        finally:
+            _dirfd.close_dir_handle(vault_fd)
+        return blank_ids
 
     def verify_snapshot_integrity(
         self, snapshot_id: str, *, _manifest: SnapshotManifest | None = None
