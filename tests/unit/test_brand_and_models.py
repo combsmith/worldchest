@@ -2,16 +2,23 @@
 
 from __future__ import annotations
 
+import time
+from typing import cast
+
 import pytest
 
 from worldchest.brand import (
     BRAND_NAME,
     CANONICAL_SITE_URL,
+    CANONICAL_URL,
     OFFICIAL_DISCLAIMER,
+    PUBLISHER,
     PUBLISHER_NAME,
     SECONDARY_TAGLINE,
+    SECONDARY_TITLE,
     SUPPORT_EMAIL,
     format_brand_banner,
+    format_compliance_banner,
     validate_brand_copy,
 )
 from worldchest.domain.models import (
@@ -36,6 +43,10 @@ from worldchest.domain.models import (
 
 def test_format_brand_banner_contains_required_disclosures() -> None:
     banner = format_brand_banner()
+    assert format_compliance_banner() == banner
+    assert SECONDARY_TITLE == SECONDARY_TAGLINE
+    assert PUBLISHER == PUBLISHER_NAME
+    assert CANONICAL_URL == CANONICAL_SITE_URL
     assert BRAND_NAME in banner
     assert SECONDARY_TAGLINE in banner
     assert OFFICIAL_DISCLAIMER in banner
@@ -46,8 +57,20 @@ def test_format_brand_banner_contains_required_disclosures() -> None:
 
 
 def test_validate_brand_copy_accepts_compliant_copy_without_contact() -> None:
-    text = f"{BRAND_NAME} — backup for Minecraft worlds.\n{OFFICIAL_DISCLAIMER}"
+    text = (
+        f"{BRAND_NAME} — backup for Minecraft worlds. "
+        f"Package com.mojang.minecraftpe.\n{OFFICIAL_DISCLAIMER}"
+    )
     assert validate_brand_copy(text) == []
+
+
+def test_validate_brand_copy_linear_time_on_adversarial_inputs() -> None:
+    payload_url = "https://" + ("minecraft." * 5000) + "invalid"
+    payload_handle = "@" + ("minecraft" * 5000) + "\u00e9"
+    start = time.monotonic()
+    _ = validate_brand_copy(f"{payload_url} {payload_handle}\n{OFFICIAL_DISCLAIMER}")
+    elapsed = time.monotonic() - start
+    assert elapsed < 0.05
 
 
 def test_validate_brand_copy_flags_missing_disclaimer_and_contact() -> None:
@@ -65,7 +88,27 @@ def test_validate_brand_copy_flags_missing_disclaimer_and_contact() -> None:
             "prohibited 'Minecraft' prefix",
         ),
         (
+            f"MinecraftWorldChest\n{OFFICIAL_DISCLAIMER}",
+            "prohibited 'Minecraft' prefix",
+        ),
+        (
+            f"Minecraft-WorldChest\n{OFFICIAL_DISCLAIMER}",
+            "prohibited 'Minecraft' prefix",
+        ),
+        (
+            f"WorldChest-Minecraft\n{OFFICIAL_DISCLAIMER}",
+            "prohibited 'Minecraft' prefix",
+        ),
+        (
             f"Visit https://minecraftbackup.com\n{OFFICIAL_DISCLAIMER}",
+            "domain name or handle",
+        ),
+        (
+            f"Visit minecraftworldchest.com\n{OFFICIAL_DISCLAIMER}",
+            "domain name or handle",
+        ),
+        (
+            f"Visit https://minecraftbackup.dev\n{OFFICIAL_DISCLAIMER}",
             "domain name or handle",
         ),
         (
@@ -115,6 +158,12 @@ def test_game_mode_from_int(raw_int: int, expected: GameMode) -> None:
     assert GameMode.from_int(raw_int) is expected
 
 
+@pytest.mark.parametrize("bad_mode", [True, False])
+def test_game_mode_from_int_rejects_booleans(bad_mode: bool) -> None:
+    with pytest.raises(ValueError):
+        GameMode.from_int(bad_mode)
+
+
 def test_bedrock_version_str_list_and_ordering() -> None:
     v1 = BedrockVersion.parse("26.70")
     v2 = BedrockVersion.parse("26.70.0.02")
@@ -132,11 +181,28 @@ def test_bedrock_version_str_list_and_ordering() -> None:
         [],
         [-1, 0, 0],
         [True, 0, 0],
+        [1, 2, 3, 4, 5, 6],
+        [1, 2, 3, 4, 5, -999],
     ],
 )
 def test_bedrock_version_from_sequence_rejects_invalid_values(bad_seq: list[int]) -> None:
     with pytest.raises(ValueError):
         BedrockVersion.from_sequence(bad_seq)
+
+
+@pytest.mark.parametrize(
+    "bad_parts",
+    [
+        (-1, 0, 0, 0, 0),
+        (True, 0, 0, 0, 0),
+        (1, 2, 3, 4),
+    ],
+)
+def test_bedrock_version_post_init_rejects_invalid_parts(
+    bad_parts: tuple[int, ...],
+) -> None:
+    with pytest.raises(ValueError):
+        BedrockVersion(cast(tuple[int, int, int, int, int], bad_parts))
 
 
 @pytest.mark.parametrize(
@@ -182,6 +248,22 @@ def test_parent_consent_record_round_trip_and_validation() -> None:
                 "guardian_label": 123,
                 "consented_at": "2026-12-26T00:00:00Z",
             }
+        )
+    for bad_policy in (None, 123, "", "   "):
+        with pytest.raises(ValueError):
+            ParentConsentRecord.from_dict(
+                {
+                    "guardian_confirmed_adult": True,
+                    "guardian_label": "Parent A",
+                    "consented_at": "2026-12-26T00:00:00Z",
+                    "policy_version": bad_policy,
+                }
+            )
+    with pytest.raises(ValueError):
+        ParentConsentRecord(
+            guardian_confirmed_adult=True,
+            guardian_label="",
+            consented_at="2026-12-26T00:00:00Z",
         )
 
 
@@ -285,6 +367,99 @@ def test_snapshot_file_entry_and_manifest_round_trip() -> None:
     with pytest.raises(ValueError):
         SnapshotManifest.from_dict(bad_manifest)
 
+    for bad_version in (None, 2, True, "1"):
+        bad_sv = manifest.to_dict()
+        bad_sv["schema_version"] = bad_version
+        with pytest.raises(ValueError):
+            SnapshotManifest.from_dict(bad_sv)
+
+    bad_world_item = manifest.to_dict()
+    bad_world_item["worlds"] = [123]
+    with pytest.raises(ValueError):
+        SnapshotManifest.from_dict(bad_world_item)
+
+    bad_file_item = manifest.to_dict()
+    bad_file_item["files"] = [None]
+    with pytest.raises(ValueError):
+        SnapshotManifest.from_dict(bad_file_item)
+
+    with pytest.raises(ValueError):
+        SnapshotFileEntry("../escape", "a" * 64, "b" * 32, -1, False)
+    with pytest.raises(ValueError):
+        SnapshotFileEntry("minecraftWorlds/w/level.dat", "badhash", "b" * 32, 1, False)
+    with pytest.raises(ValueError):
+        SnapshotFileEntry("minecraftWorlds/w/level.dat", "a" * 64, "BADMD5", 1, False)
+    with pytest.raises(ValueError):
+        SnapshotManifest(
+            snapshot_id="../vault",
+            created_at="2026-12-26T00:00:00Z",
+            source_kind="adb",
+            source_label="Tablet A",
+            source_game_version=None,
+            note="",
+            worlds=(),
+            files=(),
+            total_bytes=0,
+            newly_stored_bytes=0,
+            deduplicated_bytes=0,
+        )
+    with pytest.raises(ValueError):
+        SnapshotManifest(
+            snapshot_id="snap-003",
+            created_at="2026-12-26T00:00:00Z",
+            source_kind="cloud",
+            source_label="bad kind",
+            source_game_version=None,
+            note="",
+            worlds=(),
+            files=(),
+            total_bytes=0,
+            newly_stored_bytes=0,
+            deduplicated_bytes=0,
+        )
+    with pytest.raises(ValueError):
+        SnapshotManifest(
+            snapshot_id="snap-003b",
+            created_at="2026-12-26T00:00:00Z",
+            source_kind="folder",
+            source_label="x" * 201,
+            source_game_version=None,
+            note="",
+            worlds=(),
+            files=(),
+            total_bytes=0,
+            newly_stored_bytes=0,
+            deduplicated_bytes=0,
+        )
+    with pytest.raises(ValueError):
+        SnapshotManifest(
+            snapshot_id="snap-004",
+            created_at="2026-12-26T00:00:00Z",
+            source_kind="folder",
+            source_label="ok",
+            source_game_version=None,
+            note="n" * 501,
+            worlds=(),
+            files=(),
+            total_bytes=0,
+            newly_stored_bytes=0,
+            deduplicated_bytes=0,
+        )
+    with pytest.raises(ValueError):
+        SnapshotManifest(
+            snapshot_id="snap-005",
+            created_at="2026-12-26T00:00:00Z",
+            source_kind="folder",
+            source_label="ok",
+            source_game_version=None,
+            note="",
+            worlds=(),
+            files=(),
+            total_bytes=True,
+            newly_stored_bytes=0,
+            deduplicated_bytes=0,
+        )
+
 
 def test_restore_receipt_round_trip_and_validation() -> None:
     receipt = RestoreReceipt(
@@ -321,6 +496,61 @@ def test_restore_receipt_round_trip_and_validation() -> None:
     bad_staged["staged_backup_path"] = 42
     with pytest.raises(ValueError):
         RestoreReceipt.from_dict(bad_staged)
+
+    for bad_version in (None, 2, True, "1"):
+        bad_sv = receipt.to_dict()
+        bad_sv["schema_version"] = bad_version
+        with pytest.raises(ValueError):
+            RestoreReceipt.from_dict(bad_sv)
+
+    missing_verified = receipt.to_dict()
+    del missing_verified["verified_world_ids"]
+    with pytest.raises(ValueError):
+        RestoreReceipt.from_dict(missing_verified)
+
+    bad_wids = receipt.to_dict()
+    bad_wids["world_ids"] = [None]
+    with pytest.raises(ValueError):
+        RestoreReceipt.from_dict(bad_wids)
+
+    bad_verified = receipt.to_dict()
+    bad_verified["verified_world_ids"] = [123]
+    with pytest.raises(ValueError):
+        RestoreReceipt.from_dict(bad_verified)
+
+    with pytest.raises(ValueError):
+        RestoreReceipt(
+            receipt_id="../evil",
+            restored_at="2026-12-26T01:00:00Z",
+            snapshot_id="snap-001",
+            target_kind="adb",
+            target_label="Phone B",
+            target_game_version=None,
+            world_ids=("abc=",),
+            staged_backup_path=None,
+        )
+    with pytest.raises(ValueError):
+        RestoreReceipt(
+            receipt_id="rcpt-003",
+            restored_at="2026-12-26T01:00:00Z",
+            snapshot_id="snap-001",
+            target_kind="cloud",
+            target_label="Phone B",
+            target_game_version=None,
+            world_ids=("abc=",),
+            staged_backup_path=None,
+        )
+    with pytest.raises(ValueError):
+        RestoreReceipt(
+            receipt_id="rcpt-004",
+            restored_at="2026-12-26T01:00:00Z",
+            snapshot_id="snap-001",
+            target_kind="folder",
+            target_label="y" * 201,
+            target_game_version=None,
+            world_ids=("abc=",),
+            staged_backup_path=None,
+        )
 
 
 def test_device_diagnosis_to_dict() -> None:

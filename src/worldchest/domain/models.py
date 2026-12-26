@@ -2,9 +2,18 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum, StrEnum
+
+_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{2,80}$")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_MD5_RE = re.compile(r"^[0-9a-f]{32}$")
+_SOURCE_KINDS = frozenset({"folder", "adb", "mcworld"})
+_TARGET_KINDS = frozenset({"folder", "adb"})
+_MAX_LABEL_LEN = 200
+_MAX_NOTE_LEN = 500
 
 
 class WorldChestError(Exception):
@@ -55,6 +64,8 @@ class GameMode(int, Enum):
     @classmethod
     def from_int(cls, value: int) -> GameMode:
         """Convert an arbitrary NBT integer into a typed GameMode."""
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError(f"Expected integer GameMode value, got {value!r}")
         for member in cls:
             if member.value == value:
                 return member
@@ -100,11 +111,51 @@ def _optional_int(data: Mapping[str, object], key: str) -> int | None:
     return value
 
 
+def _validate_non_empty_str(value: str, field_name: str) -> None:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"Field '{field_name}' must be a non-empty string")
+
+
+def _validate_non_negative_int(value: int, field_name: str) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"Field '{field_name}' must be a non-negative integer")
+
+
+def _validate_identifier(value: str, field_name: str) -> None:
+    if not isinstance(value, str) or _ID_RE.fullmatch(value) is None:
+        raise ValueError(f"Invalid {field_name}: {value!r}")
+
+
+def _validate_schema_version(data: Mapping[str, object]) -> None:
+    version = _require_int(data, "schema_version")
+    if version != 1:
+        raise ValueError(f"Unsupported schema_version: {version!r}")
+
+
+def _require_str_list(data: Mapping[str, object], key: str) -> tuple[str, ...]:
+    raw = data.get(key)
+    if not isinstance(raw, list):
+        raise ValueError(f"Expected list field '{key}'")
+    items: list[str] = []
+    for item in raw:
+        if not isinstance(item, str) or not item:
+            raise ValueError(f"Field '{key}' must contain non-empty strings")
+        items.append(item)
+    return tuple(items)
+
+
 @dataclass(frozen=True, order=True)
 class BedrockVersion:
     """Five-part Minecraft Bedrock client version tuple (comparable lexicographically)."""
 
     parts: tuple[int, int, int, int, int]
+
+    def __post_init__(self) -> None:
+        """Validate 5 non-negative non-boolean integer components."""
+        if len(self.parts) != 5:
+            raise ValueError(f"BedrockVersion requires exactly 5 parts, got {len(self.parts)}")
+        for item in self.parts:
+            _validate_non_negative_int(item, "BedrockVersion.parts")
 
     def __str__(self) -> str:
         """Format using at least three components, trimming trailing zero build slots."""
@@ -122,8 +173,10 @@ class BedrockVersion:
         """Construct a 5-part BedrockVersion, zero-padding shorter tuples."""
         if not seq:
             raise ValueError("Bedrock version sequence cannot be empty")
+        if len(seq) > 5:
+            raise ValueError(f"Too many components in Bedrock version sequence: {len(seq)}")
         normalized: list[int] = []
-        for item in seq[:5]:
+        for item in seq:
             if isinstance(item, bool) or not isinstance(item, int) or item < 0:
                 raise ValueError(f"Invalid Bedrock version component: {item!r}")
             normalized.append(item)
@@ -172,6 +225,12 @@ class ParentConsentRecord:
     consented_at: str
     policy_version: str = "1.0"
 
+    def __post_init__(self) -> None:
+        """Validate consent fields against vault.v1.json invariants."""
+        _validate_non_empty_str(self.guardian_label, "guardian_label")
+        _validate_non_empty_str(self.consented_at, "consented_at")
+        _validate_non_empty_str(self.policy_version, "policy_version")
+
     def to_dict(self) -> dict[str, object]:
         """Serialize consent record to a JSON-compatible dictionary."""
         return {
@@ -184,11 +243,12 @@ class ParentConsentRecord:
     @classmethod
     def from_dict(cls, data: Mapping[str, object]) -> ParentConsentRecord:
         """Deserialize and validate a stored consent record."""
+        policy_version = _require_str(data, "policy_version") if "policy_version" in data else "1.0"
         return cls(
             guardian_confirmed_adult=_require_bool(data, "guardian_confirmed_adult"),
             guardian_label=_require_str(data, "guardian_label"),
             consented_at=_require_str(data, "consented_at"),
-            policy_version=str(data.get("policy_version", "1.0")),
+            policy_version=policy_version,
         )
 
 
@@ -207,6 +267,13 @@ class WorldMetadata:
     ldb_file_count: int
     is_default_my_world: bool
     has_experimental_flags: bool
+
+    def __post_init__(self) -> None:
+        """Validate world metadata invariants against snapshot.v1.json."""
+        _validate_non_empty_str(self.world_id, "world_id")
+        _validate_non_negative_int(self.total_bytes, "total_bytes")
+        _validate_non_negative_int(self.file_count, "file_count")
+        _validate_non_negative_int(self.ldb_file_count, "ldb_file_count")
 
     def to_dict(self) -> dict[str, object]:
         """Serialize world metadata to JSON-compatible dict."""
@@ -260,6 +327,15 @@ class SnapshotFileEntry:
     size_bytes: int
     is_immutable_ldb: bool
 
+    def __post_init__(self) -> None:
+        """Validate digest formats, non-empty relative path, and non-negative size."""
+        _validate_non_empty_str(self.relative_path, "relative_path")
+        if _SHA256_RE.fullmatch(self.content_hash) is None:
+            raise ValueError(f"Invalid SHA-256 content_hash: {self.content_hash!r}")
+        if _MD5_RE.fullmatch(self.md5_digest) is None:
+            raise ValueError(f"Invalid MD5 digest: {self.md5_digest!r}")
+        _validate_non_negative_int(self.size_bytes, "size_bytes")
+
     def to_dict(self) -> dict[str, object]:
         """Serialize file entry to JSON-compatible dict."""
         return {
@@ -298,6 +374,20 @@ class SnapshotManifest:
     newly_stored_bytes: int
     deduplicated_bytes: int
 
+    def __post_init__(self) -> None:
+        """Validate snapshot manifest invariants against snapshot.v1.json."""
+        _validate_identifier(self.snapshot_id, "snapshot_id")
+        _validate_non_empty_str(self.created_at, "created_at")
+        if self.source_kind not in _SOURCE_KINDS:
+            raise ValueError(f"Invalid source_kind: {self.source_kind!r}")
+        if len(self.source_label) > _MAX_LABEL_LEN:
+            raise ValueError(f"source_label exceeds maximum length {_MAX_LABEL_LEN}")
+        if len(self.note) > _MAX_NOTE_LEN:
+            raise ValueError(f"note exceeds maximum length {_MAX_NOTE_LEN}")
+        _validate_non_negative_int(self.total_bytes, "total_bytes")
+        _validate_non_negative_int(self.newly_stored_bytes, "newly_stored_bytes")
+        _validate_non_negative_int(self.deduplicated_bytes, "deduplicated_bytes")
+
     def to_dict(self) -> dict[str, object]:
         """Serialize snapshot manifest to JSON-compatible dict."""
         return {
@@ -320,10 +410,21 @@ class SnapshotManifest:
     @classmethod
     def from_dict(cls, data: Mapping[str, object]) -> SnapshotManifest:
         """Deserialize snapshot manifest from JSON dictionary."""
+        _validate_schema_version(data)
         raw_worlds = data.get("worlds")
         raw_files = data.get("files")
         if not isinstance(raw_worlds, list) or not isinstance(raw_files, list):
             raise ValueError("Snapshot manifest requires 'worlds' and 'files' lists")
+        worlds: list[WorldMetadata] = []
+        for item in raw_worlds:
+            if not isinstance(item, Mapping):
+                raise ValueError("Snapshot manifest 'worlds' entries must be objects")
+            worlds.append(WorldMetadata.from_dict(item))
+        files: list[SnapshotFileEntry] = []
+        for item in raw_files:
+            if not isinstance(item, Mapping):
+                raise ValueError("Snapshot manifest 'files' entries must be objects")
+            files.append(SnapshotFileEntry.from_dict(item))
         return cls(
             snapshot_id=_require_str(data, "snapshot_id"),
             created_at=_require_str(data, "created_at"),
@@ -331,8 +432,8 @@ class SnapshotManifest:
             source_label=_require_str(data, "source_label"),
             source_game_version=BedrockVersion.from_optional_raw(data.get("source_game_version")),
             note=_require_str(data, "note"),
-            worlds=tuple(WorldMetadata.from_dict(item) for item in raw_worlds),
-            files=tuple(SnapshotFileEntry.from_dict(item) for item in raw_files),
+            worlds=tuple(worlds),
+            files=tuple(files),
             total_bytes=_require_int(data, "total_bytes"),
             newly_stored_bytes=_require_int(data, "newly_stored_bytes"),
             deduplicated_bytes=_require_int(data, "deduplicated_bytes"),
@@ -352,6 +453,20 @@ class RestoreReceipt:
     world_ids: tuple[str, ...]
     staged_backup_path: str | None
     verified_world_ids: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        """Validate restore receipt invariants against receipt.v1.json."""
+        _validate_identifier(self.receipt_id, "receipt_id")
+        _validate_non_empty_str(self.restored_at, "restored_at")
+        _validate_non_empty_str(self.snapshot_id, "snapshot_id")
+        if self.target_kind not in _TARGET_KINDS:
+            raise ValueError(f"Invalid target_kind: {self.target_kind!r}")
+        if len(self.target_label) > _MAX_LABEL_LEN:
+            raise ValueError(f"target_label exceeds maximum length {_MAX_LABEL_LEN}")
+        for wid in self.world_ids:
+            _validate_non_empty_str(wid, "world_ids")
+        for wid in self.verified_world_ids:
+            _validate_non_empty_str(wid, "verified_world_ids")
 
     def to_dict(self) -> dict[str, object]:
         """Serialize restore receipt to JSON-compatible dict."""
@@ -373,10 +488,7 @@ class RestoreReceipt:
     @classmethod
     def from_dict(cls, data: Mapping[str, object]) -> RestoreReceipt:
         """Deserialize restore receipt from JSON dictionary."""
-        raw_worlds = data.get("world_ids")
-        raw_verified = data.get("verified_world_ids", [])
-        if not isinstance(raw_worlds, list) or not isinstance(raw_verified, list):
-            raise ValueError("Restore receipt requires list fields for world IDs")
+        _validate_schema_version(data)
         return cls(
             receipt_id=_require_str(data, "receipt_id"),
             restored_at=_require_str(data, "restored_at"),
@@ -384,9 +496,9 @@ class RestoreReceipt:
             target_kind=_require_str(data, "target_kind"),
             target_label=_require_str(data, "target_label"),
             target_game_version=BedrockVersion.from_optional_raw(data.get("target_game_version")),
-            world_ids=tuple(str(w) for w in raw_worlds),
+            world_ids=_require_str_list(data, "world_ids"),
             staged_backup_path=_optional_str(data, "staged_backup_path"),
-            verified_world_ids=tuple(str(w) for w in raw_verified),
+            verified_world_ids=_require_str_list(data, "verified_world_ids"),
         )
 
 
@@ -405,6 +517,10 @@ class DeviceDiagnosis:
     external_worlds_readable: bool
     world_count: int
     warnings: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        """Validate non-negative world_count."""
+        _validate_non_negative_int(self.world_count, "world_count")
 
     def to_dict(self) -> dict[str, object]:
         """Serialize diagnosis record to JSON-compatible dict."""
