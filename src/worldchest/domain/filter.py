@@ -80,7 +80,7 @@ def _classify_hard_excluded(parts: list[str]) -> FilterDecision | None:
             reason="Crash-prone client settings directory (minecraftpe/)",
             category="crash_settings_dir",
         )
-    if len(parts) == 1 and top_lower == "archive.zip":
+    if filename_lower == "archive.zip":
         return FilterDecision(
             included=False,
             reason="Excluded pre-existing archive.zip bundle",

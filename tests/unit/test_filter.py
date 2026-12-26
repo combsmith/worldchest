@@ -74,7 +74,7 @@ def test_validate_safe_relative_path_rejects_traversal_and_unsafe_paths(unsafe: 
         ("minecraftWorlds/abc=/db/lock", False, "excluded_lock_file"),
         ("minecraftWorlds/-3yMZcw6CwA=/level.dat", True, "world"),
         ("minecraftWorlds/-3yMZcw6CwA=/db/000005.ldb", True, "world"),
-        ("minecraftWorlds/abc=/archive.zip", True, "world"),
+        ("minecraftWorlds/abc=/archive.zip", False, "excluded_archive"),
         ("minecraftWorlds/abc=", False, "unrecognized_path"),
         ("random_file.txt", False, "unrecognized_path"),
     ],

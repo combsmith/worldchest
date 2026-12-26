@@ -534,3 +534,29 @@ def test_materialize_rejects_blob_swapped_after_verification(tmp_path: Path) -> 
     ):
         store.blob_path(entry.content_hash).write_bytes(b"swapped")
         store.materialize_snapshot_files(manifest.snapshot_id)
+
+
+def test_create_snapshot_rejects_normalized_path_collisions(tmp_path: Path) -> None:
+    store = _make_consented_store(tmp_path)
+    files = _sample_world_files()
+    files["minecraftWorlds/world-alpha/db/./CURRENT"] = b"other"
+    with pytest.raises(UnsafeArchiveError, match="Colliding"):
+        store.create_snapshot(files, source_kind="folder", source_label="Dup")
+
+
+def test_get_restore_receipt_rejects_mismatched_receipt_id(tmp_path: Path) -> None:
+    store = _make_consented_store(tmp_path)
+    receipt = store.record_restore_receipt(
+        snapshot_id="snap-x",
+        target_kind="adb",
+        target_label="Phone",
+        target_game_version=None,
+        world_ids=["w1"],
+        staged_backup_path=None,
+    )
+    src = store.vault_dir / "receipts" / f"{receipt.receipt_id}.json"
+    (store.vault_dir / "receipts" / "rcpt-other.json").write_text(
+        src.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    with pytest.raises(WorldChestError, match="does not match filename"):
+        store.get_restore_receipt("rcpt-other")

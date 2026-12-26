@@ -335,10 +335,15 @@ class VaultStore:
                 continue
             split = _split_world_path(safe_path)
             if split is None:
+                if safe_path in media_files:
+                    raise UnsafeArchiveError(f"Colliding normalized path: {safe_path!r}")
                 media_files[safe_path] = content
             else:
                 world_id, inner_path = split
-                world_inner_files.setdefault(world_id, {})[inner_path] = content
+                world_map = world_inner_files.setdefault(world_id, {})
+                if inner_path in world_map:
+                    raise UnsafeArchiveError(f"Colliding normalized path: {safe_path!r}")
+                world_map[inner_path] = content
         return world_inner_files, media_files
 
     def _store_blobs(
@@ -411,6 +416,12 @@ class VaultStore:
     def _read_receipt_file(self, path: Path) -> RestoreReceipt:
         raw = _load_json_object(path, "restore receipt")
         try:
-            return RestoreReceipt.from_dict(raw)
+            receipt = RestoreReceipt.from_dict(raw)
         except ValueError as exc:
             raise WorldChestError(f"Corrupt restore receipt at {path}: {exc}") from exc
+        if receipt.receipt_id != path.stem:
+            raise WorldChestError(
+                f"Corrupt restore receipt at {path}: receipt_id {receipt.receipt_id!r} "
+                f"does not match filename {path.stem!r}."
+            )
+        return receipt
