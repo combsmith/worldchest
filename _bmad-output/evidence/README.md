@@ -7,6 +7,7 @@ Working notes for the WorldChest evidence programme (epic
 
 | File | Story | What goes in it |
 |---|---|---|
+| `change-list.md` | Pre-flight (#58) | Consolidated accept / reject / defer table across Discussions #23–#64 and #62 before lifting `initiative:hold` on #8–#15 |
 | `brand-checklist.md` | #8 (FR-6) | The Naming rule and Disclaimer checklist every published page and post is checked against |
 | `eula-note.md` | #9 (FR-5) | Dated note quoting the EULA / Usage Guidelines clauses, the verdict, and the Mojang question with send date and reply |
 | `fake-door.md` | #10 (FR-1) | Conversion threshold, visitor floor, test window, analytics provider, retention and privacy wording, all dated before launch; then the results |

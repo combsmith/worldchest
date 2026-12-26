@@ -1,0 +1,212 @@
+# NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
+# Secondary title: WorldChest — backup, restore, and version history for Minecraft Bedrock worlds
+# Publisher: CombSmith LLC | Contact: support@combsmith.com | URL: https://worldchest.combsmith.com/
+
+project: worldchest
+version: 0.1.0
+stack: backend-python
+runtime: python-3.12-stdlib-only
+generated: 2026-12-25
+canonical_domain: https://worldchest.combsmith.com/
+publisher: CombSmith LLC
+contact: support@combsmith.com
+readiness_verdict: ready-for-implementation
+status: ready-for-dev
+
+epics:
+  - id: 1
+    title: Brand Compliance, Consent & Core Domain Contracts
+    status: ready-for-dev
+    stories:
+      - id: "1.1"
+        title: Brand Compliance & Usage Guidelines Module
+        frs: [FR-01]
+        nfrs: [NFR-03, NFR-08]
+        adrs: [ADR-006, ADR-007]
+        modules:
+          - src/worldchest/brand.py
+          - src/worldchest/__init__.py
+        status: ready-for-dev
+      - id: "1.2"
+        title: Adult Guardian Consent Gate & vault.json
+        frs: [FR-02]
+        nfrs: [NFR-01, NFR-02, NFR-06]
+        adrs: [ADR-001]
+        modules:
+          - src/worldchest/vault/consent.py
+        status: ready-for-dev
+      - id: "1.3"
+        title: Core Domain Models & Immutable Contracts
+        frs: [FR-03]
+        nfrs: [NFR-01, NFR-03, NFR-10]
+        adrs: [ADR-006]
+        modules:
+          - src/worldchest/domain/models.py
+        status: ready-for-dev
+
+  - id: 2
+    title: Bedrock Binary NBT, Filter & Compatibility Engine
+    status: ready-for-dev
+    stories:
+      - id: "2.1"
+        title: Pure-Python Bedrock LE level.dat NBT Parser
+        frs: [FR-04]
+        nfrs: [NFR-03, NFR-05]
+        adrs: [ADR-004]
+        modules:
+          - src/worldchest/domain/nbt.py
+        status: ready-for-dev
+      - id: "2.2"
+        title: Codified User-Content-Only Include/Skip Filter
+        frs: [FR-05]
+        nfrs: [NFR-05, NFR-08]
+        adrs: [ADR-003]
+        modules:
+          - src/worldchest/domain/filter.py
+        status: ready-for-dev
+      - id: "2.3"
+        title: '"My World" Clutter Review & Compatibility Guard'
+        frs: [FR-13, FR-14]
+        nfrs: [NFR-05, NFR-10]
+        adrs: [ADR-004]
+        modules:
+          - src/worldchest/domain/compatibility.py
+        status: ready-for-dev
+
+  - id: 3
+    title: Content-Addressed Vault, Dedup & Integrity Verification
+    status: ready-for-dev
+    stories:
+      - id: "3.1"
+        title: Content-Addressed SHA-256 Blob Vault Store
+        frs: [FR-06]
+        nfrs: [NFR-02, NFR-06, NFR-09]
+        adrs: [ADR-001, ADR-002]
+        modules:
+          - src/worldchest/vault/store.py
+        status: ready-for-dev
+      - id: "3.2"
+        title: Dual-Hash Snapshot Manifests & Dedup Telemetry
+        frs: [FR-07]
+        nfrs: [NFR-02, NFR-06, NFR-09]
+        adrs: [ADR-002]
+        modules:
+          - src/worldchest/vault/store.py
+        status: ready-for-dev
+      - id: "3.3"
+        title: Snapshot & Blob Integrity Verification
+        frs: [FR-08]
+        nfrs: [NFR-02, NFR-06, NFR-09]
+        adrs: [ADR-002]
+        modules:
+          - src/worldchest/vault/store.py
+        status: ready-for-dev
+
+  - id: 4
+    title: Multi-Tier Device & Archive Adapters
+    status: ready-for-dev
+    stories:
+      - id: "4.1"
+        title: Hardened .mcworld ZIP Import/Export Adapter
+        frs: [FR-09]
+        nfrs: [NFR-05, NFR-08]
+        adrs: [ADR-003, ADR-005]
+        modules:
+          - src/worldchest/adapters/mcworld.py
+        status: ready-for-dev
+      - id: "4.2"
+        title: Local / iOS Files Directory Adapter
+        frs: [FR-10]
+        nfrs: [NFR-05, NFR-06]
+        adrs: [ADR-003, ADR-005]
+        modules:
+          - src/worldchest/adapters/filesystem.py
+        status: ready-for-dev
+      - id: "4.3"
+        title: Android ADB Diagnostics & Wireless Pairing
+        frs: [FR-11]
+        nfrs: [NFR-01, NFR-05]
+        adrs: [ADR-005]
+        modules:
+          - src/worldchest/adapters/adb.py
+        status: ready-for-dev
+      - id: "4.4"
+        title: Android 14/15 fuse-bpf Safe Backup & Restore
+        frs: [FR-12]
+        nfrs: [NFR-05, NFR-06, NFR-09]
+        adrs: [ADR-003, ADR-005]
+        modules:
+          - src/worldchest/adapters/adb.py
+        status: ready-for-dev
+
+  - id: 5
+    title: Application Orchestration & Verification Receipts
+    status: ready-for-dev
+    stories:
+      - id: "5.1"
+        title: Service Orchestration, Rewind & Criterion (c) Receipts
+        frs: [FR-14, FR-15]
+        nfrs: [NFR-01, NFR-06, NFR-10]
+        adrs: [ADR-001, ADR-002, ADR-003, ADR-004, ADR-005, ADR-006]
+        modules:
+          - src/worldchest/app/service.py
+        status: ready-for-dev
+
+  - id: 6
+    title: CLI & Localhost Parent Web Companion UI
+    status: ready-for-dev
+    stories:
+      - id: "6.1"
+        title: Parent-Facing CLI & E2E Tests
+        frs: [FR-16]
+        nfrs: [NFR-03, NFR-07, NFR-08, NFR-10]
+        adrs: [ADR-006]
+        modules:
+          - src/worldchest/cli.py
+          - src/worldchest/__main__.py
+          - tests/e2e/test_cli_e2e.py
+        status: ready-for-dev
+      - id: "6.2"
+        title: Localhost Hardened Web Companion UI/API & E2E Tests
+        frs: [FR-16]
+        nfrs: [NFR-04, NFR-07, NFR-08, NFR-10]
+        adrs: [ADR-007]
+        modules:
+          - src/worldchest/web/server.py
+          - src/worldchest/web/ui.py
+          - tests/e2e/test_web_api_e2e.py
+        status: ready-for-dev
+
+deferred_human_evidence:
+  - ref: "#9"
+    description: Mojang written inquiry send/reply tracking (FR-5 / CL-02)
+    status: pending-human
+    blocks_v010_code: false
+  - ref: "#10"
+    description: Fake Door launch on https://worldchest.combsmith.com/ (FR-1 / CL-08)
+    status: pending-human
+    blocks_v010_code: false
+  - ref: "#11"
+    description: 5 adult parent interviews (FR-2 / CL-07)
+    status: pending-human
+    blocks_v010_code: false
+  - ref: "#12"
+    description: 3 unaided Wireless Debugging hallway tests (FR-3 / CL-06)
+    status: pending-human
+    blocks_v010_code: false
+  - ref: "#13"
+    description: .mcworld + iOS Files spike on Bedrock >= 26.70 & 232-world NBT check (FR-4 / CL-04, CL-05)
+    status: pending-human
+    blocks_v010_code: false
+  - ref: "criterion-c"
+    description: Fresh-device live end-to-end restore with every world opened in-game
+    status: pending-human
+    blocks_v010_code: false
+
+post_mvp_roadmap:
+  - ref: "#57"
+    description: Embedded libadb-android APK evaluation (CL-12)
+  - ref: "#52"
+    description: Parent-owned OAuth drive.file cloud sync (CL-14)
+  - ref: "#43"
+    description: Hosted cloud legal, COPPA/GDPR-K, TX SB 2420 & CA AB 1043 gates (CL-13)

@@ -1,484 +1,494 @@
 ---
 artifact: prd
+version: 2.0
 status: final
 ---
 
-# PRD — WorldChest: evidence programme for backup, sync, restore & versioning of Minecraft Bedrock worlds
+# PRD v2.0 — WorldChest: Product & Evidence Programme (backup, restore, and version history for Minecraft Bedrock worlds)
+
+> NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
 
 - **Slug:** `worldchest`
+- **Publisher / responsible party:** CombSmith LLC (`https://combsmith.com/`)
+- **Direct contact:** `support@combsmith.com`
+- **Canonical domain:** `https://worldchest.combsmith.com/` (standardized `2026-12-23`, PR `#62`)
 - **Source Discussion:** https://github.com/combsmith/incubator/discussions/5
-- **Seeded from:** `brief.md` (primary input); `brainstorm.md`, `market-research.md`, `ost.md`
-  and the Discussion thread as supporting inputs
-- **Owner:** John 📋 (PM), vendored `bmad-prd` run headless with `intent: create`
-  (`prompts/incubation/producer-prd.md` overlay)
-- **Stakes:** pre-product evidence sprint, about one week, run by the idea owner. Rigor is
-  calibrated to a solo/internal effort; the substance bar still applies.
-- **Last updated:** 2026-10-21
+- **Seeded from:** `brief.md` (updated `2026-12-25`); `brainstorm.md`, `market-research.md`, `ost.md`, and `_bmad-output/evidence/change-list.md` (signed off `2026-12-25`)
+- **Owner:** John 📋 (PM), `bmad-prd` `update` (`v1.0` Evidence Programme → `v2.0` Product & Evidence Programme)
+- **Last updated:** 2026-12-25
 
-> **Scope note.** `brief.md` §7 recommends **park: buy evidence first**. Under that
-> recommendation, the Decider started the evidence programme in `brief.md` §6 (tests 1–4,
-> plus the time-boxed watch in test 5) by applying `idea:approved` to incubator Discussion #5
-> on 2026-10-21; in this repo that label means **graduate and run the evidence programme**,
-> not "build the product". Results and the build / close / re-park decision are recorded on
-> [worldchest Discussion #6](https://github.com/combsmith/worldchest/discussions/6), where
-> the epic lives (FR-8). Neither the label nor the later decision comment authorises product
-> code, a backend, a store listing or a paid plan by itself. This PRD therefore specifies the evidence programme as the deliverable. The backup
-> product the tests are about appears only as the hypothesis under test (§4.0) and in the
-> non-goals (§6). A product PRD is a later `update` of this document, written after the Decider
-> has read the results.
+> **Version 2.0 Scope & Decider Authorization Note (`2026-12-25`).**
+> `prd.md` `v1.0` (`2026-10-21`) scoped the pre-product Evidence Programme only. On **2026-12-25**,
+> the Decider signed off [`../evidence/change-list.md`](../evidence/change-list.md)
+> (`CL-01`–`CL-11` accepted; `CL-12`–`CL-14` accepted into Product PRD `v2.0` & `architecture.md`;
+> `CL-15`–`CL-16` rejected) and authorized proceeding directly to full BMAD Product Specification
+> (`prd.md` `v2.0`, `architecture.md`, `ux-design-specification.md`, `epics.md`) and delivery of
+> the **Local-First & Parent-Owned-Storage Functional MVP (`v0.1.0`)**.
+>
+> - **Why `v0.1.0` exists:** Retires Graduation Criterion `(c)` in `brief.md §7` (a non-technical
+>   parent completing an end-to-end restore with zero crashes, verified destination inventory, and
+>   recorded in-game load confirmation).
+> - **What remains gated:** **Zero** minor world data is sent to any CombSmith server. Hosted cloud
+>   storage, paid Family-plan billing, and mobile app-store publication remain gated until the
+>   Evidence Programme (`EFR-1`–`EFR-8` below) and COPPA/GDPR-K/state-law backend compliance close.
+> - **Evidence Programme continuity:** All `v1.0` Evidence Programme requirements are preserved
+>   verbatim in substance below, re-labeled cleanly as `EFR-1`–`EFR-8` (previously `FR-1`–`FR-8`) so
+>   they do not collide with Product MVP requirements `FR-01`–`FR-16`.
 
-## 0. Document Purpose
+---
 
-For the Decider (the idea owner, who applies `idea:approved`), for whoever runs the tests, and
-for the later product PRD that will extract from it. Vocabulary is anchored in the Glossary
-(§3); requirements are grouped by test with globally numbered FR-IDs; inferences carry inline
-`[ASSUMPTION]` tags indexed in §10. It builds on `brief.md`, `market-research.md`, `ost.md` and
-`brainstorm.md` and does not restate them.
+## 0. Document Purpose & Structure
+
+This document is the single Product Requirements source of truth for:
+- **Part A (§1–§3):** Vision, Target Users, User Journeys (`UJ-1`–`UJ-8`), and Glossary.
+- **Part B (§4):** Product MVP (`v0.1.0`) Functional Requirements (`FR-01`–`FR-16`).
+- **Part C (§5):** Product MVP (`v0.1.0`) Non-Functional Requirements (`NFR-01`–`NFR-10`).
+- **Part D (§6):** Integrated Post-Gate Architectural & Legal Decisions (`CL-12`, `CL-13`, `CL-14`).
+- **Part E (§7):** Active Evidence Programme Requirements (`EFR-1`–`EFR-8`, incorporating `CL-01`–`CL-11`).
+- **Part F (§8–§12):** Constraints, Explicit Non-Goals, Success & Counter Metrics (`PM-1`–`PM-4`, `SM-1`–`SM-6`, `SM-C1`–`SM-C3`), Open Questions, and Assumptions Index.
+
+Inferences carry inline `[ASSUMPTION]` tags indexed in §12.
+
+---
+
+## Part A — Vision, Users, Journeys & Glossary
 
 ## 1. Vision
 
-A parent can keep every Minecraft Bedrock world their child has built, and rewind to an
-earlier save, across a device change or a corrupted world, with no technical work. That is
-the product vision, taken from the thread's job to be done.
+A parent can keep every Minecraft Bedrock world their child has built, and rewind to an earlier
+save, across a device change, broken screen, or bad update — **with zero crashes and no technical
+work**.
 
-This document's vision is narrower: within about a week and without writing product code, know
-whether that product is worth building. Four questions decide it. Will parents pay for it, can
-a Non-technical parent complete Power mode setup unaided, does the zero-setup Share-sheet baseline
-tier actually work on current devices, and does Mojang permit a paid third-party backup
-service. When the programme ends, the Decider has a dated answer to each, written into
-`brief.md` §6, and can approve, close or re-park the idea with reasons that are on record.
+- **Product MVP (`v0.1.0`) vision:** Give parents a zero-dependency, local-first &
+  parent-owned-storage backup, versioning, `.mcworld` import/export, and Android ADB
+  non-destructive restore tool (`worldchest` CLI + `127.0.0.1` Parent Web Companion UI) that keeps
+  100% of world data under the parent's control and retires Graduation Criterion `(c)`.
+- **Evidence Programme vision:** In parallel, finish the human field tests (`EFR-1`–`EFR-4`),
+  written Mojang inquiry (`EFR-5`), and Check #2 incumbent watch (`EFR-7`) so the Decider has a
+  dated commercial/legal decision on whether to graduate to a hosted Family plan (~$5/mo).
 
-**Why now (load-bearing).** Android 11, 13 and 14 each made the World folder harder to
-reach, so the manual route is getting worse, and players are asking Mojang for native mobile
-export (`market-research.md`). If Mojang ships it, the product becomes a feature. The window
-for a third party is open now and may close; the programme is the cheapest way to find out
-whether to step through it.
+**Why now (load-bearing).** Android 11, 13, 14, and 15 progressively restricted `Android/data`
+access, making manual copying error-prone while Samsung Smart Switch continues to produce crashing
+restores. Meanwhile, Bedrock `26.40` (Aug 2026) limited cloud storage to Windows at 4 GB and
+`26.43` disabled it 3 days later (`MCPE-241385`); `26.70` (Dec 2026) fixed `.mcworld` import-while-open
+(`MCPE-227874`); and Preview `27.0.22` (Dec 2026) introduces `Compact Block Storage`, elevating
+cross-version downgrade risk (`#63`). No native whole-library mobile backup with version history
+exists (`mojang-watch.md`).
 
 ## 2. Target User
 
 ### 2.1 Jobs To Be Done
 
-The programme serves two jobs. The product job is the thread's, repeated here only so the
-tests can be read against it.
+- **Parent (buyer & `v0.1.0` operator):** "When my child gets a new phone/tablet, breaks a screen,
+  or hits a bad Bedrock update, I want to back up every local world, keep safe version history in
+  storage I own, and restore everything without crashes or command-line debugging, so my child
+  keeps hundreds of hours of builds."
+- **Young Bedrock player (~7–15; indirect beneficiary, never a `v0.1.0` account holder):** Keeps
+  playing their worlds seamlessly after a device swap or rewind.
+- **Decider (idea owner):** Retires Graduation Criterion `(c)` honestly while gathering demand,
+  onboarding, platform, legal, and incumbent evidence before committing to hosted infrastructure,
+  billing, or store listings.
 
-- **Decider (functional):** when I must decide whether to build WorldChest, I want evidence on
-  demand, onboarding, platform and legal permission, so I can decide to build, close or
-  re-park the idea with a reason that will still make sense in a year.
-- **Decider (emotional):** avoid building a free utility nobody pays for, and avoid losing a
-  real product to a week of hesitation.
-- **Product job (from the thread, under test):** "When I get a new device or a world corrupts,
-  help me keep every world I've built, and let me rewind to an earlier save, without any
-  technical work." The user is a young Bedrock player (~7–15) on a phone or tablet; the buyer
-  is their parent. Personas are in `brief.md` §2 and are not re-derived here.
+### 2.2 Non-Users
 
-### 2.2 Non-Users (v1)
-
-- Children are not interviewed, tested or asked for data in this programme. Every participant
-  is an adult parent.
-- Map creators, streamers and Minecraft Education classrooms are not researched (`brief.md`
-  §8 lists them as unvalidated).
-- iOS users get one spike (FR-4) and nothing else.
+- **Children under 18 as account holders or test participants:** Every user of `worldchest` `v0.1.0`
+  and every participant in `EFR-1`–`EFR-3` is an adult parent/guardian. No child accounts, child
+  emails, or child-directed UI data collection exist.
+- **Minecraft Education classrooms:** **Retired `2026-12-25` (`CL-11`)** because Minecraft
+  Education `1.21.03+` already ships native OneDrive backup with version history.
+- **Java Edition players:** Out of scope.
+- **Map creators / streamers:** Unvalidated secondary segment (`brief.md §8`).
+- **Hosted-cloud / subscription buyers in `v0.1.0`:** Not served until commercial/legal gates close.
 
 ### 2.3 Key User Journeys
 
-Journeys are captured, not authored. Only one real session exists in the inputs; the others
-are the programme's own procedures, written at the light end of the scope dial.
+**Evidence Programme & Baseline Journeys**
+- **UJ-1. Author migrates 232 worlds by hand (baseline):** Don moves a Bedrock Library from a
+  Galaxy S22 to an S24. Smart Switch yields a corrupt/crashing restore. Manual ADB + Chromebook
+  takes most of a day, yielding the known Include/skip file set and md5-verified Google Drive copy.
+- **UJ-2. Recruited parent is interviewed (`EFR-2`):** Adult parent recruited incident-blind talks
+  for ~15 min about devices, last-12-month incidents, cause, free substitutes tried, paid anchors,
+  and optional `Settings > Storage` read-off (`CL-07`).
+- **UJ-3. Parent attempts Shizuku setup unaided (`EFR-3`):** Non-technical adult follows frozen
+  `onboarding-script.md` `v1.0` alone on their own Android 11+ phone; observer records
+  `pairing_complete_at`, Shizuku running state, Family Link, and post-timer storage mode (`CL-06`).
+- **UJ-4. Decider reads results & decides (`EFR-8`):** Results roll into `brief.md §6` and
+  worldchest Discussion `#6` against Graduation criteria `(a)`, `(b)`, `(c)` and `"say no"` rules.
 
-- **UJ-1. The author migrates 232 worlds by hand.** Don, the idea owner, moves a child's
-  Bedrock Library from a Galaxy S22 to an S24. Samsung Smart Switch produces a restore that
-  crashes the game. The working path takes ADB, a Chromebook and most of a day, yields the
-  Include/skip file set, uploads the Library to Google Drive with md5 checks, and restores
-  every World loading on the new phone (thread, POC comment). This is the baseline the
-  product must beat and the know-how the Hallway test (UJ-3) packages.
-- **UJ-2. A recruited parent is interviewed.** A parent of a Bedrock player aged ~7–15,
-  recruited regardless of incident history, talks about what happened, what they did,
-  and what they already pay for `[ASSUMPTION: no input sets an interview length; the
-  interviewer chooses one and records it]`. The interviewer records whether a
-  loss or device-change incident is described. `[NOTE FOR PM]` Named journeys for the
-  product PRD come out of these interviews; none exist yet.
-- **UJ-3. A parent attempts Power mode setup unaided.** A Non-technical parent is handed the
-  draft Onboarding script and their own Android phone, and left alone. The observer records
-  completion, elapsed time and where they stopped.
-- **UJ-4. The Decider reads the results.** The results land in the `brief.md` §6 Result
-  column and as a comment on worldchest Discussion #6. The Decider checks them against the
-  Graduation criteria in `brief.md` §7 and posts a dated build / close / re-park decision there.
+**Product MVP (`v0.1.0`) Journeys**
+- **UJ-5. Parent initializes vault & backs up a local/`Files` `com.mojang` folder:** Adult confirms
+  `18+` guardian consent (`FR-02`), picks a local folder or parent-synced Drive/iCloud/OneDrive
+  folder (`FR-03`), scans a local, Chromebook, or iOS `Files`-copied `com.mojang` folder (`FR-10`),
+  views parsed world names/sizes/versions (`FR-04`), and creates a deduplicated snapshot (`FR-06`,
+  `FR-07`) with `verify` integrity confirmation (`FR-08`).
+- **UJ-6. Parent imports/exports `.mcworld` & rewinds one world:** Parent drags or passes a
+  `.mcworld` file from the share sheet into the vault (`FR-09`, hardened against Zip-Slip/bombs),
+  inspects version history, and rewinds either the full library or one corrupted world to an
+  earlier snapshot — or exports a historical version back out as `.mcworld` (`FR-14`, `FR-09`).
+- **UJ-7. Parent runs Android 14/15 Wireless Debugging backup, safe restore & Criterion `(c)` receipt:**
+  Parent opens `worldchest serve` (`FR-16`) or CLI, runs `doctor` to catch Samsung `Auto Blocker`,
+  `ALLOW_BACKUP` status, and `Application` vs `External` storage (`FR-11`), pairs with a 6-digit
+  Wireless Debugging code, backs up directly into the vault, restores to a target Android 14/15
+  phone via non-destructive rotation + `fuse-bpf` `ext_data_rw` permissions (`FR-12`) protected by
+  the downgrade guard (`FR-13`), opens worlds in Minecraft, and records an in-game load receipt
+  (`confirm-load`, `FR-15`).
+- **UJ-8. Parent inspects clutter safely before a big migration:** Parent runs clutter analysis to
+  spot unused auto-named `"My World"` saves sorted by size and `LastPlayed` (`FR-14`) without
+  automatically deleting anything.
 
 ## 3. Glossary
 
-- **World** — one Minecraft Bedrock save, stored as a folder inside the game's app-private
-  storage on a phone or tablet.
-- **Library** — every World on one device.
-- **Share-sheet baseline** — exporting a World as a `.mcworld` file through the OS share sheet,
-  with no special storage access. The zero-setup tier of the hypothesis.
-- **Power mode** — automatic whole-Library backup using Shizuku (ADB-level access without
-  root). The core tier of the hypothesis.
-- **Desktop companion** — a computer-side tool for large migrations. A tier of the hypothesis;
-  not tested in this programme.
-- **Include/skip file set** — the list of files to copy and the account/settings files to
-  omit so a restored Library loads without crashing (POC comment).
-- **Fake door** — a page on `worldchest.combsmith.com` that describes the Family plan and offers a
-  waitlist, without taking payment or delivering anything.
-- **Waitlist sign-up** — an adult visitor who leaves an email address on the Fake door.
-- **Conversion threshold** — the waitlist-sign-ups-per-visitor rate the Decider writes down
-  before the Fake door goes live (`brief.md` §7).
-- **Parent interview** — a structured conversation with one adult parent of a Bedrock player
-  about device changes, lost Worlds and what they pay for.
-- **Hallway test** — one Non-technical parent following the Onboarding script on their own
-  Android phone with no help.
-- **Non-technical parent** — a parent who has never enabled Developer options or used ADB on
-  a phone `[ASSUMPTION: the thread and brief do not define the term]`.
-- **Onboarding script** — the parent-facing, step-by-step instructions for Power mode setup
-  used in the Hallway test.
-- **Decider** — the idea owner: applied `idea:approved` on incubator Discussion #5 to start
-  the programme, and records the build / close / re-park decision on worldchest Discussion #6.
-- **Family plan** — the hypothesised recurring subscription (~$5/mo, `brief.md` §6 row 1),
-  bought by a parent.
-- **Disclaimer** — the "NOT AN OFFICIAL MINECRAFT PRODUCT" notice the brand decision says
-  the Minecraft Usage Guidelines require on the listing and site. The Guidelines' full
-  required wording was not read by any input `[ASSUMPTION: the thread's short form is used
-  until FR-5 confirms the exact wording]`.
-- **Naming rule** — "Minecraft" only as a secondary title ("backup for Minecraft worlds"),
-  never in the brand, domain, handles or packages (brand decision, 2026-10-19).
-- **Graduation criteria** — the pass conditions in `brief.md` §7.
+- **World** — One Minecraft Bedrock save folder inside `games/com.mojang/minecraftWorlds/<id>/`.
+- **Library** — All Worlds on one device or inside one `com.mojang` directory.
+- **Vault** — Parent-owned directory containing `vault.json` (metadata + revocable `18+` guardian
+  consent ledger), `blobs/` (SHA-256 content-addressed files), `snapshots/` (JSON manifests), and
+  `receipts/` (`confirm-load` Criterion `(c)` records).
+- **Snapshot ("version")** — Immutable, timestamped point-in-time record of a Library or selected
+  World(s) with human note, file manifest (SHA-256 + MD5), and parsed `level.dat` metadata (`CL-14`).
+- **Content-addressed blob** — File stored once under its SHA-256 digest; immutable LevelDB `.ldb`
+  files deduplicate automatically across snapshots (`CL-14`).
+- **Include/skip file set** — User-content allowlist/denylist separating safe world data (and opt-in
+  screenshots/custom skins) from Smart Switch crash culprits and Marketplace/Mojang proprietary files (`FR-05`).
+- **`fuse-bpf` / `ext_data_rw`** — Android 14/15 scoped-storage permission layer governing
+  `Android/data/com.mojang.minecraftpe/files/games`; requires rotating old directories, creating new
+  folders as `shell`, and setting `g+rwX` so the game can open restored worlds without crashing.
+- **`MinimumCompatibleClientVersion`** — Bedrock `level.dat` NBT version tuple indicating the
+  oldest game build able to open a world safely (`FR-04`, `FR-13`).
+- **`confirm-load` receipt** — Parent-signed (local) verification record listing restored worlds and
+  confirming each opened in Minecraft without crashing; required to satisfy Criterion `(c)` (`FR-15`).
+- **Parent-owned storage (BYOS)** — Local disk or parent-controlled synced folder (Google Drive,
+  iCloud Drive, OneDrive, `rclone`) holding the Vault with zero CombSmith server involvement (`FR-03`).
+- **Share-sheet baseline (Tier 1)** — Single-world `.mcworld` ZIP export/import (`FR-09`, `EFR-4`).
+- **Power mode** — On-device Android whole-Library backup using Shizuku or embedded `libadb-android`
+  (post-gate option tracked in `CL-12`; not published as a mobile APK in `v0.1.0`).
+- **Desktop/USB Companion (`v0.1.0`)** — First-class guaranteed tier (`CL-12`) running on a parent's
+  computer/Chromebook over USB/Wireless ADB or local/`Files`-mounted folders.
+- **Disclaimer (`CL-03`)** — Exact official notice:
+  `"NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT."`
+  paired with publisher `CombSmith LLC` and direct contact `support@combsmith.com`.
+- **Naming rule** — Brand is `WorldChest`; `"Minecraft"` appears **only** as a secondary title
+  (`"backup, restore, and version history for Minecraft Bedrock worlds"`), never in the brand,
+  domain, handles, or package names.
+- **Decider** — Idea owner who signed off `change-list.md` (`2026-12-25`), authorized `v0.1.0`, and
+  records build / close / re-park decisions on worldchest Discussion `#6`.
+- **Evidence Programme terms:** `Fake door`, `Waitlist sign-up`, `Conversion threshold`,
+  `Parent interview`, `Hallway test`, `Non-technical parent`, `Onboarding script`, `Family plan`
+  (~$5/mo hypothesis), and `Graduation criteria` (`brief.md §7`).
 
-## 4. Functional Requirements
+---
 
-### 4.0 Hypothesis under test (not authorised to build)
+## Part B — Product MVP (`v0.1.0`) Functional Requirements
 
-The product the tests are about is the thread's tiered access model: Share-sheet baseline for
-everyone, Power mode for automatic versioned whole-Library backup and restore using the
-Include/skip file set, a Desktop companion for big migrations, and the official Mojang API as
-the long-term goal, sold to parents as a Family plan under the WorldChest brand
-`[ASSUMPTION: parents will pay about $5/mo; brief §6 row 1]` `[ASSUMPTION: Mojang ships
-no native mobile cloud saves within about 18 months; brief §6 row 5]`. The Include/skip file
-set comes from one author-reported migration on two devices and is not independently
-verified (`market-research.md`, "The gap / wedge") `[ASSUMPTION: it generalises beyond those
-devices]`. Nothing in §4.1–§4.6 builds any of it. Each test maps to one row of `brief.md`
-§6.
+## 4. Functional Requirements (`FR-01` – `FR-16`)
 
-### 4.1 Demand evidence (brief §6 row 1)
+### `FR-01` — Brand & Usage Guidelines Compliance
+All CLI banners/help/version output, Parent Web UI pages, generated reports/receipts, and docs must:
+- Use `WorldChest` as the product/package/brand name (`"Minecraft"` only as a secondary descriptor).
+- Prominently display: `NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.`
+- Identify `CombSmith LLC` as publisher/responsible party and `support@combsmith.com` as direct
+  contact (`CL-03`).
+- Avoid Mojang/Minecraft logos, game art, fonts, or endorsement phrasing.
 
-**Description:** the riskiest assumption is that parents will pay a recurring fee when Realms
-($3.99/mo, includes backups) and a $0.99 sync app exist. Two instruments test it together: a
-Fake door that measures intent to sign up, and Parent interviews that establish whether the
-loss incident is real and what parents already pay for. Realises UJ-2 and UJ-4.
+### `FR-02` — Adult Parent/Guardian Consent Ledger (`CL-13`)
+- Before executing any scan, backup, `.mcworld` import, or restore action, the Vault must record an
+  explicit adult (`18+`) parent/guardian attestation (`guardian_confirmed: true`, UTC timestamp,
+  consent version) persisted in `vault.json`.
+- Parents can inspect or revoke consent at any time (`consent revoke`); once revoked, operational
+  commands refuse to run until re-confirmed (existing snapshots remain intact and readable for
+  export/audit only if explicitly re-authorized or removed by the parent).
+- Collects **no** child name, DOB, email, or account identifier.
 
-#### FR-1: Fake door on worldchest.combsmith.com
+### `FR-03` — Local-First & Parent-Owned Storage Vault (`CL-14`)
+- `worldchest init <vault_path>` initializes a self-contained Vault in any local directory or
+  parent-synced cloud folder (Google Drive desktop, iCloud Drive, OneDrive, or `rclone` mount).
+- Creates `vault.json`, `blobs/`, `snapshots/`, and `receipts/` with explicit schema version and
+  zero network calls or uploads to any CombSmith endpoint.
+- Safely detects an already-initialized Vault and refuses destructive re-initialization.
 
-The Decider can publish a Fake door for the Family plan at `worldchest.combsmith.com` and count visitors
-and Waitlist sign-ups.
+### `FR-04` — Bedrock Little-Endian Binary `level.dat` NBT Parser
+- Parses Bedrock's little-endian `level.dat` binary format (8-byte header: `uint32` format version +
+  `uint32` payload length, followed by little-endian NBT compound tags) using stdlib only.
+- Extracts `LevelName`, `MinimumCompatibleClientVersion`, `lastOpenedWithVersion`, `LastPlayed`,
+  `GameType`, and experimental gameplay flags (`experiments` compound).
+- Cross-checks `LevelName` against sibling `levelname.txt` (UTF-8), surfacing mismatches honestly.
+- Handles truncated, malformed, or oversized `level.dat` files without crashing, reporting a
+  structured warning and falling back to `levelname.txt` / folder ID when safe.
 
-**Consequences (testable):**
-- Before the page receives its first visitor, the Conversion threshold is written into
-  `brief.md` §6 row 1 (or the Discussion) with a date.
-- The page names the product WorldChest, follows the Naming rule, and shows the Disclaimer.
-- The page copy states the tested Family plan price (about $5/mo), so SM-2 measures interest
-  at that price.
-- The page is addressed to parents. Before the email field it asks the visitor to confirm
-  they are an adult parent or guardian, and says children must not submit their own address;
-  no age or other child data is collected.
-- The page takes no payment and stores nothing but an email address and a timestamp per
-  Waitlist sign-up. Session analytics are separate and minimal: an anonymous session
-  identifier and page-view timestamp, no email linkage, no child data. The analytics
-  provider, retention period and privacy notice or consent wording are recorded with the
-  Conversion threshold before launch (§9 question 5)
-  `[ASSUMPTION: an adult's email with no child data is the least the test
-  can collect; counsel has not reviewed this]`.
-- "Visitor" means a unique session as counted by the page's analytics; the test window
-  (start and end date) is written down with the Conversion threshold before launch
-  `[ASSUMPTION: the brief sets neither; both are the Decider's to fix before the first
-  visitor]`.
-- Visitor count, sign-up count and the resulting rate are recorded with the date range.
+### `FR-05` — User-Content-Only Include/Skip Filter (`CL-02`, `EFR-5`)
+- **Included by default:** `minecraftWorlds/<id>/**` (excluding `db/LOCK`).
+- **Opt-in inclusions (off by default, parent-selectable):** `Screenshots/**` and `custom_skins/**`.
+- **Always excluded — Smart Switch crash culprits:** `ud*.dat`, `minecraftpe/**`, `archive.zip`,
+  `db/LOCK`.
+- **Always excluded — EULA/Usage Guidelines Marketplace & Mojang assets:** `*_packs/**`,
+  `world_templates/**`, `premium_cache/**`, `persona/**`, `treatments/**`, `*.ent`.
+- Every filter decision is deterministic, case-safe, unit-tested, and reported in backup summaries
+  (counts/bytes included vs skipped by category).
 
-**Out of Scope:** pricing experiments beyond the single stated price; advertising spend
-`[ASSUMPTION: traffic comes from the owner's own channels; the brief names no budget]`.
+### `FR-06` — Content-Addressed SHA-256 Blob Storage & Dual Hashes (`CL-14`)
+- Every backed-up file is streamed and hashed for **both** `SHA-256` (content-address key under
+  `blobs/<prefix>/<sha256>`) and `MD5` (legacy compatibility / POC parity verification).
+- Identical files — notably immutable LevelDB `.ldb` SSTables across snapshots — are stored **once**
+  in `blobs/` with atomic temp-file + rename writes so interrupted runs never leave partial blobs.
+- Duplicate concurrent/repeated backups write zero redundant blob bytes.
 
-#### FR-2: Parent interviews
+### `FR-07` — Whole-Library & Selective-World Versioned Snapshots
+- Supports creating a snapshot of either the entire Library or a chosen subset of World IDs, with an
+  optional human-readable `--note`.
+- Writes an immutable JSON snapshot manifest referencing each file's relative path, size, SHA-256,
+  MD5, parsed `level.dat` metadata, and skipped-category counts.
+- Prints/returns a deduplication savings report: logical bytes in snapshot, physical new bytes
+  written, reused bytes/percentage, and world count.
 
-The Decider (or a delegate) can interview five parents of Bedrock players aged about 7–15, recruited without regard to
-whether they have had an incident, and record the outcome per interview. Recruiting only
-parents who changed a device or lost Worlds would make SM-1 pass by construction.
+### `FR-08` — Snapshot & Blob Cryptographic Integrity Verification (`verify`)
+- `worldchest verify` validates one or all snapshots by confirming every referenced blob exists,
+  matches expected byte length, recomputes SHA-256 **and** MD5 digests, and flags missing,
+  truncated, extra/orphaned, or tampered blobs.
+- Returns non-zero exit code on any corruption or missing blob, with machine-readable JSON findings
+  under `--json`.
 
-**Consequences (testable):**
-- Five interviews are completed and dated; each has notes.
-- Each record states whether the parent described a lost-World or device-change incident
-  within the last twelve months (yes/no) `[ASSUMPTION: the brief says "recent" without a
-  bound]`, what they did about it, and what backup-like services they already pay for.
-- The count of parents describing an incident is written into `brief.md` §6 row 1.
+### `FR-09` — Tier 1 `.mcworld` Share-Sheet Archive Import & Export
+- **Import:** Imports a `.mcworld` ZIP archive as a versioned World snapshot inside the Vault.
+  Hardened against: Zip-Slip (`..` / absolute paths / drive letters), symlinks, compression bombs
+  (max uncompressed size, max file count, max compression ratio guards), and excluded
+  crash/Marketplace files (`FR-05`).
+- **Export:** Exports any World from any historical snapshot back into a clean, re-importable
+  `.mcworld` ZIP archive compatible with Bedrock `>= 26.70` (`CL-04`).
 
-**Out of Scope:** interviewing children; surveys; compensation of any kind.
-**Decided 2026-10-22:** the owner recruits from their own network, interviews in person, and
-pays nothing ($0 ceiling). Expect some bias toward friendly respondents; note each parent's
-relationship to the owner in the record.
+### `FR-10` — Local / Chromebook / iOS `Files`-Mounted `com.mojang` Scan, Backup & Staged Restore
+- Scans any local, Chromebook Linux-shared, or iOS `Files`-copied `com.mojang` directory, listing
+  worlds with parsed `FR-04` metadata and sizes.
+- Creates snapshots via `FR-05`–`FR-07`.
+- Restores whole-library or selected worlds **non-destructively**: stages into a temporary sibling
+  directory, rotates any pre-existing target directory to a timestamped backup folder (never
+  `rm -rf`), verifies copied file counts/digests, and preserves untouched worlds.
 
-### 4.2 Onboarding feasibility (brief §6 row 2)
+### `FR-11` — Android `ADB` Diagnostics (`doctor`) & Wireless Debugging Pairing (`pair`) (`CL-06`, `CL-09`, `CL-12`)
+- `doctor`: Inspects host `adb` availability and connected Android device(s) using list-form
+  `subprocess` calls (zero `shell=True`), detecting:
+  - Device connection state, Android API/OS version, OEM/model (non-PII device descriptor).
+  - Samsung **Auto Blocker** / USB debugging restriction hints.
+  - `com.mojang.minecraftpe` `versionName`, `ALLOW_BACKUP` flag, and `dataExtractionRules` (`CL-09`).
+  - Bedrock `External` (`Android/data/com.mojang.minecraftpe/files/games`) accessibility vs
+    inaccessible `Application` storage mode (`CL-06`).
+- `pair`: Guides and executes Wireless Debugging 6-digit pairing (`adb pair <host>:<port> <code>`)
+  and `adb connect <host>:<port>` with strict input validation (rejecting flag injection / malformed
+  endpoints).
 
-**Description:** the thread's "biggest conversion risk" is that Power mode setup needs a
-technician. The test packages the POC know-how as an Onboarding script and watches three
-Non-technical parents follow it alone. Realises UJ-3.
+### `FR-12` — Android `ADB` Streaming Backup & Android 14/15 `fuse-bpf` Non-Destructive Restore
+- **Backup:** Streams `minecraftWorlds/**` (plus opt-in inclusions per `FR-05`) from
+  `Android/data/com.mojang.minecraftpe/files/games/com.mojang/` over ADB directly into the
+  content-addressed Vault (`FR-06`, `FR-07`).
+- **Restore (Android 14/15 `fuse-bpf` / `ext_data_rw` safe sequence):**
+  1. Run pre-restore compatibility guard (`FR-13`) and verify Vault snapshot integrity (`FR-08`).
+  2. `am force-stop com.mojang.minecraftpe`.
+  3. Rotate existing `files/games` non-destructively to `files/games_pre_worldchest_<timestamp>`
+     (never delete existing user worlds).
+  4. `mkdir -p` destination directories as `shell` so `ext_data_rw` ownership is correct.
+  5. Extract/push world folders safely using `--` / `./<world_id>` prefixing so world IDs starting
+     with `-` (observed in real Bedrock saves!) cannot be parsed as shell/tar flags.
+  6. Apply `chmod -R g+rwX` across restored directories so the game process can read/write saves.
+  7. Verify post-restore world inventory count matches expected snapshot world count.
 
-#### FR-3: Shizuku Hallway test
+### `FR-13` — Cross-Version `MinimumCompatibleClientVersion` Downgrade Guard (`CL-05`, `#63`)
+- Before restoring or exporting into a target environment where the target Bedrock version is known
+  (via `doctor` or explicit `--target-version`), compares each world's parsed
+  `MinimumCompatibleClientVersion` against the target client version.
+- Blocks accidental newer-to-older restores with a clear parent-friendly error explaining which
+  world(s) require a newer Minecraft build, unless the parent passes an explicit override flag
+  (`--allow-downgrade`), logging the override in the operation summary.
 
-The Decider can run three Hallway tests from one Onboarding script and record completion and
-time for each.
+### `FR-14` — Point-in-Time Rewind & Unused `"My World"` Clutter Analysis
+- **Rewind:** Restore either the full Library or a single chosen World ID from any historical
+  snapshot (local or ADB destination), rotating the current state first so even a rewind is
+  reversible.
+- **Clutter analysis:** Read-only report grouping worlds that appear auto-named (`"My World"` /
+  default placeholders), small/stale saves, or duplicate names sorted by byte size and `LastPlayed`
+  timestamp — **never auto-deletes**.
 
-**Consequences (testable):**
-- An Onboarding script exists that takes a parent from installing the Shizuku app to the
-  end state below on their own Android phone, with no command line or computer required of
-  the parent `[ASSUMPTION: Shizuku's wireless-debugging route makes this possible on
-  Android 11+; the POC used a computer and ADB]`.
-- **End state ("Shizuku setup feasibility"):** no WorldChest app exists, so completion is
-  Shizuku's own status screen reporting that its service is running, reached by the parent
-  without help. This shows Shizuku setup feasibility only; WorldChest permissions, backup,
-  restore and product onboarding remain untested `[ASSUMPTION: Shizuku's status screen is the only observable end point
-  available before any product code; the thread describes no onboarding steps]`.
-- If the script cannot avoid a computer step (§9 question 4), the test still runs. Each
-  attempt is recorded as computer-free or computer-assisted, with the computer step noted.
-  Only computer-free completions count toward the SM-3 graduation target.
-- Eligible phones run Android 11 or later (the wireless-debugging route); for every attempt the
-  device model, OEM, Android version and Shizuku version are recorded, so results can be read
-  against the device mix `[ASSUMPTION: Android 11+ is the supported floor; Shizuku behaviour
-  varies by OEM per market-research.md]`.
-- Three Non-technical parents each attempt it unaided ("unaided" = no words or touches
-  from the observer after the phone and script are handed over); for each, completion
-  (yes/no, with computer-free or computer-assisted noted), elapsed time and the step where they stopped are recorded.
-- The tester's phone is left in its original state afterwards: Developer options and
-  wireless debugging turned back off, the wireless-debugging pairing removed, and Shizuku
-  uninstalled if it was not installed before the test `[ASSUMPTION: the setup is reversible with no data at
-  risk; not stated in the thread]`.
-- The completion count is written into `brief.md` §6 row 2.
+### `FR-15` — Criterion `(c)` In-Game Load Verification Receipt (`confirm-load`)
+- Generates a structured restore checklist listing every restored World ID, `LevelName`, snapshot
+  ID, and integrity status.
+- Provides `confirm-load` (CLI & Web UI) allowing the parent to mark each world (or record batch
+  verification with crash count) as **opened and loaded in Minecraft without crashing**, persisting a
+  dated JSON receipt under `vault/receipts/` containing checksum match status, inventory match
+  count, and load-verified status.
+- Explicitly distinguishes **checksum verified** from **Criterion `(c)` satisfied** — matching
+  hashes alone never report Criterion `(c)` as passed.
 
-**Out of Scope:** a real backup run during the test; iOS.
+### `FR-16` — Dual User Interfaces: Scriptable CLI & Localhost Parent Web Companion
+- **CLI (`worldchest`):** Subcommands for `init`, `consent`, `scan`, `backup`, `snapshots`,
+  `verify`, `import-mcworld`, `export-mcworld`, `restore`, `rewind`, `clutter`, `doctor`, `pair`,
+  `confirm-load`, and `serve`. Every command supports human-readable output and `--json`.
+- **Parent Web Companion (`worldchest serve`):** Localhost-only (`127.0.0.1`) HTTP UI requiring no
+  external assets/CDNs or runtime dependencies. Exposes plain-language parent workflows for:
+  `18+` consent, Vault setup, Scan/Backup, Snapshots & Rewind, `.mcworld` Import/Export, Android
+  ADB `doctor`/`pair`/Backup/Restore, Clutter review, and `confirm-load` receipt checklist.
 
-### 4.3 Share-sheet baseline spike (brief §6 row 3)
+---
 
-**Description:** the zero-setup tier only exists if current Bedrock mobile builds can export a
-World through the share sheet and re-import it. One day, two devices.
+## Part C — Non-Functional Requirements (`NFR-01` – `NFR-10`)
 
-#### FR-4: Share-sheet round trip
+## 5. Non-Functional Requirements
 
-The Decider can export one World as a `.mcworld` through the share sheet and re-import it, on
-one Android 15 device and one iOS device (decided 2026-10-22: the household iPad or iPhone,
-with model and iOS version recorded), and record the result for each.
+| ID | Category | Requirement |
+|---|---|---|
+| `NFR-01` | Runtime simplicity | **Zero external runtime dependencies** — pure Python `3.12+` standard library (`argparse`, `hashlib`, `http.server`, `json`, `pathlib`, `struct`, `subprocess`, `tarfile`, `zipfile`, etc.). |
+| `NFR-02` | Privacy & zero telemetry | **Zero** child PII, zero analytics beacons, zero phone-home requests, and zero uploads to any CombSmith server inside `v0.1.0`. |
+| `NFR-03` | Safety & atomicity | Non-destructive atomic file operations everywhere: temp-file + `os.replace` writes; backup rotation (`games_pre_worldchest_<ts>`); **never** invoke `rm -rf` or unlink pre-existing user world directories. |
+| `NFR-04` | Security & injection defense | Strict defenses against path traversal, Zip-Slip, symlink following, compression bombs, leading-`-` world-ID flag injection (`--` / `./<id>`), and command injection (list-form `subprocess.run`, zero `shell=True`, validated ADB endpoints/serials). |
+| `NFR-05` | Web companion hardening | `worldchest serve` binds **only** to `127.0.0.1` (refuses `0.0.0.0` / non-loopback by default), validates `Host` and `Origin` headers, enforces per-session CSRF tokens on all state-changing `POST` requests, escapes all rendered HTML/JSON, and sets strict `Content-Security-Policy` headers (`default-src 'self'`). |
+| `NFR-06` | Accessibility & testability | Parent Web UI conforms to **WCAG 2.1 AA** (semantic landmarks, keyboard navigation, visible focus rings, `>= 4.5:1` contrast, proper `<label>`/`aria-*` bindings) and exposes stable `data-testid` attributes for automated Playwright/DOM verification. |
+| `NFR-07` | Automated test coverage | `>= 90%` automated test coverage across `src/` (enforced once the package lands, per org TDD rule). |
+| `NFR-08` | Static & security hygiene | Zero linter (`ruff`), typechecker (`mypy`), Sonar, CodeQL, or Gitleaks findings on commit. |
+| `NFR-09` | Offline deterministic tests | Full unit + integration test suite executes deterministically offline with no network access and no physical phone (using synthetic binary `level.dat` fixtures, synthetic `.mcworld` zips, and mocked ADB runners). |
+| `NFR-10` | Usability & exit codes | Plain-language, parent-friendly error messages with actionable next steps (never raw Python tracebacks in normal mode) and stable non-zero exit codes / structured JSON error objects under `--json`. |
 
-**Consequences (testable):**
-- For each device: whether an export action exists in the game, whether the exported file
-  arrives in a chosen destination, and whether re-import produces a World that loads.
-- Game version and OS version are recorded for each device.
-- Time-box of one working day; an unfinished spike is recorded as "not shown", not as a
-  failure.
-- The result is written into `brief.md` §6 row 3.
+---
 
-**Out of Scope:** automating the export; multi-World export.
+## Part D — Integrated Post-Gate Architectural & Legal Decisions (`CL-12` – `CL-14`)
 
-### 4.4 Legal gate (brief §6 row 4)
+## 6. Decisions Accepted Into Product PRD `v2.0` & `architecture.md` (`2026-12-25`)
 
-**Description:** the brand decision already settled naming and the Disclaimer. Whether a *paid*
-third-party backup service for user Worlds is permitted is not settled, and the EULA page did
-not load during research (`brief.md` §8). This is a gate, not a feature.
+- **`CL-12` — Device-Access Tier Strategy (`#25`, `#57`):** `v0.1.0` elevates the **Desktop/USB/Wireless-Debugging ADB Companion**, **local/iOS `Files` folder tier**, and **`.mcworld` share-sheet baseline** to first-class guaranteed tiers so families are never dependent solely on `RikkaApps/Shizuku` (dormant since `v13.6.0`, broken on Android 17 `#2180`). Selection between embedded `libadb-android` (Apache-2.0/GPL-3.0+ dual-licensed, unaudited) vs external Shizuku for a future on-device Android app — plus Google Play self-ADB review, Android 17 `ACCESS_LOCAL_NETWORK` permissions, and Google loopback-ADB restriction issue `526109803` — is documented in `architecture.md` and informed by `EFR-3`'s `pairing_complete_at` metric.
+- **`CL-13` — Minors' Data & State-Law Compliance Architecture (`#43`):** `v0.1.0` avoids hosted minor-data custody entirely: adult-only `18+` local consent ledger (`FR-02`), parent-owned storage (`FR-03`), and zero server uploads (`NFR-02`). Before any hosted backend or mobile app-store release ships, a mandatory legal/engineering gate must satisfy **COPPA**, **GDPR-K**, **Texas SB 2420** (in effect), and **California AB 1043** (effective `2027-01-01` OS age-signal actual-knowledge rules).
+- **`CL-14` — Version Definition & Deduplication Economics (`#52`):** `"A version"` is formally defined as one immutable, content-addressed **snapshot** created on backup, `.mcworld` import, or pre-restore rotation (`FR-06`, `FR-07`). Immutable LevelDB `.ldb` SSTables are deduplicated by SHA-256 across snapshots in parent-owned storage (`Google Drive` / `OneDrive` / `iCloud` / local disk / `rclone`). Benchmarking hosted R2/B2 storage cost against the 232-world archive for a ~$5/mo Family plan stays in the post-gate commercial backlog.
 
-#### FR-5: EULA and Usage Guidelines read
+---
 
-The Decider can produce a dated one-page note on whether a paid third-party backup service for
-user Worlds is permitted, prohibited or unclear under the Minecraft EULA and Usage Guidelines.
+## Part E — Active Evidence Programme Requirements (`EFR-1` – `EFR-8`)
 
-**Consequences (testable):**
-- The note quotes the clauses it relies on, with the URL and the date read.
-- It states one of permitted / prohibited / unclear, and what would change the answer.
-- A written question is sent to Mojang brand or legal, and the send date and any reply are
-  recorded.
-- The verdict is written into `brief.md` §6 row 4.
+## 7. Evidence Programme Requirements (`EFR-1` – `EFR-8`)
 
-**Out of Scope:** engaging counsel `[ASSUMPTION: the brief budgets one hour of reading and a
-written question, not legal fees]`; COPPA / GDPR-K design, which is deferred to the product
-PRD (§9).
+*All `v1.0` (`2026-10-21`) Evidence Programme requirements are preserved below with `CL-01`–`CL-11` applied (`2026-12-25`). Current status per item lives in `brief.md §6` and `_bmad-output/evidence/*.md`.*
 
-#### FR-6: Brand compliance carried forward
+### `EFR-1` — Fake Door on `https://worldchest.combsmith.com/` *(prev. `FR-1`; `Story #10`; `CL-01`, `CL-03`, `CL-08`)*
+The Decider publishes a Fake door for the planned ~$5/mo Family plan at `https://worldchest.combsmith.com/` and measures visitors and adult Waitlist sign-ups (`fake-door.md`).
+- **Pre-registration:** Conversion threshold, minimum visitor floor, test window (**late-Dec 2026 / Jan 2027 post-holiday upgrade window**, replacing rejected `CL-16`), analytics provider (`GA4 G-RKM2V4WQ9D`), retention period, privacy wording, and primary `SM-2` `channel` tag are frozen and dated before the first visitor.
+- **Copy (`CL-08`):** Frames corruption-free, load-verified whole-library backup & rewind; explains why OS phone-switch / 25 MB Android Auto Backup fail when the old device is lost or broken and why Realms' 3-slot trial doesn't preserve a whole local library.
+- **Compliance (`CL-03`):** Passes `brand-checklist.md` — `WorldChest`, secondary-only `"Minecraft"`, full official Disclaimer, publisher `CombSmith LLC`, direct contact `support@combsmith.com`.
+- **Adult-only & minimal data:** Required `18+` parent/guardian checkbox *before* email input; children must not submit their email; no payment; stores only email + UTC timestamp (no analytics linkage, no child data); optional anonymous `channel` tag (`direct`, `owner_channel`, `recovery_guide` `#64`).
+- **Out of Scope:** Pricing experiments beyond ~$5/mo; paid ads ($0 ceiling).
 
-Everything the programme publishes (the Fake door, any Discussion or social post) follows the
-Naming rule and carries the Disclaimer.
+### `EFR-2` — Parent Interviews *(prev. `FR-2`; `Story #11`; `CL-07`)*
+Five adult parents of Bedrock players (~7–15), recruited **incident-blind** from the owner's own network, interviewed in person by the owner, **$0 compensation** (`interviews.md`).
+- Five dated offline records; **only aggregated, de-identified counts** published in `interviews.md`.
+- Core `SM-1` check: lost-World or device-change incident in the last 12 months (`yes/no`).
+- Added fields (`CL-07`): (a) incident cause (`planned upgrade`, `broken/lost device`, `bad update`, `accidental delete`); (b) free substitutes tried (`OS phone-switch`, `Realms 30-day trial`, `manual copy`, `third-party app`, `nothing`); (c) optional `Settings > Storage` read-off (`total worlds`, `worlds that matter`, `<4 / 4–10 / 10–25 / >25 GB`, `Application` vs `External`).
+- **Out of Scope:** Interviewing children; surveys; compensation.
 
-**Consequences (testable):**
-- No published page, handle or package name contains "Minecraft" except as a secondary title.
-- The Disclaimer appears on the Fake door.
-- Every Discussion comment or social post the programme publishes about WorldChest follows
-  the Naming rule and, where it describes the product, carries the Disclaimer.
+### `EFR-3` — Shizuku Hallway Test *(prev. `FR-3`; `Story #12`; `CL-06`)*
+Three Non-technical adult parents follow frozen `onboarding-script.md` `v1.0` unaided on their own Android 11+ phone (`hallway.md`).
+- **Pinned install source (`CL-06`):** `Google Play Store — Shizuku (Rikka)`; record exact version.
+- **Shared pairing metric (`CL-06`):** Record `pairing_complete_at` separately from `"Shizuku is running"` so timing applies to both Shizuku and embedded `libadb-android` (`CL-12`).
+- **Supervision & storage (`CL-06`):** Record Google Family Link supervision (run >= 1 attempt on a supervised child device operated by the parent if available) and post-timer Bedrock `File Storage Location` (`Application` vs `External`).
+- Record OEM, model, Android version, mode (`computer-free` vs `computer-assisted`), elapsed time, stopped step, and confirmed full device restoration (`Developer options` off, pairing removed, Shizuku uninstalled if newly installed).
+- **Strict hands-off (`SM-C3`):** Only unaided `computer-free` completions count toward `SM-3` (`>= 2 of 3`).
 
-### 4.5 Incumbent watch (brief §6 row 5)
+### `EFR-4` — Share-Sheet Round Trip & Compatibility Matrix *(prev. `FR-4`; `Story #13`; `CL-04`, `CL-05`, `CL-09`)*
+One-working-day spike (`share-sheet.md`); unfinished items recorded as `"not shown"`.
+- **Pinned version (`CL-04`):** Minecraft Bedrock **`>= 26.70`** (fixes `MCPE-227874` and save-on-suspend bugs).
+- Export & re-import `.mcworld` on Android 15 and household iPad/iPhone; verify imported world loads in-game.
+- **Added checks inside 1-day box (`CL-05`):** (a) iOS `Files` (`On My iPad/iPhone > Minecraft > games > com.mojang > minecraftWorlds`) whole-folder copy/restore (`#24`); (b) newer-to-older `.mcworld` cross-version test if builds differ (`#63`); (c) 30-min NBT desk read of `MinimumCompatibleClientVersion` across the 232-world POC archive (`#63`).
+- **`ALLOW_BACKUP` desk check (`CL-09`):** 10-min `adb shell dumpsys package com.mojang.minecraftpe` + Google One device-backup check recorded before finalizing `EFR-1` copy.
+- **Rejected (`CL-15`):** Dedicated Fire OS → Android 16 Alexa Tablet migration hardware test.
 
-#### FR-7: Mojang native-backup watch
+### `EFR-5` — EULA & Usage Guidelines Read *(prev. `FR-5`; `Story #9`; `CL-02`, `CL-03`)*
+Dated note in `eula-note.md` quoting verbatim clauses read `2026-12-25`, verdict (`unclear`), paste-ready inquiry to Mojang (`https://help.minecraft.net/` or `https://aka.ms/mc-partnerships`) awaiting owner send, send/reply tracking block, and $0 counsel ceiling.
+- **Bounded `unclear` exit rule (`CL-02`):** Because Mojang's Guidelines omit companion backup tools and state Mojang cannot advise on specific projects, an `"unclear"` desk verdict + unanswered written inquiry does **not** deadlock graduation provided: (a) no objection/takedown is received from Mojang, (b) backups copy **only** user-created World save data (enforced by `FR-05`), and (c) full `CL-03` brand/publisher/contact disclosures are applied (`FR-01`, `EFR-6`).
 
-The Decider can keep a dated note of any Mojang announcement or release of native mobile World
-export or cloud saves, checked at least once during the programme and once more before the
-decision.
+### `EFR-6` — Brand Compliance Carried Forward *(prev. `FR-6`; `Story #8`; `CL-03`)*
+Every published page, handle, listing, Discussion comment, social post, CLI/Web surface, and evidence doc passes `brand-checklist.md`: `WorldChest` naming rule, full official Disclaimer, `CombSmith LLC` publisher disclosure, direct contact `support@combsmith.com`, zero Mojang assets, and user-created-world scope.
 
-**Consequences (testable):**
-- The note lists the feedback-site threads and release-notes pages checked, with dates.
-- Any native feature found is written into `brief.md` §6 row 5. It is grounds for a "no"
-  only if it closes the core product gap (automatic whole-Library backup with versioned
-  restore). A one-World native export is the FR-4 baseline, not a "no" condition.
+### `EFR-7` — Mojang Native-Backup & Platform Watch *(prev. `FR-7`; `Story #14`; `CL-10`)*
+Time-boxed watch in `mojang-watch.md` (Check #1 completed `2026-12-25`; Check #2 due immediately before Story `#15` decision comment).
+- Tracks `feedback.minecraft.net` threads, Bedrock release notes (`26.40`/`26.43` paused Windows 4 GB cloud sync, `26.70`, Preview `27.0.22`), Minecraft Education OneDrive Cloud Update (`1.21.03`/`1.21.93`), cross-platform OS transfer APIs, `RikkaApps/Shizuku` dormancy, `libadb-android` activity, and Google loopback-ADB issue `526109803`.
+- Triggers a `"no"` **only** if Mojang ships/announces automatic whole-Library mobile backup with versioned restore (a single-world export button is not a `"no"`).
 
-**Out of Scope:** building anything in response; a standing monitor beyond the decision date
-(§9).
+### `EFR-8` — Results Into Brief & Discussion `#6` *(prev. `FR-8`; `Story #15`)*
+Roll all 5 rows into `brief.md §6` and post a summary comment on worldchest Discussion `#6` against Graduation criteria `(a)`, `(b)`, `(c)`, `EFR-5` bounded exit (`CL-02`), and `"say no"` conditions. Criterion `(c)` is now directly testable via `WorldChest v0.1.0` + `confirm-load` (`FR-15`); commercial hosted-plan `build` approval still waits until `(a)`, `(b)`, `(c)`, `EFR-5`, and `EFR-7` Check #2 are explicitly recorded.
 
-### 4.6 Evidence record and decision return
+---
 
-**Description:** the programme ends when the Decider has the evidence in one place and has
-decided. Realises UJ-4.
+## Part F — Constraints, Non-Goals, Metrics, Open Questions & Assumptions
 
-#### FR-8: Results into the brief and the Discussion
+## 8. Constraints & Guardrails
 
-The Decider can read every test's result in `brief.md` §6 and a summary comment on
-worldchest Discussion #6, and record the decision there.
+- **Privacy:** Zero child data in repo, `v0.1.0`, or Evidence Programme. Fake door collects adult
+  email + timestamp only (`EFR-1`). `interviews.md` holds aggregate counts only (`EFR-2`).
+- **Device safety:** `EFR-3` modifies nothing inside Minecraft and restores tester phones fully.
+  `v0.1.0` never deletes pre-existing user world directories (`NFR-03`).
+- **Brand & IP:** Full `CL-03` compliance everywhere (`FR-01`, `EFR-6`). User-created worlds only (`FR-05`).
+- **Evidence cost:** $0 ads, $0 compensation, $0 counsel for `EFR-1`–`EFR-7`.
 
-**Consequences (testable):**
-- Each of rows 1–5 in `brief.md` §6 has a dated Result entry (a value, "not shown", or "not
-  run" with a reason).
-- A comment on worldchest Discussion #6 lists the five results against Graduation criteria (a) and (b)
-  in `brief.md` §7 and the "say no" conditions. Criterion (c), a non-technical user
-  completing an end-to-end restore on a fresh device with zero crashes, needs product code
-  and is reported as "not testable in this programme". `[NOTE FOR PM]` A "build" decision is not
-  recorded while (c) is unrun: the decision stays pending until the Decider authorises a
-  restore prototype as a separate step and (c) passes, or first revises the Graduation criteria
-  in `brief.md` §7 with a dated reason.
-- Approval requires every Graduation criterion to be met or explicitly revised; otherwise the
-  decision stays pending. The decision is recorded as a dated comment on worldchest
-  Discussion #6 stating build, close or re-park and why, with a pointer back to incubator
-  Discussion #5.
+## 9. Explicit Non-Goals (Out of Scope for `v0.1.0`)
 
-## 5. Constraints and Guardrails
+- **Hosted CombSmith cloud backend / user accounts / R2 or B2 multi-tenant storage** (gated on
+  commercial evidence + `CL-13` COPPA/GDPR-K/TX SB 2420/CA AB 1043 legal review).
+- **Payment processing, subscriptions, or billing** (no Family-plan charges).
+- **Mobile app-store listings or APK/IPA publication** (Google Play / Apple App Store).
+- **On-device Android Shizuku / `libadb-android` background service** (`CL-12` post-gate choice).
+- **Copying, unlocking, or redistributing Marketplace content, add-ons, or Mojang binaries** (`FR-05`).
+- **Java Edition** and **Minecraft Education classrooms** (`CL-11`, retired `2026-12-25`).
+- **Dedicated Fire OS → Android 16 Alexa Tablet migration hardware test** (`CL-15`, rejected `2026-12-25`).
+- **Pre-mid-December 2026 Fake Door launch target** (`CL-16`, rejected `2026-12-25`).
+- **Automatic deletion of player worlds** (clutter analysis in `FR-14` is strictly read-only).
 
-- **Privacy.** No child is a participant and no child data is collected. The Fake door stores
-  an adult email and a timestamp per sign-up, plus minimal anonymous session analytics
-  (FR-1). Interview notes name no child. World files are not
-  uploaded anywhere by this programme.
-- **Safety of participants' devices.** The Hallway test touches a parent's own phone;
-  nothing is backed up, deleted or restored during it, and the phone is returned to its
-  original settings (FR-3).
-- **Cost.** About one week of the owner's time in total (`brief.md` §7); no paid traffic,
-  no counsel `[ASSUMPTION: carried from the brief's "cost about a week together and need no
-  product code"]`.
-- **Brand.** See FR-6.
+## 10. Success Metrics & Counter-Metrics
 
-## 6. Non-Goals (Explicit)
+### Product MVP (`v0.1.0`) Metrics
+- **PM-1 End-to-end restore integrity:** `100%` of synthetic & local/mocked-ADB restore tests pass
+  SHA-256 + MD5 verification, inventory count match, and non-destructive rotation (`FR-06`, `FR-08`, `FR-10`, `FR-12`).
+- **PM-2 Deduplication efficiency:** Repeated snapshots with unchanged `.ldb` files write `0` new
+  blob bytes for unchanged SSTables (`FR-06`, `FR-07`).
+- **PM-3 Security & accessibility bar:** Zero Zip-Slip/bomb/flag-injection/CSRF regressions; WCAG
+  2.1 AA audit clean on `worldchest serve`; `>= 90%` test coverage (`NFR-04`–`NFR-08`).
+- **PM-4 Criterion `(c)` readiness:** `confirm-load` receipt cleanly distinguishes checksum pass
+  from verified in-game load (`FR-15`).
 
-- No product code, no Android or iOS app, no backend, no cloud storage of Worlds.
-- No app-store listing and no Google Play policy test for a Shizuku-dependent app (open in
-  `brief.md` §8; it belongs to the product PRD).
-- No paid plan, no payment collection, no price testing beyond the one stated price.
-- No iOS work beyond the FR-4 spike.
-- No research into creators, streamers or classrooms.
-- No COPPA / GDPR-K architecture design; the programme avoids the question by collecting no
-  child data (§5).
-- No Desktop companion test; the POC already proved the manual migration path.
-- No versioning or rewind spike (`ost.md` test A3, "scheduled Shizuku backup survives
-  reboot and restores a prior version"): it needs product code, so it is deferred to the
-  product PRD. The Vision's "rewind" therefore stays untested by this programme.
-- No end-to-end restore test by a non-technical user (`brief.md` §7 criterion c): same
-  reason, same deferral.
-- No Java Edition.
+### Evidence Programme Metrics (Primary, Secondary & Counter-Metrics)
+- **SM-1 Incident rate in interviews (`EFR-2`):** Target `>= 3 of 5` parents describing a
+  lost-World or device-change incident in the last 12 months (`brief.md §7a`).
+- **SM-2 Fake-door conversion (`EFR-1`):** Adult Waitlist sign-ups / unique sessions on the
+  pre-registered primary `channel` meeting both the pre-set Conversion threshold and minimum
+  visitor floor (`brief.md §7a`).
+- **SM-3 Shizuku setup feasibility (`EFR-3`):** Target `>= 2 of 3` unaided **`computer-free`**
+  completions (`brief.md §7b`). `computer-assisted` reported separately.
+- **SM-4 Legal verdict recorded (`EFR-5`, `CL-02`):** Dated `eula-note.md` (`unclear`, `2026-12-25`)
+  + Mojang written inquiry sent. Under `CL-02`, `"unclear"` with no Mojang objection satisfies the
+  bounded exit gate when `FR-05` user-content-only scope and `CL-03` disclosures are enforced.
+  `"Prohibited"` or takedown remains a hard `"no"`.
+- **SM-5 Share-sheet round trip (`EFR-4`):** Dated export/re-import/load result on Android 15 and
+  iOS (Bedrock `>= 26.70`), plus `CL-05` / `CL-09` checks.
+- **SM-6 Programme elapsed time (`EFR-8`):** Working days from first live field test to Story `#15`
+  decision comment (target: ~5 working days of human test execution).
+- **SM-C1 Waitlist size (counter-metric):** Do not chase raw list size via urgency copy or dark
+  patterns; rate vs pre-set threshold governs `SM-2`.
+- **SM-C2 Lines of product code written (counter-metric — updated `2026-12-25`):** Historical
+  pre-code freeze lifted **solely** for the Local-First & Parent-Owned-Storage `v0.1.0` MVP to
+  retire Criterion `(c)`. Still strictly **0 lines** of hosted cloud backend, billing, or mobile
+  app-store code until commercial/legal gates close.
+- **SM-C3 Participant hand-holding (counter-metric):** Coaching during `EFR-3` invalidates that
+  attempt's unaided count.
 
-## 7. MVP Scope
+## 11. Open Questions
 
-### 7.1 In Scope
+1. **Conversion threshold & visitor floor (`EFR-1`):** Must be set and dated in `fake-door.md` before first visitor.
+2. **GA4 `G-RKM2V4WQ9D` retention / cookie notice & waitlist provider (`EFR-1`):** Freeze in `fake-door.md` before launch.
+3. **Physical `EFR-4` results:** iOS `Files` whole-folder capability (`#24`), Android 15 vs iOS Bedrock `>= 26.70` cross-version result (`#63`), and `ALLOW_BACKUP` output (`CL-09`).
+4. **Mojang written inquiry response (`EFR-5`):** Owner sends `eula-note.md` draft; track reply or non-response.
+5. **Post-decision incumbent watch (`EFR-7`):** Does watching stop at Story `#15` or continue if re-parked?
+6. **Future hosted-plan decisions (`CL-12`, `CL-13`, `CL-14`):** Embedded `libadb-android` vs Shizuku vs Desktop-only; full legal counsel review for COPPA / GDPR-K / TX SB 2420 / CA AB 1043 (`2027-01-01`); hosted R2/B2 unit economics vs BYOS-only forever.
+7. **232-world archive `MinimumCompatibleClientVersion` scan (`CL-05(c)`):** Run offline once owner connects the archive to `worldchest scan`.
 
-- FR-1 Fake door and FR-2 Parent interviews (demand).
-- FR-3 Shizuku Hallway test (onboarding).
-- FR-4 Share-sheet round trip on Android 15 and iOS (platform).
-- FR-5 EULA / Usage Guidelines note and Mojang question; FR-6 brand compliance (legal).
-- FR-7 incumbent watch, time-boxed.
-- FR-8 results in the brief and the Discussion, and the decision.
+## 12. Assumptions Index
 
-### 7.2 Out of Scope for MVP
-
-- Everything in §6. `[NOTE FOR PM]` The Power mode product itself is the emotionally
-  load-bearing deferral: the POC proves it works, and the owner may be tempted to build
-  ahead of the evidence. The brief's recommendation is to resist that for one week.
-
-## 8. Success Metrics
-
-Each metric validates the FR(s) it names. Targets are the Graduation criteria in `brief.md`
-§7 where the brief sets one; where it leaves the target to the Decider, this document says so
-rather than inventing one.
-
-**Primary**
-- **SM-1 Incident rate in interviews** — parents who describe a lost-World or device-change
-  incident, out of five. Target: at least 3 of 5 (`brief.md` §7a). Validates FR-2.
-- **SM-2 Fake-door conversion** — Waitlist sign-ups per visitor over the test window.
-  Target: at or above the Conversion threshold the Decider sets before launch (`brief.md`
-  §7a; the value is open, §9), and only if visitors reach a minimum count, also set before
-  launch. Below that floor SM-2 is inconclusive and cannot count toward graduation.
-  Validates FR-1.
-- **SM-3 Shizuku setup feasibility (unaided)** — Non-technical parents who reach the FR-3
-  end state (Shizuku reporting its service running) alone, out of three. Computer-free and
-  computer-assisted completions are reported separately. Target: at least 2 of 3
-  computer-free (`brief.md` §7b). Validates FR-3.
-- **SM-4 Legal verdict recorded** — a dated permitted / prohibited / unclear note exists and
-  the Mojang question has been sent. Target: both done and the verdict is "permitted". "Prohibited" is a "no"
-  condition and "unclear" blocks approval (re-park until permission is established)
-  (`brief.md` §7). Validates FR-5.
-
-**Secondary**
-- **SM-5 Share-sheet round trip** — devices (of two) on which export and re-import both
-  succeed. Target: none set by the brief; a result on both devices is the deliverable.
-  Validates FR-4.
-- **SM-6 Programme elapsed time** — working days from the first test to the decision
-  comment. Target: about five (`brief.md` §7). Validates FR-8.
-
-**Counter-metrics (do not optimise)**
-- **SM-C1 Waitlist size.** A big list bought with urgency copy or dark patterns says
-  nothing about paying; the rate against the pre-set threshold is the measure.
-  Counterbalances SM-2.
-- **SM-C2 Lines of product code written.** Any is a programme failure; the point is to
-  decide before building. Counterbalances SM-6.
-- **SM-C3 Participant hand-holding.** Help given during a Hallway test invalidates that
-  test; a lower honest completion count beats a higher coached one. Counterbalances SM-3.
-
-## 9. Open Questions
-
-1. What is the Conversion threshold? The brief leaves it to the Decider; it must be set and
-   dated before the Fake door goes live (FR-1).
-2. ~~Where are five qualifying parents recruited from, and who interviews them (FR-2)?~~
-   Decided 2026-10-22: the owner's own network, interviewed by the owner, $0 compensation.
-3. ~~Which iOS device and version is used for FR-4?~~ Decided 2026-10-22: the household
-   iPad or iPhone, run by the owner. Still open: is an export action available there at all? (`market-research.md` reports iOS world files are not reliably visible in Files.)
-4. Can the Onboarding script avoid a computer entirely (Shizuku via wireless debugging), or
-   does Power mode setup need a one-time PC step? This changes what "unaided" means (FR-3).
-5. Does collecting an adult email on the Fake door need a privacy notice beyond the
-   Disclaimer? Not reviewed by counsel.
-6. Does the incumbent watch (FR-7) stop at the decision, or continue if the idea is parked
-   again?
-7. COPPA / GDPR-K consent and data-minimisation architecture, and whether World files alone
-   are personal information: deferred to the product PRD, unanswered.
-8. Google Play policy on a Shizuku-dependent app: deferred to the product PRD, unanswered.
-9. What does "a version" mean for rewind (per save, per day, per backup run)? Raised in
-   `brainstorm.md`; the POC shows one backup-and-restore cycle only.
-
-## 10. Assumptions Index
-
-- §3 Glossary — a Non-technical parent is one who has never enabled Developer options or
-  used ADB; the thread and brief do not define the term.
-- §4.1 FR-1 — the Fake door collects an adult email and timestamp per sign-up plus
-  anonymous session analytics, with no counsel review.
-- §4.1 FR-1 — Fake-door traffic comes from the owner's own channels; no ad budget.
-- §4.1 FR-2 — interview recruitment comes from the owner's own network (confirmed by the owner 2026-10-22).
-- §4.2 FR-3 — Shizuku's wireless-debugging route lets a parent complete setup without a
-  computer on Android 11+; the POC used a computer and ADB.
-- §4.2 FR-3 — Power mode setup on a tester's phone is reversible with no data at risk.
-- §4.4 FR-5 — the legal gate is one hour of reading and a written question, with no legal
-  fees.
-- §5 Cost — the whole programme is about one week of the owner's time, carried from the
-  brief.
-- §3 Glossary — the Disclaimer's short form from the thread is used until FR-5 confirms the
-  Usage Guidelines' exact wording.
-- §2.3 UJ-2 — no input sets an interview length; the interviewer chooses and records one.
-- §4.0 — parents will pay about $5/mo (`brief.md` §6 row 1).
-- §4.0 — Mojang ships no native mobile cloud saves within about 18 months (`brief.md` §6
-  row 5).
-- §4.0 — the POC's Include/skip file set generalises beyond the author's two devices
-  (author-reported, n=1, per `market-research.md`).
-- §4.1 FR-1 — "visitor" is a unique session and the test window is fixed before launch;
-  the brief sets neither.
-- §4.1 FR-2 — an incident counts as "recent" when it happened within the last twelve months.
-- §4.2 FR-3 — Shizuku's status screen is the only observable end point before any product
-  code exists.
+- Parents will pay ~$5/mo for a future hosted Family plan (`brief.md §6 row 1`; untested until `EFR-1`).
+- Mojang ships no automatic whole-Library mobile cloud backup within ~18 months (`brief.md §6 row 5`; Check #1 clear as of `2026-12-25`).
+- The POC Include/skip file set (`FR-05`) generalizes beyond Galaxy S22 → S24 (n=1 firsthand proof; requires physical multi-device confirmation via `EFR-4` + Criterion `(c)` receipt).
+- Android 14/15 `fuse-bpf` `ext_data_rw` rotation + `g+rwX` restore flow works across major OEMs (Pixel, Samsung) when Bedrock uses `External` storage.
+- `Non-technical parent` means an adult who has never enabled Developer options or used ADB.
+- `Recent incident` in `EFR-2` means within the last 12 months; interviews draw from owner's network ($0 ceiling).
+- `Shizuku` wireless-debugging onboarding (`EFR-3`) is reversible with no data risk; Play Store Rikka build pinned (`CL-06`).
+- `EFR-1` organic traffic uses owner channels ($0 ad budget); visitor = unique session; no counsel review of adult waitlist email notice.
+- `EFR-5` legal gate has a $0 counsel ceiling (desk read + one written inquiry).
+- Local-first Python `3.12+` stdlib CLI + `127.0.0.1` web companion runs comfortably on parent Windows/macOS/Linux/Chromebook machines without requiring Docker or Node.

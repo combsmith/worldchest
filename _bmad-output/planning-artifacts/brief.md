@@ -5,11 +5,15 @@ status: final
 
 # Decision Brief — WorldChest: backup, sync, restore & versioning for Minecraft Bedrock worlds
 
+> NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
+
 - **Slug:** `worldchest`
+- **Publisher / contact:** CombSmith LLC (`support@combsmith.com`)
+- **Canonical domain:** `https://worldchest.combsmith.com/` (standardized 2026-12-23, PR `#62`)
 - **Source Discussion:** https://github.com/combsmith/incubator/discussions/5
 - **Author / owner:** don-petry (idea); Mary 📊 (Analyst, brief)
-- **Status:** `ready-for-decision`
-- **Last updated:** 2026-10-20
+- **Status:** `v0.1.0-mvp-authorized` (evidence programme active; Local-First MVP authorized `2026-12-25`)
+- **Last updated:** 2026-12-25
 
 ## 1. Problem
 
@@ -35,7 +39,9 @@ backup and restore path for Android 15 (thread POC).
 ## 2. Target user & JTBD
 
 - **Who:** young Bedrock players (~7–15) on phones/tablets (user); **their parents** (buyer).
-  Secondary segments: map creators/streamers and Minecraft Education classrooms (not validated).
+  Secondary segment: map creators/streamers (not validated). *Retired 2026-12-25 (`CL-11`):*
+  **Minecraft Education classrooms** — native OneDrive backup with version history already ships
+  in Minecraft Education `1.21.03+` (`https://education.minecraft.net/en-us/blog/cloud-update`).
 - **Job to be done:** When _I get a new device or a world corrupts_, I want to _keep every
   world I've built and rewind to an earlier save_, so I can _keep playing without losing
   hundreds of hours, and without any technical work_.
@@ -82,11 +88,11 @@ discovery. Detail: [`market-research.md`](market-research.md); tree: [`ost.md`](
 
 | # | Assumption | If wrong… | Cheapest test | Result |
 |---|-----------|-----------|---------------|--------|
-| 1 | Parents will pay a recurring ~$5/mo Family plan for world backup, even though Realms and a $0.99 app exist [ASSUMPTION] | No business, only a free utility | Fake-door "Family plan — join waitlist" page on worldchest.combsmith.com, plus 5 parent problem interviews (recent device change, lost worlds, what they paid for) | — |
-| 2 | A non-technical parent can complete Shizuku power-mode setup unaided | Automatic backup reaches only technical families, and conversion collapses | Hallway test: 3 non-technical parents follow a draft onboarding script on their own Android phone; measure completion and time | — |
-| 3 | The `.mcworld` share-sheet baseline works on current Bedrock mobile (Android 15, iOS) | No zero-setup tier, so iOS and non-power users get nothing | 1-day spike: export and re-import a world through the share-sheet on one Android 15 and one iOS device | — |
-| 4 | The Mojang EULA/Usage Guidelines allow a paid third-party backup service for user worlds | Takedown or store rejection | 1-hour read of the EULA and Usage Guidelines, plus a written question to Mojang brand/legal | — |
-| 5 | Mojang will not ship native mobile cloud saves within ~18 months [ASSUMPTION] | The product becomes a built-in feature | Monitor the Mojang feedback threads and release notes; time-box, no build | — |
+| 1 | Parents will pay a recurring ~$5/mo Family plan for world backup, even though Realms and a $0.99 app exist [ASSUMPTION] | No business, only a free utility | Fake-door "Family plan — join waitlist" page on worldchest.combsmith.com, plus 5 parent problem interviews (recent device change, lost worlds, what they paid for) | Protocol & templates finalized (`fake-door.md`, `interviews.md`), human field execution pending as of 2026-12-25. |
+| 2 | A non-technical parent can complete Shizuku power-mode setup unaided | Automatic backup reaches only technical families, and conversion collapses | Hallway test: 3 non-technical parents follow a draft onboarding script on their own Android phone; measure completion and time | Onboarding script `v1.0-draft` & `hallway.md` schema ready, 3 parent hallway runs pending as of 2026-12-25. |
+| 3 | The `.mcworld` share-sheet baseline works on current Bedrock mobile (Android 15, iOS) | No zero-setup tier, so iOS and non-power users get nothing | 1-day spike: export and re-import a world through the share-sheet on one Android 15 and one iOS device | `share-sheet.md` matrix pinned to Bedrock `>= 26.70` ready, physical Android 15 & iOS round-trip pending as of 2026-12-25. |
+| 4 | The Mojang EULA/Usage Guidelines allow a paid third-party backup service for user worlds | Takedown or store rejection | 1-hour read of the EULA and Usage Guidelines, plus a written question to Mojang brand/legal | `2026-12-25` desk read verdict `unclear` recorded in `eula-note.md` with paste-ready inquiry awaiting owner send, bounded by `CL-02` / `CL-03`. |
+| 5 | Mojang will not ship native mobile cloud saves within ~18 months [ASSUMPTION] | The product becomes a built-in feature | Monitor the Mojang feedback threads and release notes; time-box, no build | `2026-12-25` Check #1 recorded in `mojang-watch.md` — no native mobile whole-library backup/versioning announced or shipped; Windows 4 GB cloud sync remains paused since `26.43`. |
 
 ## 7. Recommendation (go / no-go)
 
@@ -111,6 +117,21 @@ cost about a week together and need no product code. Run them, then return for `
   worldchest Discussion #6. Applying `idea:approved` starts the evidence programme; it does
   not record the final decision. This brief only recommends.
 
+### 2026-12-25 Decider Authorization Note
+
+On **2026-12-25**, the Decider signed off on [`../evidence/change-list.md`](../evidence/change-list.md)
+(`CL-01`–`CL-11` accepted, `CL-12`–`CL-14` accepted into Product PRD `v2.0` & `architecture.md`,
+`CL-15`–`CL-16` rejected) — including the `CL-02`/`CL-03` bounded `"unclear"` exit rule for `SM-4`
+— and **authorized proceeding directly to full BMAD Product Specification** (`prd.md` `v2.0`,
+`architecture.md`, `ux-design-specification.md`, `epics.md`) **and delivery of the Local-First &
+Parent-Owned-Storage Functional MVP (`v0.1.0`)**.
+
+- **Purpose:** Retire Graduation Criterion `(c)` (a non-technical parent completing an end-to-end
+  restore with zero crashes, matching inventory, and verified in-game world load).
+- **Hard privacy & commercial guardrail:** Zero minor world data is stored on any CombSmith server,
+  and no hosted cloud backend, billing/subscription flow, or app-store listing ships until the
+  commercial and legal gates (rows 1–4 above, plus COPPA/GDPR-K/state-law backend compliance) close.
+
 ## 8. Open questions
 
 - **Slug:** the package was generated under `block-vault` and renamed to `worldchest`
@@ -123,5 +144,7 @@ cost about a week together and need no product code. Run them, then return for `
 - **Google Play policy** on shipping an app that depends on Shizuku: unknown.
 - **iOS:** is anything beyond manual `.mcworld` export feasible?
 - **Competitor viability:** does the "Bedrock" sync app (https://beebom.com/how-sync-minecraft-worlds-android/amp/) still work on Android 14/15, and how many installs does it have? (unknown — needs discovery)
-- **Secondary segments** (creators/streamers, classrooms): not researched.
+- **Secondary segments:** map creators/streamers remain unvalidated. **Minecraft Education
+  classrooms** were **retired on 2026-12-25 (`CL-11`)** because Minecraft Education `1.21.03+`
+  already ships native OneDrive world backup with version history.
 - The private concept brief and internal runbook the thread references were not available to this stage.
