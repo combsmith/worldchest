@@ -35,7 +35,7 @@ _HELD_LOCKS = threading.local()
 
 
 def _get_process_lock(vault_dir: Path) -> threading.RLock:
-    key = os.path.abspath(str(vault_dir))
+    key = os.path.realpath(str(vault_dir))
     with _PROCESS_LOCKS_GUARD:
         lock = _PROCESS_LOCKS.get(key)
         if lock is None:
@@ -155,7 +155,7 @@ class ParentConsentManager:
     @contextlib.contextmanager
     def vault_lock(self) -> Iterator[None]:
         """Acquire an exclusive re-entrant process and OS-level lock for this vault."""
-        key = os.path.abspath(str(self.vault_dir))
+        key = os.path.realpath(str(self.vault_dir))
         with _get_process_lock(self.vault_dir):
             depths = _get_thread_lock_depths()
             depth = depths.get(key, 0)

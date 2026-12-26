@@ -116,6 +116,12 @@ def ensure_not_symlink_at(dir_fd: int, name: str, *, display_path: str = "") -> 
     return True
 
 
+def lstat_at(dir_fd: int, name: str) -> os.stat_result:
+    """lstat an entry relative to dir_fd without following symlinks."""
+    validate_entry_name(name, "entry name")
+    return os.lstat(name, dir_fd=dir_fd)
+
+
 def _open_regular_read_fd(dir_fd: int, filename: str, *, display_path: str = "") -> int:
     validate_entry_name(filename, "filename")
     label = display_path or filename

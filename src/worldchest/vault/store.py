@@ -49,7 +49,7 @@ def _generate_unique_id(prefix: str, dir_fd: int) -> str:
     while True:
         candidate = f"{prefix}-{timestamp}-{secrets.token_hex(4)}"
         try:
-            os.lstat(f"{candidate}.json", dir_fd=dir_fd)
+            _dirfd.lstat_at(dir_fd, f"{candidate}.json")
         except FileNotFoundError:
             return candidate
 
@@ -721,7 +721,7 @@ class VaultStore:
     def _count_shard_blobs(blobs_fd: int, shard_name: str) -> tuple[int, int]:
         if _SHARD_RE.fullmatch(shard_name) is None:
             return 0, 0
-        st = os.lstat(shard_name, dir_fd=blobs_fd)
+        st = _dirfd.lstat_at(blobs_fd, shard_name)
         if not stat.S_ISDIR(st.st_mode):
             return 0, 0
         shard_fd = _dirfd.open_subdir_fd(blobs_fd, shard_name)
@@ -729,7 +729,7 @@ class VaultStore:
         total = 0
         try:
             for candidate in _dirfd.listdir_names_at(shard_fd):
-                entry_st = os.lstat(candidate, dir_fd=shard_fd)
+                entry_st = _dirfd.lstat_at(shard_fd, candidate)
                 if _is_valid_blob_entry(shard_name, candidate, entry_st):
                     count += 1
                     total += entry_st.st_size
@@ -1014,7 +1014,7 @@ class VaultStore:
         corrupt: list[str] = []
         misplaced: list[str] = []
         for shard_name in _dirfd.listdir_names_at(blobs_fd):
-            st = os.lstat(shard_name, dir_fd=blobs_fd)
+            st = _dirfd.lstat_at(blobs_fd, shard_name)
             if stat.S_ISLNK(st.st_mode):
                 misplaced.append(f"{shard_name} (symlink)")
                 continue
@@ -1047,7 +1047,7 @@ class VaultStore:
         try:
             for entry_name in _dirfd.listdir_names_at(shard_fd):
                 rel_blob = f"{shard_name}/{entry_name}"
-                entry_st = os.lstat(entry_name, dir_fd=shard_fd)
+                entry_st = _dirfd.lstat_at(shard_fd, entry_name)
                 if stat.S_ISLNK(entry_st.st_mode):
                     misplaced.append(f"{rel_blob} (symlink)")
                     continue

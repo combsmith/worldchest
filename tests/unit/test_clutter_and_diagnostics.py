@@ -352,7 +352,7 @@ def test_filesystem_inspect_worlds_never_reads_ldb_and_flags_corrupt_and_missing
     def _tracking_os_open(
         path: str | bytes | os.PathLike[str] | os.PathLike[bytes],
         flags: int,
-        mode: int = 0o777,
+        mode: int = 0o600,
     ) -> int:
         raw_path = os.fspath(path)
         opened_paths.append(raw_path.decode() if isinstance(raw_path, bytes) else raw_path)

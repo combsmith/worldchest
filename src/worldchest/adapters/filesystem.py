@@ -381,6 +381,15 @@ def _lstat_regular_size(path: Path) -> int:
     return int(st.st_size)
 
 
+def _lstat_skipped_size(path: Path) -> int:
+    """Size of a skipped entry; special files are skipped unread and count as 0 bytes."""
+    try:
+        st = os.lstat(path)
+    except OSError as exc:
+        raise DeviceAccessError(f"Failed to inspect file '{path}': {exc}") from exc
+    return int(st.st_size) if stat.S_ISREG(st.st_mode) else 0
+
+
 def _record_world_file(
     world_stats: dict[str, tuple[int, int, int]],
     seen_world_dirs: set[str],
@@ -425,13 +434,13 @@ def _inspect_mojang_tree(root: Path, *, include_media: bool) -> _MojangInspectio
             file_path = current / filename
             if _check_symlink(file_path, resolved_root):
                 continue
-            size_bytes = _lstat_regular_size(file_path)
             rel_posix = file_path.relative_to(base_dir).as_posix()
             mojang_rel = f"{_WORLDS_PREFIX}{rel_posix}" if is_direct_worlds_dir else rel_posix
             safe_rel = validate_safe_relative_path(mojang_rel)
             if not classify_com_mojang_path(safe_rel, include_media=include_media).included:
-                skipped_entries.append((safe_rel, size_bytes))
+                skipped_entries.append((safe_rel, _lstat_skipped_size(file_path)))
                 continue
+            size_bytes = _lstat_regular_size(file_path)
             kept_files[safe_rel] = file_path
             _record_world_file(world_stats, seen_world_dirs, safe_rel, size_bytes)
 
@@ -487,15 +496,15 @@ def _read_world_or_unreadable(
             detail="Missing level.dat",
             total_bytes=total_bytes,
         )
-    level_bytes = _read_regular_file_nofollow(level_path)
-    header_files: dict[str, bytes] = {"level.dat": level_bytes}
-    fallback_path = world_paths.get("levelname.txt")
-    if fallback_path is not None:
-        header_files["levelname.txt"] = _read_regular_file_nofollow(fallback_path)
     try:
+        level_bytes = _read_regular_file_nofollow(level_path)
+        header_files: dict[str, bytes] = {"level.dat": level_bytes}
+        fallback_path = world_paths.get("levelname.txt")
+        if fallback_path is not None:
+            header_files["levelname.txt"] = _read_regular_file_nofollow(fallback_path)
         parse_bedrock_level_dat(level_bytes)
         metadata = extract_world_metadata(world_id, header_files)
-    except (WorldChestError, ValueError) as exc:
+    except (WorldChestError, ValueError, OSError) as exc:
         return UnreadableWorldDir(
             world_id=world_id,
             reason="corrupt_level_dat",

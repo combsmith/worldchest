@@ -279,9 +279,15 @@ class WorldChestService:
             level_path = kept_paths.get(f"minecraftWorlds/{world_id}/level.dat")
             if level_path is None:
                 continue
-            parsed = parse_bedrock_level_dat(self._read_metadata_file_safe(level_path))
-            name_path = kept_paths.get(f"minecraftWorlds/{world_id}/levelname.txt")
-            sibling = self._read_metadata_file_safe(name_path) if name_path is not None else None
+            try:
+                parsed = parse_bedrock_level_dat(self._read_metadata_file_safe(level_path))
+                name_path = kept_paths.get(f"minecraftWorlds/{world_id}/levelname.txt")
+                sibling = (
+                    self._read_metadata_file_safe(name_path) if name_path is not None else None
+                )
+            except (WorldChestError, ValueError, OSError):
+                # Unreadable or corrupt metadata: not a blank-title candidate.
+                continue
             if is_blank_world_title(parsed, sibling):
                 blank_ids.add(world_id)
         return blank_ids
