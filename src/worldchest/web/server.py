@@ -33,7 +33,7 @@ from worldchest.domain.models import (
 )
 from worldchest.web.ui import render_dashboard_html
 
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
 _MAX_BODY_BYTES = 128 * 1024 * 1024
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._\-]")
 _CSRF_HEADER = "X-WorldChest-Token"
@@ -137,10 +137,6 @@ class WorldChestHTTPServer(ThreadingHTTPServer):
     def handle_error(self, request: object, client_address: object) -> None:
         """Suppress raw stderr tracebacks on socket disconnects to avoid path leakage."""
         _ = (request, client_address)
-
-
-class _IPv6WorldChestHTTPServer(WorldChestHTTPServer):
-    address_family = socket.AF_INET6
 
 
 def _validate_loopback_host(host: str) -> str:
@@ -452,8 +448,6 @@ class WorldChestRequestHandler(BaseHTTPRequestHandler):
             f"127.0.0.1:{bound_port}",
             "localhost",
             f"localhost:{bound_port}",
-            "[::1]",
-            f"[::1]:{bound_port}",
         }
         if host_headers[0].strip().lower() not in allowed:
             self._send_error_json(
@@ -794,6 +788,5 @@ def create_server(
         if not csrf_token.strip():
             raise ValueError("CSRF token must not be empty")
         token = csrf_token
-    server_cls = _IPv6WorldChestHTTPServer if validated_host == "::1" else WorldChestHTTPServer
-    server = server_cls((validated_host, port), service, token)
+    server = WorldChestHTTPServer((validated_host, port), service, token)
     return server, token

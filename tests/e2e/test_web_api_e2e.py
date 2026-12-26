@@ -1113,3 +1113,10 @@ def test_server_close_waits_for_active_restore_thread(tmp_path: Path) -> None:
         server2.shutdown()
         server2.server_close()
         t2.join(timeout=5.0)
+
+
+def test_create_server_rejects_ipv6_loopback_host(tmp_path: Path) -> None:
+    # AGENTS.md: the parent UI binds strictly to 127.0.0.1.
+    service = WorldChestService(tmp_path / "vault", adb_runner=FakeAdbRunner())
+    with pytest.raises(ValueError, match="loopback"):
+        create_server(service, host="::1", port=0)
