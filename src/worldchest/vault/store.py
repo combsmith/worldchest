@@ -8,7 +8,7 @@ import os
 import re
 import secrets
 import stat
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -176,6 +176,25 @@ def _is_manifest_world_blank(
     except (WorldChestError, ValueError):
         return False
     return is_blank_world_title(parsed, levelname_bytes)
+
+
+def _is_manifest_level_dat_corrupt(
+    blobs_fd: _dirfd.DirHandle, meta_entries: Mapping[str, SnapshotFileEntry]
+) -> bool:
+    level_entry = meta_entries.get("level.dat")
+    if level_entry is None:
+        return False
+    try:
+        level_bytes = _read_bounded_blob_entry_at(blobs_fd, level_entry, _MAX_LEVEL_DAT_BYTES)
+    except OSError:
+        return False
+    if level_bytes is None:
+        return False
+    try:
+        parse_bedrock_level_dat(level_bytes)
+    except (WorldChestError, ValueError):
+        return True
+    return False
 
 
 def _compare_blob_hashes(
@@ -506,29 +525,49 @@ class VaultStore:
         }
         if not candidates:
             return blank_ids
+        blank_ids |= self._scan_manifest_worlds(manifest, candidates, _is_manifest_world_blank)
+        return blank_ids
+
+    def find_corrupt_level_dat_world_ids(self, manifest: SnapshotManifest) -> set[str]:
+        """Return world IDs whose stored level.dat cannot be parsed (fallback metadata only)."""
+        self.consent.require_consent()
+        candidates = {
+            world.world_id
+            for world in manifest.worlds
+            if world.min_compatible_version is None and world.last_opened_version is None
+        }
+        return self._scan_manifest_worlds(manifest, candidates, _is_manifest_level_dat_corrupt)
+
+    def _scan_manifest_worlds(
+        self,
+        manifest: SnapshotManifest,
+        candidates: set[str],
+        check: Callable[[_dirfd.DirHandle, Mapping[str, SnapshotFileEntry]], bool],
+    ) -> set[str]:
         meta_by_world: dict[str, dict[str, SnapshotFileEntry]] = {}
         for entry in manifest.files:
             split = _split_world_path(entry.relative_path)
             if split is not None and split[0] in candidates and split[1] in _META_FILENAMES:
                 meta_by_world.setdefault(split[0], {})[split[1]] = entry
+        matched: set[str] = set()
         if not meta_by_world:
-            return blank_ids
+            return matched
         vault_fd = _dirfd.open_vault_dir_fd(self.vault_dir)
         try:
             blobs_fd = self._open_optional_blobs_fd(vault_fd)
             if isinstance(blobs_fd, str):
                 raise UnsafeArchiveError(blobs_fd)
             if blobs_fd is None:
-                return blank_ids
+                return matched
             try:
                 for world_id, meta_entries in meta_by_world.items():
-                    if _is_manifest_world_blank(blobs_fd, meta_entries):
-                        blank_ids.add(world_id)
+                    if check(blobs_fd, meta_entries):
+                        matched.add(world_id)
             finally:
                 _dirfd.close_dir_handle(blobs_fd)
         finally:
             _dirfd.close_dir_handle(vault_fd)
-        return blank_ids
+        return matched
 
     def verify_snapshot_integrity(
         self, snapshot_id: str, *, _manifest: SnapshotManifest | None = None

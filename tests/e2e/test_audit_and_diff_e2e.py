@@ -469,8 +469,9 @@ def test_web_api_and_ui_audit_and_diff_endpoints(tmp_path: Path) -> None:
             token=token,
         )
         assert sa_status == 200
-        assert sa_res["world_count"] == 7
-        assert sa_res["meaningful_world_count"] == 6
+        assert sa_res["world_count"] == 6
+        assert sa_res["meaningful_world_count"] == 5
+        assert sa_res["unreadable_world_count"] == 1
 
         missing_q_status, _ = _request(port, "GET", f"/api/snapshots/diff?from={snap_a}")
         assert missing_q_status == 422

@@ -270,9 +270,19 @@ class WorldChestService:
             worlds, unreadable, blank_ids = _extract_worlds_from_mapping(files)
         elif source_kind == "snapshot":
             manifest = self.vault.get_snapshot(source_path_or_serial_or_id)
-            worlds = list(manifest.worlds)
-            unreadable = []
-            blank_ids = self.vault.find_blank_name_world_ids(manifest)
+            corrupt_ids = self.vault.find_corrupt_level_dat_world_ids(manifest)
+            worlds = [world for world in manifest.worlds if world.world_id not in corrupt_ids]
+            unreadable = [
+                UnreadableWorldDir(
+                    world_id=world.world_id,
+                    reason="corrupt_level_dat",
+                    detail="Stored level.dat could not be parsed",
+                    total_bytes=world.total_bytes,
+                )
+                for world in manifest.worlds
+                if world.world_id in corrupt_ids
+            ]
+            blank_ids = self.vault.find_blank_name_world_ids(manifest) - corrupt_ids
         else:
             raise WorldChestError(f"Unsupported audit source kind: {source_kind!r}")
         report = audit_world_library(

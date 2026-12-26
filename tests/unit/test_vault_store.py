@@ -737,3 +737,30 @@ def test_find_blank_name_world_ids_distinguishes_blank_fallback_from_literal_id(
     store.consent.revoke_consent()
     with pytest.raises(ConsentRequiredError):
         store.find_blank_name_world_ids(snap)
+
+
+def test_find_corrupt_level_dat_world_ids_flags_unparseable_snapshot_worlds(
+    tmp_path: Path,
+) -> None:
+    store = _make_consented_store(tmp_path)
+    files = {
+        "minecraftWorlds/w_bad/level.dat": b"corrupt",
+        "minecraftWorlds/w_bad/levelname.txt": b"Broken Title",
+    }
+    snap = store.create_snapshot(files, source_kind="folder", source_label="t")
+    assert store.find_corrupt_level_dat_world_ids(snap) == {"w_bad"}
+
+    good = store.create_snapshot(
+        {"minecraftWorlds/w_ok/level.dat": _build_level_dat("Fine")},
+        source_kind="folder",
+        source_label="t",
+    )
+    assert store.find_corrupt_level_dat_world_ids(good) == set()
+
+    entry = next(e for e in snap.files if e.relative_path.endswith("w_bad/level.dat"))
+    store.blob_path(entry.content_hash).unlink()
+    assert store.find_corrupt_level_dat_world_ids(snap) == set()
+
+    store.consent.revoke_consent()
+    with pytest.raises(ConsentRequiredError):
+        store.find_corrupt_level_dat_world_ids(snap)

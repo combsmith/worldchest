@@ -1098,8 +1098,9 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
 
         if (previousSelection) select.value = previousSelection;
         if (!select.value && snapshots.length) select.value = snapshots[0].snapshot_id;
-        if (previousFrom) diffFrom.value = previousFrom;
-        if (!diffFrom.value && snapshots.length) {
+        if (previousFrom) {
+          diffFrom.value = previousFrom;
+        } else if (snapshots.length) {
           diffFrom.value = snapshots.length > 1
             ? snapshots[1].snapshot_id
             : snapshots[0].snapshot_id;
@@ -1411,13 +1412,23 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
         );
         const badges = el("div");
         const caps = [
-          ["exceeds_android_25mb_autobackup", "Over 25 MB Android Auto Backup"],
-          ["exceeds_realms_3_slot_trial", "Over 3-slot Realms trial"],
-          ["exceeds_4gb_cloud_cap", "Over 4 GB cloud cap"],
+          [
+            "exceeds_android_25mb_autobackup",
+            "Over 25 MB Android Auto Backup",
+            "Within 25 MB Android Auto Backup",
+          ],
+          [
+            "exceeds_realms_3_slot_trial",
+            "Over 3-slot Realms trial",
+            "Within 3-slot Realms trial",
+          ],
+          ["exceeds_4gb_cloud_cap", "Over 4 GB cloud cap", "Within 4 GB cloud cap"],
         ];
-        for (const [key, label] of caps) {
+        for (const [key, overLabel, withinLabel] of caps) {
           badges.appendChild(
-            el("span", data[key] ? "badge badge-warn" : "badge badge-ok", label)
+            data[key]
+              ? el("span", "badge badge-warn", overLabel)
+              : el("span", "badge badge-ok", withinLabel)
           );
         }
         box.appendChild(badges);
@@ -1441,12 +1452,28 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
           )
         );
         const compat = data.compatibility || {};
-        const compatMsg = compat.compatible
-          ? `Compatible (target: ${compat.target_version || "unspecified"})`
-          : `Incompatible with ${compat.target_version} (${(compat.issues || []).length} issue(s))`;
-        box.appendChild(
-          el("p", compat.compatible ? "badge badge-ok" : "badge badge-err", compatMsg)
-        );
+        const unverifiedIds = Array.isArray(compat.unverified_world_ids)
+          ? compat.unverified_world_ids
+          : [];
+        let compatMsg;
+        let compatTone;
+        if (!compat.compatible) {
+          compatMsg =
+            `Incompatible with ${compat.target_version} (${(compat.issues || []).length} issue(s))`;
+          compatTone = "badge badge-err";
+        } else if (!compat.target_version) {
+          compatMsg = "Compatibility unverified: no target version specified";
+          compatTone = "badge badge-warn";
+        } else if (compat.fully_verified === false || unverifiedIds.length) {
+          compatMsg =
+            `Compatibility unverified for ${unverifiedIds.length} world(s) ` +
+            `(target: ${compat.target_version}): ${unverifiedIds.join(", ")}`;
+          compatTone = "badge badge-warn";
+        } else {
+          compatMsg = `Compatible (target: ${compat.target_version})`;
+          compatTone = "badge badge-ok";
+        }
+        box.appendChild(el("p", compatTone, compatMsg));
         for (const issue of compat.issues || []) {
           box.appendChild(el("p", "muted", `${issue.world_id}: ${issue.message}`));
         }
@@ -1483,6 +1510,26 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
             left.appendChild(el("span", tone, label));
             const title = item.new_level_name || item.old_level_name || item.world_id;
             left.appendChild(el("strong", "", title));
+            if (
+              label === "modified" &&
+              item.old_level_name &&
+              item.new_level_name &&
+              item.old_level_name !== item.new_level_name
+            ) {
+              left.appendChild(
+                el("span", "muted", ` (renamed from ${item.old_level_name})`)
+              );
+            }
+            if (label === "modified" && item.old_min_version !== item.new_min_version) {
+              left.appendChild(
+                el(
+                  "span",
+                  "muted mono",
+                  ` min version ${item.old_min_version || "unknown"} -> ` +
+                    `${item.new_min_version || "unknown"}`
+                )
+              );
+            }
             left.appendChild(
               el(
                 "span",
