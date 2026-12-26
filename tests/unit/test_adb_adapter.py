@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import struct
 import subprocess
+import sys
 import tarfile
 from collections.abc import Sequence
 from pathlib import Path
@@ -422,7 +423,7 @@ def test_restore_worlds_rejects_empty_missing_level_dat_and_disallowed_prefixes(
             timestamp_tag="t1",
         )
 
-    with pytest.raises(UnsafeArchiveError, match="prefix"):
+    with pytest.raises(UnsafeArchiveError, match="Include/Skip"):
         adapter.restore_worlds_android15_safe(
             "S24_01",
             {
@@ -445,10 +446,9 @@ def test_restore_worlds_raises_when_on_device_verification_fails() -> None:
             timeout_sec: float = 120.0,
             max_stdout_bytes: int | None = None,
         ) -> AdbCommandResult:
-            _ = max_stdout_bytes
             if len(args) >= 4 and args[2] == "shell" and args[3].startswith("ls -1"):
                 return AdbCommandResult(returncode=0, stdout=b"", stderr=b"")
-            return base_runner.run(args, timeout_sec=timeout_sec)
+            return base_runner.run(args, timeout_sec=timeout_sec, max_stdout_bytes=max_stdout_bytes)
 
     adapter = AdbDeviceAdapter(_DroppingLsRunner())
     with pytest.raises(DeviceAccessError, match="verification"):
@@ -486,7 +486,7 @@ def test_fake_adb_runner_error_branches_and_empty_device_restore() -> None:
         {"minecraftWorlds/W1/level.dat": _encode_level_dat("Fresh")},
         timestamp_tag="empty_01",
     )
-    assert staged == f"{REMOTE_FILES_DIR}/games_pre_worldchest_empty_01"
+    assert staged is None
     assert empty.staged_games_dirs == {}
     assert "minecraftWorlds/W1/level.dat" in empty.files
 
@@ -541,6 +541,137 @@ def test_pull_and_restore_reject_duplicate_normalized_paths() -> None:
         )
 
 
+def test_adb_carbon_hardening_fixes() -> None:
+    # 1. Empty External storage reports EXTERNAL (0 worlds), not APPLICATION
+    empty_ext = FakeAdbDevice(
+        serial="FRESH1",
+        storage_location=StorageLocation.EXTERNAL,
+        files={},
+    )
+    diag = AdbDeviceAdapter(FakeAdbRunner([empty_ext])).diagnose_device("FRESH1")
+    assert diag.storage_location == StorageLocation.EXTERNAL
+    assert diag.external_worlds_readable is True
+    assert diag.world_count == 0
+
+    # 2. Unknown/disconnected device does not report Minecraft missing
+    unknown_diag = AdbDeviceAdapter(FakeAdbRunner()).diagnose_device("MISSING_DEV")
+    assert unknown_diag.state == "unknown"
+    assert all("not installed" not in w for w in unknown_diag.warnings)
+
+    # 3. Wireless pair/connect exit-0 failures raise DeviceAccessError
+    class _SoftFailRunner:
+        def __init__(self, stdout: bytes) -> None:
+            self._stdout = stdout
+
+        def run(
+            self,
+            args: Sequence[str],
+            *,
+            timeout_sec: float = 120.0,
+            max_stdout_bytes: int | None = None,
+        ) -> AdbCommandResult:
+            _ = (args, timeout_sec, max_stdout_bytes)
+            return AdbCommandResult(0, self._stdout, b"")
+
+    with pytest.raises(DeviceAccessError, match="did not succeed"):
+        AdbDeviceAdapter(_SoftFailRunner(b"Failed: Wrong pairing code\n")).pair_wireless(
+            "192.168.1.50:37099", "123456"
+        )
+    with pytest.raises(DeviceAccessError, match="failed"):
+        AdbDeviceAdapter(
+            _SoftFailRunner(b"failed to connect to 192.168.1.50:41234\n")
+        ).connect_wireless("192.168.1.50:41234")
+
+    # 4. Pull rejects bad caps, truncated EOF, remote errors, dup skipped path, collisions
+    with pytest.raises(UnsafeArchiveError, match="positive"):
+        AdbDeviceAdapter(_StaticTarRunner(b"")).pull_com_mojang_files(
+            "D1", max_uncompressed_bytes=0
+        )
+
+    valid_tar = _build_tar({"./minecraftWorlds/W1/level.dat": _encode_level_dat()})
+    truncated = valid_tar[:1024]
+    with pytest.raises(UnsafeArchiveError, match="truncated|EOF"):
+        AdbDeviceAdapter(_StaticTarRunner(truncated)).pull_com_mojang_files("D1")
+
+    with pytest.raises(DeviceAccessError, match="Permission denied"):
+        AdbDeviceAdapter(_StaticTarRunner(b"tar: Permission denied\n")).pull_com_mojang_files("D1")
+
+    dup_skipped = _build_tar({"./minecraftpe/options.txt": b"a"})
+    buf_dup = io.BytesIO()
+    with tarfile.open(fileobj=buf_dup, mode="w") as tf:
+        for name in ("./minecraftpe/options.txt", "minecraftpe/options.txt"):
+            info = tarfile.TarInfo(name=name)
+            info.size = 1
+            tf.addfile(info, io.BytesIO(b"x"))
+    assert dup_skipped
+    with pytest.raises(UnsafeArchiveError, match="Duplicate"):
+        AdbDeviceAdapter(_StaticTarRunner(buf_dup.getvalue())).pull_com_mojang_files("D1")
+
+    collision_tar = _build_tar(
+        {
+            "./minecraftWorlds/W1/level.dat": _encode_level_dat(),
+            "./minecraftWorlds/W1/db": b"file",
+            "./minecraftWorlds/W1/db/000001.ldb": b"nested",
+        }
+    )
+    with pytest.raises(UnsafeArchiveError, match="collision"):
+        AdbDeviceAdapter(_StaticTarRunner(collision_tar)).pull_com_mojang_files("D1")
+
+    # 5. Restore rejects ADR-003 skips, staging collisions, symlinks; uses /data/local/tmp
+    device = FakeAdbDevice(
+        serial="S24_COL",
+        games_locked_owner_only=True,
+        files={"minecraftWorlds/W1/level.dat": _encode_level_dat("W1")},
+        staged_games_dirs={f"{REMOTE_FILES_DIR}/games_pre_worldchest_dup_tag": {}},
+    )
+    runner = FakeAdbRunner([device])
+    adapter = AdbDeviceAdapter(runner)
+    with pytest.raises(UnsafeArchiveError, match="Include/Skip"):
+        adapter.restore_worlds_android15_safe(
+            "S24_COL",
+            {
+                "minecraftWorlds/W1/level.dat": _encode_level_dat(),
+                "minecraftWorlds/W1/db/LOCK": b"",
+            },
+            timestamp_tag="ok_tag",
+        )
+    with pytest.raises(DeviceAccessError, match="already exists"):
+        adapter.restore_worlds_android15_safe(
+            "S24_COL",
+            {"minecraftWorlds/W1/level.dat": _encode_level_dat()},
+            timestamp_tag="dup_tag",
+        )
+    assert device.temp_files == {}
+    assert any(
+        "/data/local/tmp/worldchest-restore-dup_tag.tar.gz" in " ".join(cmd)
+        for cmd in runner.command_log
+    )
+
+    sym_dev = FakeAdbDevice(
+        serial="S24_SYM",
+        games_locked_owner_only=True,
+        files={
+            "minecraftWorlds/W1/level.dat": _encode_level_dat("W1"),
+            "minecraftWorlds/W2/level.dat": _encode_level_dat("W2"),
+        },
+        staged_symlinks={"W2/bad"},
+    )
+    sym_runner = FakeAdbRunner([sym_dev])
+    with pytest.raises(DeviceAccessError, match="symlink"):
+        AdbDeviceAdapter(sym_runner).restore_worlds_android15_safe(
+            "S24_SYM",
+            {"minecraftWorlds/W1/level.dat": _encode_level_dat("W1")},
+            timestamp_tag="sym_tag",
+            preserve_unselected=True,
+        )
+    assert sym_dev.temp_files == {}
+
+    # 6. Whitespace preserved in _parse_world_listing
+    from worldchest.adapters.adb import _parse_world_listing
+
+    assert _parse_world_listing(b" World Space \r\n\nNormal\n") == [" World Space ", "Normal"]
+
+
 def test_restore_refuses_to_reuse_existing_staged_backup_tag() -> None:
     device = FakeAdbDevice(
         serial="S24_DUP",
@@ -563,7 +694,9 @@ def test_pull_com_mojang_files_rejects_stream_over_limit() -> None:
 
 
 def test_subprocess_runner_bounded_stdout_kills_oversized_output() -> None:
-    runner = SubprocessAdbRunner("python3")
+    runner = SubprocessAdbRunner(sys.executable)
+    with pytest.raises(UnsafeArchiveError, match="positive"):
+        runner.run(["-c", "print('x')"], max_stdout_bytes=0)
     with pytest.raises(UnsafeArchiveError, match="exceeds maximum"):
         runner.run(["-c", "print('x' * 100000)"], max_stdout_bytes=1000)
     ok = runner.run(["-c", "print('hi')"], max_stdout_bytes=1000)
@@ -575,6 +708,6 @@ def test_subprocess_runner_bounded_missing_binary_and_timeout() -> None:
     with pytest.raises(DeviceAccessError, match="not found"):
         SubprocessAdbRunner("adb-missing-binary-xyz").run(["x"], max_stdout_bytes=10)
     with pytest.raises(DeviceAccessError, match="timed out"):
-        SubprocessAdbRunner("python3").run(
+        SubprocessAdbRunner(sys.executable).run(
             ["-c", "import time; time.sleep(5)"], timeout_sec=0.2, max_stdout_bytes=10
         )

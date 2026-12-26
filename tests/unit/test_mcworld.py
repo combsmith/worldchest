@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import io
+import os
+import stat
 import struct
 import warnings
 import zipfile
@@ -383,7 +385,7 @@ def test_read_mcworld_archive_translates_oserror(tmp_path: Path) -> None:
     archive_path.write_bytes(_build_zip({"level.dat": _encode_level_dat()}))
 
     with (
-        patch.object(Path, "read_bytes", side_effect=OSError("disk error")),
+        patch("worldchest.adapters.mcworld.os.open", side_effect=OSError("disk error")),
         pytest.raises(UnsafeArchiveError, match="Failed to read"),
     ):
         read_mcworld_archive(archive_path)
@@ -430,8 +432,15 @@ def test_export_world_to_mcworld_rejects_symlinks_and_duplicates(tmp_path: Path)
             tmp_path / "dup.mcworld",
         )
     swapped = tmp_path / "swapped.mcworld"
+    orig_is_symlink = Path.is_symlink
+
+    def _swap_on_output(self: Path) -> bool:
+        if self == swapped and list(tmp_path.glob(".worldchest-*.tmp")):
+            return True
+        return orig_is_symlink(self)
+
     with (
-        patch.object(Path, "is_symlink", side_effect=[False, False, True]),
+        patch.object(Path, "is_symlink", autospec=True, side_effect=_swap_on_output),
         pytest.raises(UnsafeArchiveError, match="replace symlink"),
     ):
         export_world_to_mcworld(
@@ -442,15 +451,107 @@ def test_export_world_to_mcworld_rejects_symlinks_and_duplicates(tmp_path: Path)
     assert list(tmp_path.glob(".worldchest-*.tmp")) == []
 
 
-def test_export_refuses_missing_parent_under_symlinked_ancestor(tmp_path: Path) -> None:
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    link = tmp_path / "link"
-    link.symlink_to(outside)
-    with pytest.raises(UnsafeArchiveError, match="symlinked export ancestor"):
-        export_world_to_mcworld(
-            {"minecraftWorlds/WorldA/level.dat": _encode_level_dat()},
-            "WorldA",
-            link / "sub" / "w.mcworld",
-        )
-    assert not (outside / "sub").exists()
+def test_import_mcworld_rejects_extra_unicode_nul_special_mode_ratio_and_collision() -> None:
+    # 0x7075 Unicode Path Extra Field containing NUL byte
+    extra_payload = struct.pack("<BI", 1, 0) + b"level.dat\x00../../evil"
+    extra_block = struct.pack("<HH", 0x7075, len(extra_payload)) + extra_payload
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        info = zipfile.ZipInfo("level.dat")
+        info.extra = extra_block
+        zf.writestr(info, _encode_level_dat())
+    with pytest.raises(UnsafeArchiveError, match="NUL"):
+        import_mcworld_bytes(buf.getvalue())
+
+    # Unix FIFO special mode and slash-less S_IFDIR
+    for mode, match in ((0o010644 << 16, "special"), (0o040755 << 16, "slash-less")):
+        special_buf = io.BytesIO()
+        with zipfile.ZipFile(special_buf, mode="w") as zf:
+            info = zipfile.ZipInfo("level.dat")
+            info.external_attr = mode
+            zf.writestr(info, _encode_level_dat())
+        with pytest.raises(UnsafeArchiveError, match=match):
+            import_mcworld_bytes(special_buf.getvalue())
+
+    # Compression ratio guard (>100:1 on >=1 MiB file)
+    bomb = _build_zip(
+        {"level.dat": _encode_level_dat(), "db/zeros.bin": b"\x00" * (2 * 1024 * 1024)}
+    )
+    with pytest.raises(UnsafeArchiveError, match="compression ratio"):
+        import_mcworld_bytes(bomb)
+
+    # File-vs-directory prefix collision
+    collision = _build_zip(
+        {"level.dat": _encode_level_dat(), "db": b"file", "db/000001.ldb": b"nested"}
+    )
+    with pytest.raises(UnsafeArchiveError, match="collision"):
+        import_mcworld_bytes(collision)
+
+    # Single-file byte cap
+    single_big = _build_zip({"level.dat": _encode_level_dat(), "db/chunk.bin": b"x" * 100})
+    with pytest.raises(UnsafeArchiveError, match="size limit"):
+        import_mcworld_bytes(single_big, max_single_file_bytes=50)
+
+
+def test_export_mcworld_filters_excluded_ancestor_symlinks_and_is_deterministic(
+    tmp_path: Path,
+) -> None:
+    snapshot_files = {
+        "minecraftWorlds/W1/level.dat": _encode_level_dat("Det"),
+        "minecraftWorlds/W1/db/000001.ldb": b"chunk",
+        "minecraftWorlds/W1/db/LOCK": b"",
+        "minecraftWorlds/W1/item.ent": b"ent",
+        "minecraftWorlds/W1/resource_packs/rp1/manifest.json": b"{}",
+    }
+    out1 = tmp_path / "sub1" / "w1.mcworld"
+    out2 = tmp_path / "sub2" / "w1.mcworld"
+    export_world_to_mcworld(snapshot_files, "W1", out1)
+    export_world_to_mcworld(snapshot_files, "W1", out2)
+    assert out1.read_bytes() == out2.read_bytes()
+    if os.name == "posix":
+        assert (out1.parent.stat().st_mode & 0o777) == 0o700
+    reimported = read_mcworld_archive(out1, world_id="W1")
+    assert sorted(reimported) == [
+        "minecraftWorlds/W1/db/000001.ldb",
+        "minecraftWorlds/W1/level.dat",
+    ]
+
+    # Ancestor symlink bypass check
+    real_parent = tmp_path / "real_parent"
+    real_parent.mkdir()
+    sym_parent = tmp_path / "sym_parent"
+    sym_parent.symlink_to(real_parent)
+    with pytest.raises(UnsafeArchiveError, match="symlink"):
+        export_world_to_mcworld(snapshot_files, "W1", sym_parent / "nonexistent" / "out.mcworld")
+
+    # Local/central filename mismatch and archive size cap on read
+    base = bytearray(_build_zip({"level.dat": _encode_level_dat(), "aaaa.txt": b"123"}))
+    idx = base.index(b"aaaa.txt")
+    base[idx : idx + 8] = b"bbbb.txt"
+    with pytest.raises(UnsafeArchiveError, match="mismatch"):
+        import_mcworld_bytes(bytes(base))
+
+    with pytest.raises(UnsafeArchiveError, match="maximum file size"):
+        read_mcworld_archive(out1, max_archive_bytes=10)
+    with pytest.raises(UnsafeArchiveError, match="positive"):
+        read_mcworld_archive(out1, max_archive_bytes=0)
+
+    # chmod failure on non-private newly created dir fails loud on POSIX
+    if os.name == "posix":
+        orig_mkdir = Path.mkdir
+        orig_chmod = os.chmod
+
+        def _non_private_mkdir(
+            self: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False
+        ) -> None:
+            _ = mode
+            non_priv_mode = stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP
+            orig_mkdir(self, mode=non_priv_mode, parents=parents, exist_ok=exist_ok)
+            orig_chmod(self, non_priv_mode)
+
+        with (
+            patch.object(Path, "mkdir", autospec=True, side_effect=_non_private_mkdir),
+            patch("worldchest.adapters.mcworld.os.chmod", side_effect=OSError("EPERM")),
+            pytest.raises(WorldChestError, match="Failed to set private permissions"),
+        ):
+            export_world_to_mcworld(snapshot_files, "W1", tmp_path / "bad_perm" / "w1.mcworld")

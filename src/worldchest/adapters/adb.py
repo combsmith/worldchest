@@ -31,10 +31,13 @@ REMOTE_FILES_DIR = f"/sdcard/Android/data/{MINECRAFT_PACKAGE}/files"
 REMOTE_GAMES_DIR = f"{REMOTE_FILES_DIR}/games"
 REMOTE_COM_MOJANG = f"{REMOTE_GAMES_DIR}/com.mojang"
 REMOTE_WORLDS_DIR = f"{REMOTE_COM_MOJANG}/minecraftWorlds"
+_REMOTE_TMP_DIR = "/data/local/tmp"
 
 _MAX_ENTRIES = 10_000
 _DEFAULT_MAX_TAR_BYTES = 512 * 1024 * 1024
 _TAR_READ_CHUNK_BYTES = 64 * 1024
+_TAR_BLOCK_SIZE = 512
+_TAR_EOF_MIN_BYTES = 1024
 
 _SERIAL_RE = re.compile(r"^[A-Za-z0-9._:\-]{1,128}$")
 _HOST_PORT_RE = re.compile(r"^[A-Za-z0-9.\-]{1,253}:[0-9]{1,5}$")
@@ -42,7 +45,13 @@ _PAIRING_CODE_RE = re.compile(r"^[0-9]{6}$")
 _TIMESTAMP_TAG_RE = re.compile(r"^[A-Za-z0-9._\-]{1,64}$")
 _VERSION_NAME_RE = re.compile(r"versionName=([0-9]+(?:\.[0-9]+){0,4})")
 _ALLOW_BACKUP_RE = re.compile(r"\bALLOW_BACKUP\b")
-_ALLOWED_RESTORE_ROOTS = frozenset({"minecraftWorlds", "Screenshots", "custom_skins"})
+_STAGED_MARKER_PREFIX = "WORLDCHEST_STAGED="
+_CONNECT_FAILURE_MARKERS = (
+    "failed to connect",
+    "cannot connect",
+    "unable to connect",
+    "failed to authenticate",
+)
 _AUTO_BLOCKER_HINT = (
     "Accept the USB Debugging prompt on the phone and disable "
     "Samsung Settings > Security and privacy > Auto Blocker."
@@ -108,6 +117,23 @@ def _validate_timestamp_tag(timestamp_tag: str) -> str:
     return timestamp_tag
 
 
+def _check_path_prefix_collisions(paths: Mapping[str, object] | Sequence[str]) -> None:
+    file_set = set(paths)
+    dir_prefixes: set[str] = set()
+    for rel_path in file_set:
+        parts = rel_path.split("/")
+        for depth in range(1, len(parts)):
+            prefix = "/".join(parts[:depth])
+            if prefix in file_set:
+                raise UnsafeArchiveError(
+                    f"Archive path collision between file '{prefix}' and '{rel_path}'"
+                )
+            dir_prefixes.add(prefix)
+    overlap = sorted(file_set & dir_prefixes)
+    if overlap:
+        raise UnsafeArchiveError(f"Archive path collision involving '{overlap[0]}'")
+
+
 class SubprocessAdbRunner:
     """Production AdbRunner calling the adb binary strictly without shell=True."""
 
@@ -129,6 +155,24 @@ class SubprocessAdbRunner:
             return self._run_captured(cmd, args, timeout_sec)
         return self._run_bounded(cmd, args, timeout_sec, max_stdout_bytes)
 
+    @staticmethod
+    def _drain_bounded_stdout(
+        proc: subprocess.Popen[bytes],
+        max_stdout_bytes: int,
+    ) -> tuple[int, bytes]:
+        stdout = proc.stdout
+        if stdout is None:
+            raise DeviceAccessError("ADB subprocess provided no stdout pipe")
+        chunks: list[bytes] = []
+        total = 0
+        while chunk := stdout.read(_TAR_READ_CHUNK_BYTES):
+            total += len(chunk)
+            if total > max_stdout_bytes:
+                proc.kill()
+                raise UnsafeArchiveError(f"ADB output exceeds maximum of {max_stdout_bytes} bytes")
+            chunks.append(chunk)
+        return proc.wait(), b"".join(chunks)
+
     def _run_bounded(
         self,
         cmd: list[str],
@@ -136,6 +180,8 @@ class SubprocessAdbRunner:
         timeout_sec: float,
         max_stdout_bytes: int,
     ) -> AdbCommandResult:
+        if max_stdout_bytes <= 0:
+            raise UnsafeArchiveError("max_stdout_bytes must be positive")
         try:
             with tempfile.TemporaryFile() as stderr_file:
                 proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=stderr_file)
@@ -147,21 +193,8 @@ class SubprocessAdbRunner:
 
                 timer = threading.Timer(timeout_sec, _expire)
                 timer.start()
-                chunks: list[bytes] = []
-                total = 0
                 try:
-                    stdout = proc.stdout
-                    if stdout is None:
-                        raise DeviceAccessError("ADB subprocess provided no stdout pipe")
-                    while chunk := stdout.read(65_536):
-                        total += len(chunk)
-                        if total > max_stdout_bytes:
-                            proc.kill()
-                            raise UnsafeArchiveError(
-                                f"ADB output exceeds maximum of {max_stdout_bytes} bytes"
-                            )
-                        chunks.append(chunk)
-                    returncode = proc.wait()
+                    returncode, out_bytes = self._drain_bounded_stdout(proc, max_stdout_bytes)
                 finally:
                     timer.cancel()
                     if proc.poll() is None:
@@ -181,10 +214,13 @@ class SubprocessAdbRunner:
             raise DeviceAccessError(
                 f"Failed to execute ADB binary '{self.adb_binary}': {exc}"
             ) from exc
-        return AdbCommandResult(returncode=returncode, stdout=b"".join(chunks), stderr=stderr)
+        return AdbCommandResult(returncode=returncode, stdout=out_bytes, stderr=stderr)
 
     def _run_captured(
-        self, cmd: list[str], args: Sequence[str], timeout_sec: float
+        self,
+        cmd: list[str],
+        args: Sequence[str],
+        timeout_sec: float,
     ) -> AdbCommandResult:
         try:
             completed = subprocess.run(
@@ -225,6 +261,7 @@ class FakeAdbDevice:
     games_locked_owner_only: bool = True
     files: dict[str, bytes] = field(default_factory=dict)
     staged_games_dirs: dict[str, dict[str, bytes]] = field(default_factory=dict)
+    staged_symlinks: set[str] = field(default_factory=set)
     temp_files: dict[str, bytes] = field(default_factory=dict)
     force_stopped: bool = False
     worlds_permission_denied: bool = False
@@ -248,25 +285,24 @@ class FakeAdbRunner:
     ) -> AdbCommandResult:
         """Simulate supported ADB commands against in-memory devices."""
         _ = timeout_sec
-        if max_stdout_bytes is not None:
-            result = self.run(args, timeout_sec=timeout_sec)
-            if len(result.stdout) > max_stdout_bytes:
-                raise UnsafeArchiveError(f"ADB output exceeds maximum of {max_stdout_bytes} bytes")
-            return result
         cmd = tuple(args)
         self.command_log.append(cmd)
 
         if cmd == ("devices", "-l"):
-            return self._handle_devices()
-        if len(cmd) == 3 and cmd[0] == "pair":
+            result = self._handle_devices()
+        elif len(cmd) == 3 and cmd[0] == "pair":
             self.paired_hosts.add(cmd[1])
-            return AdbCommandResult(0, f"Successfully paired to {cmd[1]}\n".encode(), b"")
-        if len(cmd) == 2 and cmd[0] == "connect":
+            result = AdbCommandResult(0, f"Successfully paired to {cmd[1]}\n".encode(), b"")
+        elif len(cmd) == 2 and cmd[0] == "connect":
             self.connected_hosts.add(cmd[1])
-            return AdbCommandResult(0, f"connected to {cmd[1]}\n".encode(), b"")
-        if len(cmd) >= 3 and cmd[0] == "-s":
-            return self._handle_device_command(cmd[1], cmd[2:])
-        return AdbCommandResult(1, b"", f"Unsupported fake adb command: {cmd!r}\n".encode())
+            result = AdbCommandResult(0, f"connected to {cmd[1]}\n".encode(), b"")
+        elif len(cmd) >= 3 and cmd[0] == "-s":
+            result = self._handle_device_command(cmd[1], cmd[2:])
+        else:
+            result = AdbCommandResult(1, b"", f"Unsupported fake adb command: {cmd!r}\n".encode())
+        if max_stdout_bytes is not None and len(result.stdout) > max_stdout_bytes:
+            raise UnsafeArchiveError(f"ADB output exceeds maximum of {max_stdout_bytes} bytes")
+        return result
 
     def _handle_devices(self) -> AdbCommandResult:
         lines = ["List of devices attached"]
@@ -324,9 +360,13 @@ class FakeAdbRunner:
         if command == f"am force-stop {MINECRAFT_PACKAGE}":
             device.force_stopped = True
             return AdbCommandResult(0, b"", b"")
-        if command.startswith("ls -1"):
-            return self._handle_ls_worlds(device)
-        if "&&" in command or command.startswith("tar -xzf"):
+        if command.startswith("ls -1 "):
+            return self._handle_ls_dir(device, command.removeprefix("ls -1 ").strip())
+        if command.startswith("rm -f "):
+            target = shlex.split(command)[2]
+            device.temp_files.pop(target, None)
+            return AdbCommandResult(0, b"", b"")
+        if ";" in command or command.startswith("tar -xzf"):
             return self._handle_shell_pipeline(device, command)
         return AdbCommandResult(1, b"", f"Unsupported shell command: {command}\n".encode())
 
@@ -345,35 +385,51 @@ class FakeAdbRunner:
         )
         return AdbCommandResult(0, output.encode("utf-8"), b"")
 
-    def _handle_ls_worlds(self, device: FakeAdbDevice) -> AdbCommandResult:
+    def _handle_ls_dir(self, device: FakeAdbDevice, quoted_dir: str) -> AdbCommandResult:
         if device.worlds_permission_denied:
             return AdbCommandResult(1, b"", b"ls: Permission denied\n")
-        if device.storage_location != StorageLocation.EXTERNAL:
-            return AdbCommandResult(1, b"", b"ls: No such file or directory\n")
+        target_dir = shlex.split(quoted_dir)[0]
+        if target_dir.endswith("/com.mojang/minecraftWorlds") and target_dir != REMOTE_WORLDS_DIR:
+            staged_root = target_dir.removesuffix("/com.mojang/minecraftWorlds")
+            source_files = device.staged_games_dirs.get(staged_root)
+            if source_files is None:
+                return AdbCommandResult(1, b"", b"ls: No such file or directory\n")
+        else:
+            if device.storage_location != StorageLocation.EXTERNAL:
+                return AdbCommandResult(1, b"", b"ls: No such file or directory\n")
+            source_files = device.files
         world_ids = sorted(
             {
                 parts[1]
-                for rel_path in device.files
+                for rel_path in source_files
                 if (parts := rel_path.split("/"))[0] == "minecraftWorlds" and len(parts) >= 3
             }
         )
-        if not world_ids:
-            return AdbCommandResult(1, b"", b"ls: No such file or directory\n")
-        return AdbCommandResult(0, ("\n".join(world_ids) + "\n").encode("utf-8"), b"")
+        output = ("\n".join(world_ids) + "\n") if world_ids else ""
+        return AdbCommandResult(0, output.encode("utf-8"), b"")
 
     def _handle_shell_pipeline(self, device: FakeAdbDevice, command: str) -> AdbCommandResult:
-        steps = [segment.strip() for segment in command.split("&&")]
-        for step in steps:
+        stdout_parts: list[bytes] = []
+        for raw_step in command.split(" && "):
+            step = raw_step.strip()
             result = self._exec_pipeline_step(device, step)
+            if result.stdout:
+                stdout_parts.append(result.stdout)
             if result.returncode != 0:
-                return result
-        return AdbCommandResult(0, b"", b"")
+                return AdbCommandResult(result.returncode, b"".join(stdout_parts), result.stderr)
+        return AdbCommandResult(0, b"".join(stdout_parts), b"")
 
     def _exec_pipeline_step(self, device: FakeAdbDevice, step: str) -> AdbCommandResult:
-        if step.startswith("if [ -d ") and "; else mv " in step:
+        if step.startswith("if [ -e "):
+            return self._exec_stage_collision_check(device, step)
+        if step.startswith("if [ -d ") and " mv " in step:
             return self._exec_staged_mv(device, step)
-        if step.startswith("if [ -d ") and "cp -a " in step:
+        if step.startswith("if [ -d ") and "cp -R -- " in step:
             return self._exec_preserve_unselected(device, step)
+        if step.startswith("for wid in "):
+            return self._exec_verify_level_dats(device, step)
+        if step.startswith("echo "):
+            return AdbCommandResult(0, (step.removeprefix("echo ").strip() + "\n").encode(), b"")
         tokens = shlex.split(step)
         if not tokens:
             return AdbCommandResult(0, b"", b"")
@@ -386,8 +442,8 @@ class FakeAdbRunner:
         step: str,
     ) -> AdbCommandResult:
         op = tokens[0]
-        if op == "mv" and len(tokens) == 3:
-            return self._move_games_dir(device, tokens[2])
+        if op == "STAGED=0":
+            return AdbCommandResult(0, b"", b"")
         if op == "mkdir":
             if device.games_locked_owner_only:
                 return AdbCommandResult(1, b"", b"mkdir: Permission denied\n")
@@ -398,37 +454,37 @@ class FakeAdbRunner:
             if device.games_locked_owner_only:
                 return AdbCommandResult(1, b"", b"chmod: Permission denied\n")
             return AdbCommandResult(0, b"", b"")
-        if op == "rm" and len(tokens) >= 3:
-            device.temp_files.pop(tokens[-1], None)
-            return AdbCommandResult(0, b"", b"")
         return AdbCommandResult(1, b"", f"Unsupported pipeline step: {step}\n".encode())
 
+    def _exec_stage_collision_check(self, device: FakeAdbDevice, step: str) -> AdbCommandResult:
+        staged_raw = step.removeprefix("if [ -e ").split(" ]; then ", 1)[0]
+        staged_path = shlex.split(staged_raw)[0]
+        if staged_path in device.staged_games_dirs:
+            return AdbCommandResult(1, b"", b"Staged backup already exists\n")
+        return AdbCommandResult(0, b"", b"")
+
     def _exec_staged_mv(self, device: FakeAdbDevice, step: str) -> AdbCommandResult:
-        mv_part = step.split("; else ", 1)[1].removesuffix("; fi; fi").strip()
-        mv_tokens = shlex.split(mv_part)
+        mv_part = step.split("; then ", 1)[1].split("; fi", 1)[0]
+        mv_tokens = shlex.split(mv_part.split(";")[0].split("||")[0])
         if len(mv_tokens) != 3 or mv_tokens[0] != "mv":
             return AdbCommandResult(1, b"", f"Invalid staged mv step: {step}\n".encode())
-        if mv_tokens[2] in device.staged_games_dirs:
-            return AdbCommandResult(1, b"", b"staged backup already exists\n")
+        staged_dest = mv_tokens[2]
         if device.files or device.games_locked_owner_only:
-            return self._move_games_dir(device, mv_tokens[2])
-        return AdbCommandResult(0, b"", b"")
-
-    def _move_games_dir(self, device: FakeAdbDevice, destination: str) -> AdbCommandResult:
-        device.staged_games_dirs[destination] = dict(device.files)
-        device.files.clear()
-        device.games_locked_owner_only = False
-        return AdbCommandResult(0, b"", b"")
+            device.staged_games_dirs[staged_dest] = dict(device.files)
+            device.files.clear()
+            device.games_locked_owner_only = False
+            return AdbCommandResult(0, f"{_STAGED_MARKER_PREFIX}1\n".encode(), b"")
+        return AdbCommandResult(0, f"{_STAGED_MARKER_PREFIX}0\n".encode(), b"")
 
     def _exec_preserve_unselected(self, device: FakeAdbDevice, step: str) -> AdbCommandResult:
-        prefix = "if [ -d "
-        rest = step.removeprefix(prefix)
-        staged_worlds_raw = rest.split(" ]; then ", 1)[0]
-        staged_worlds = shlex.split(staged_worlds_raw)[0]
+        staged_raw = step.removeprefix("if [ -d ").split(" ]; then ", 1)[0]
+        staged_worlds = shlex.split(staged_raw)[0]
         staged_root = staged_worlds.removesuffix("/com.mojang/minecraftWorlds")
         staged_files = device.staged_games_dirs.get(staged_root)
         if not staged_files:
             return AdbCommandResult(0, b"", b"")
+        if device.staged_symlinks:
+            return AdbCommandResult(1, b"", b"Refusing symlink in staged world\n")
         selected_ids = {
             parts[1]
             for rel_path in device.files
@@ -438,6 +494,13 @@ class FakeAdbRunner:
             parts = rel_path.split("/")
             if parts[0] == "minecraftWorlds" and len(parts) >= 3 and parts[1] not in selected_ids:
                 device.files[rel_path] = payload
+        return AdbCommandResult(0, b"", b"")
+
+    def _exec_verify_level_dats(self, device: FakeAdbDevice, step: str) -> AdbCommandResult:
+        world_list_str = step.removeprefix("for wid in ").split("; do ", 1)[0]
+        for world_id in shlex.split(world_list_str):
+            if f"minecraftWorlds/{world_id}/level.dat" not in device.files:
+                return AdbCommandResult(1, b"", f"Missing level.dat for {world_id}\n".encode())
         return AdbCommandResult(0, b"", b"")
 
     def _extract_remote_tar(self, device: FakeAdbDevice, remote_tar: str) -> AdbCommandResult:
@@ -471,7 +534,24 @@ def _parse_dumpsys(text: str) -> tuple[bool, BedrockVersion | None, bool | None]
 
 def _parse_world_listing(stdout: bytes) -> list[str]:
     text = stdout.decode("utf-8", errors="replace")
-    return [line.strip() for line in text.splitlines() if line.strip()]
+    return [cleaned for line in text.splitlines() if (cleaned := line.rstrip("\r\n"))]
+
+
+def _parse_staged_marker(stdout: bytes) -> bool:
+    for line in stdout.decode("utf-8", errors="replace").splitlines():
+        if line.strip() == f"{_STAGED_MARKER_PREFIX}1":
+            return True
+    return False
+
+
+def _verify_clean_tar_eof(raw: bytes, offset: int) -> None:
+    if len(raw) < _TAR_EOF_MIN_BYTES or len(raw) % _TAR_BLOCK_SIZE != 0:
+        raise UnsafeArchiveError("ADB tar stream is truncated or misaligned")
+    tail = raw[offset:]
+    if len(tail) < _TAR_EOF_MIN_BYTES or any(tail):
+        raise UnsafeArchiveError(
+            "ADB tar stream ended with unexpected trailing data or missing EOF blocks"
+        )
 
 
 def _read_tar_member(
@@ -514,16 +594,16 @@ def _build_restore_tar_gz(files: Mapping[str, bytes]) -> tuple[bytes, set[str]]:
     for rel_path, payload in sorted(files.items()):
         safe_rel = validate_safe_relative_path(rel_path)
         parts = safe_rel.split("/")
-        if parts[0] not in _ALLOWED_RESTORE_ROOTS:
+        if parts[0] == "minecraftWorlds" and len(parts) < 3:
+            raise UnsafeArchiveError(f"Invalid world file path: {safe_rel!r}")
+        if not classify_com_mojang_path(safe_rel, include_media=True).included:
             raise UnsafeArchiveError(
-                f"Disallowed top-level prefix for Android restore: {safe_rel!r}"
+                f"Disallowed restore path per Include/Skip rules: {safe_rel!r}"
             )
         if safe_rel in validated:
             raise UnsafeArchiveError(f"Duplicate normalized restore path: {safe_rel!r}")
         validated[safe_rel] = payload
         if parts[0] == "minecraftWorlds":
-            if len(parts) < 3:
-                raise UnsafeArchiveError(f"Invalid world file path: {safe_rel!r}")
             world_ids.add(parts[1])
             if len(parts) == 3 and parts[2] == "level.dat":
                 world_level_dats.add(parts[1])
@@ -535,6 +615,7 @@ def _build_restore_tar_gz(files: Mapping[str, bytes]) -> tuple[bytes, set[str]]:
         raise WorldChestError(
             f"Restore payload missing level.dat for world(s): {', '.join(missing_level)}"
         )
+    _check_path_prefix_collisions(validated)
 
     buf = BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tf:
@@ -545,6 +626,91 @@ def _build_restore_tar_gz(files: Mapping[str, bytes]) -> tuple[bytes, set[str]]:
             info.mode = 0o664
             tf.addfile(info, BytesIO(payload))
     return buf.getvalue(), world_ids
+
+
+def _build_stage_script(
+    *,
+    staged_path: str,
+    remote_tar: str,
+    expected_world_ids: set[str],
+    preserve_unselected: bool,
+) -> str:
+    q_games = shlex.quote(REMOTE_GAMES_DIR)
+    q_staged = shlex.quote(staged_path)
+    q_com_mojang = shlex.quote(REMOTE_COM_MOJANG)
+    q_worlds = shlex.quote(REMOTE_WORLDS_DIR)
+    q_tar = shlex.quote(remote_tar)
+    preserve_step = ""
+    if preserve_unselected:
+        q_staged_worlds = shlex.quote(f"{staged_path}/com.mojang/minecraftWorlds")
+        preserve_step = (
+            f" && if [ -d {q_staged_worlds} ]; then for d in {q_staged_worlds}/*; do"
+            ' if [ -L "$d" ]; then echo "Refusing symlink in staged world" >&2; exit 1; fi;'
+            ' if [ -d "$d" ]; then'
+            ' if find "$d" -type l | grep -q .; then'
+            ' echo "Refusing nested symlink in staged world" >&2; exit 1; fi;'
+            " wid=${d##*/};"
+            f' if [ ! -e {q_worlds}/"$wid" ]; then cp -R -- "$d" {q_worlds}/"$wid" || exit 1; fi;'
+            " fi; done; fi"
+        )
+    quoted_expected = " ".join(shlex.quote(wid) for wid in sorted(expected_world_ids))
+    verify_step = (
+        f' && for wid in {quoted_expected}; do [ -f {q_worlds}/"$wid"/level.dat ] || exit 1; done'
+    )
+    return (
+        f'if [ -e {q_staged} ]; then echo "Staged backup already exists" >&2; exit 1; fi'
+        f" && if [ -d {q_games} ]; then mv {q_games} {q_staged} || exit 1;"
+        f" echo {_STAGED_MARKER_PREFIX}1; else echo {_STAGED_MARKER_PREFIX}0; fi"
+        f" && mkdir -p {q_worlds}"
+        f" && tar -xzf {q_tar} -C {q_com_mojang}"
+        f"{preserve_step}"
+        f"{verify_step}"
+        f" && chmod -R g+rwX {q_games}"
+    )
+
+
+def _extract_tar_entries(
+    raw: bytes,
+    *,
+    include_media: bool,
+    max_uncompressed_bytes: int,
+) -> dict[str, bytes]:
+    if max_uncompressed_bytes <= 0:
+        raise UnsafeArchiveError("max_uncompressed_bytes must be positive")
+    try:
+        with tarfile.open(fileobj=BytesIO(raw), mode="r:") as tf:
+            remaining = max_uncompressed_bytes
+            collected: dict[str, bytes] = {}
+            seen_paths: set[str] = set()
+            entry_count = 0
+            for member in tf:
+                entry_count += 1
+                if entry_count > _MAX_ENTRIES:
+                    raise UnsafeArchiveError(
+                        f"ADB tar stream exceeds maximum entry limit ({_MAX_ENTRIES})"
+                    )
+                if member.isdir():
+                    stripped = member.name.rstrip("/")
+                    if stripped and stripped != ".":
+                        validate_safe_relative_path(stripped)
+                    continue
+                _validate_tar_member(member)
+                safe_rel = validate_safe_relative_path(member.name)
+                if safe_rel in seen_paths:
+                    raise UnsafeArchiveError(f"Duplicate tar entry path: {safe_rel!r}")
+                seen_paths.add(safe_rel)
+                payload = _read_tar_member(tf, member, remaining_bytes=remaining)
+                remaining -= len(payload)
+                if classify_com_mojang_path(safe_rel, include_media=include_media).included:
+                    collected[safe_rel] = payload
+            _verify_clean_tar_eof(raw, tf.offset)
+            _check_path_prefix_collisions(sorted(seen_paths))
+            return dict(sorted(collected.items()))
+    except (tarfile.TarError, EOFError, OSError) as exc:
+        preview = raw[:200].decode("utf-8", errors="replace").strip()
+        if any(hint in preview.lower() for hint in ("permission denied", "no such file", "tar:")):
+            raise DeviceAccessError(f"Remote ADB tar command failed: {preview}") from exc
+        raise UnsafeArchiveError(f"Invalid tar stream from ADB exec-out: {exc}") from exc
 
 
 class AdbDeviceAdapter:
@@ -560,10 +726,7 @@ class AdbDeviceAdapter:
         context: str,
         max_stdout_bytes: int | None = None,
     ) -> AdbCommandResult:
-        if max_stdout_bytes is None:
-            result = self._runner.run(args)
-        else:
-            result = self._runner.run(args, max_stdout_bytes=max_stdout_bytes)
+        result = self._runner.run(args, max_stdout_bytes=max_stdout_bytes)
         if result.returncode != 0:
             stderr = result.stderr.decode("utf-8", errors="replace").strip()
             raise DeviceAccessError(f"{context} failed (exit {result.returncode}): {stderr}")
@@ -590,7 +753,12 @@ class AdbDeviceAdapter:
             ["pair", valid_hp, valid_code],
             context=f"Pairing wireless ADB device {valid_hp}",
         )
-        return result.stdout.decode("utf-8", errors="replace").strip()
+        output = result.stdout.decode("utf-8", errors="replace").strip()
+        if "successfully paired" not in output.lower():
+            raise DeviceAccessError(
+                f"Pairing wireless ADB device {valid_hp} did not succeed: {output}"
+            )
+        return output
 
     def connect_wireless(self, host_port: str) -> str:
         """Connect to a paired Android device over wireless debugging."""
@@ -599,7 +767,13 @@ class AdbDeviceAdapter:
             ["connect", valid_hp],
             context=f"Connecting wireless ADB device {valid_hp}",
         )
-        return result.stdout.decode("utf-8", errors="replace").strip()
+        output = result.stdout.decode("utf-8", errors="replace").strip()
+        lowered = output.lower()
+        if any(marker in lowered for marker in _CONNECT_FAILURE_MARKERS) or (
+            "connected to" not in lowered
+        ):
+            raise DeviceAccessError(f"Connecting wireless ADB device {valid_hp} failed: {output}")
+        return output
 
     def _getprop(self, serial: str, prop: str) -> str | None:
         result = self._runner.run(["-s", serial, "shell", f"getprop {prop}"])
@@ -625,16 +799,13 @@ class AdbDeviceAdapter:
             warnings.append(_STORAGE_MODE_HINT)
             return StorageLocation.APPLICATION, False, 0
         world_names = _parse_world_listing(ls_res.stdout)
-        if not world_names:
-            warnings.append(_STORAGE_MODE_HINT)
-            return StorageLocation.APPLICATION, False, 0
         return StorageLocation.EXTERNAL, True, len(world_names)
 
     def diagnose_device(self, serial: str) -> DeviceDiagnosis:
         """Inspect device authorization, Minecraft version, and storage location read-only."""
         valid_serial = _validate_serial(serial)
         state = dict(self.list_device_serials()).get(valid_serial, "unknown")
-        if state in {"unauthorized", "offline"}:
+        if state != "device":
             return DeviceDiagnosis(
                 serial=valid_serial,
                 state=state,
@@ -702,36 +873,46 @@ class AdbDeviceAdapter:
     ) -> dict[str, bytes]:
         """Stream com.mojang via exec-out tar, validate safety strictly, and filter files."""
         valid_serial = _validate_serial(serial)
+        if max_uncompressed_bytes <= 0:
+            raise UnsafeArchiveError("max_uncompressed_bytes must be positive")
         exec_cmd = f"cd {shlex.quote(REMOTE_COM_MOJANG)} && tar -cf - ."
         result = self._run_checked(
             ["-s", valid_serial, "exec-out", exec_cmd],
             context=f"Pulling Minecraft worlds from {valid_serial}",
             max_stdout_bytes=max_uncompressed_bytes,
         )
-        try:
-            with tarfile.open(fileobj=BytesIO(result.stdout), mode="r:*") as tf:
-                remaining = max_uncompressed_bytes
-                collected: dict[str, bytes] = {}
-                entry_count = 0
-                for member in tf:
-                    entry_count += 1
-                    if entry_count > _MAX_ENTRIES:
-                        raise UnsafeArchiveError(
-                            f"ADB tar stream exceeds maximum entry limit ({_MAX_ENTRIES})"
-                        )
-                    if member.isdir():
-                        continue
-                    _validate_tar_member(member)
-                    safe_rel = validate_safe_relative_path(member.name)
-                    if safe_rel in collected:
-                        raise UnsafeArchiveError(f"Duplicate tar entry path: {safe_rel!r}")
-                    payload = _read_tar_member(tf, member, remaining_bytes=remaining)
-                    remaining -= len(payload)
-                    if classify_com_mojang_path(safe_rel, include_media=include_media).included:
-                        collected[safe_rel] = payload
-                return dict(sorted(collected.items()))
-        except (tarfile.TarError, EOFError, OSError) as exc:
-            raise UnsafeArchiveError(f"Invalid tar stream from ADB exec-out: {exc}") from exc
+        return _extract_tar_entries(
+            result.stdout,
+            include_media=include_media,
+            max_uncompressed_bytes=max_uncompressed_bytes,
+        )
+
+    def _verify_remote_restored_worlds(
+        self,
+        valid_serial: str,
+        *,
+        expected_world_ids: set[str],
+        staged_path: str | None,
+        preserve_unselected: bool,
+    ) -> None:
+        q_worlds = shlex.quote(REMOTE_WORLDS_DIR)
+        ls_res = self._run_checked(
+            ["-s", valid_serial, "shell", f"ls -1 {q_worlds}"],
+            context=f"Verifying restored worlds on {valid_serial} (backup at {staged_path})",
+        )
+        restored_ids = set(_parse_world_listing(ls_res.stdout))
+        required_ids = set(expected_world_ids)
+        if preserve_unselected and staged_path is not None:
+            q_staged_worlds = shlex.quote(f"{staged_path}/com.mojang/minecraftWorlds")
+            staged_res = self._runner.run(["-s", valid_serial, "shell", f"ls -1 {q_staged_worlds}"])
+            if staged_res.returncode == 0:
+                required_ids.update(_parse_world_listing(staged_res.stdout))
+        if restored_ids != required_ids:
+            raise DeviceAccessError(
+                f"Restore verification mismatch on {valid_serial}: "
+                f"expected {sorted(required_ids)}, found {sorted(restored_ids)} "
+                f"(previous games staged at {staged_path})"
+            )
 
     def restore_worlds_android15_safe(
         self,
@@ -740,78 +921,55 @@ class AdbDeviceAdapter:
         *,
         timestamp_tag: str,
         preserve_unselected: bool = False,
-    ) -> str:
+    ) -> str | None:
         """Restore worlds using the Android 14/15 fuse-bpf ext_data_rw staging dance."""
         valid_serial = _validate_serial(serial)
         valid_tag = _validate_timestamp_tag(timestamp_tag)
         tar_bytes, expected_world_ids = _build_restore_tar_gz(files)
 
-        remote_tar = f"/sdcard/Download/worldchest-restore-{valid_tag}.tar.gz"
+        remote_tar = f"{_REMOTE_TMP_DIR}/worldchest-restore-{valid_tag}.tar.gz"
+        q_tar = shlex.quote(remote_tar)
         staged_path = f"{REMOTE_FILES_DIR}/games_pre_worldchest_{valid_tag}"
 
         fd, local_tmp_name = tempfile.mkstemp(prefix="worldchest-restore-", suffix=".tar.gz")
         local_tmp = Path(local_tmp_name)
+        pushed = False
         try:
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(tar_bytes)
+            try:
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(tar_bytes)
+                pushed = True
+                self._run_checked(
+                    ["-s", valid_serial, "push", str(local_tmp), remote_tar],
+                    context=f"Pushing restore archive to {valid_serial}",
+                )
+            finally:
+                with contextlib.suppress(OSError):
+                    local_tmp.unlink()
+
             self._run_checked(
-                ["-s", valid_serial, "push", str(local_tmp), remote_tar],
-                context=f"Pushing restore archive to {valid_serial}",
+                ["-s", valid_serial, "shell", f"am force-stop {MINECRAFT_PACKAGE}"],
+                context=f"Stopping Minecraft on {valid_serial}",
             )
+            stage_script = _build_stage_script(
+                staged_path=staged_path,
+                remote_tar=remote_tar,
+                expected_world_ids=expected_world_ids,
+                preserve_unselected=preserve_unselected,
+            )
+            stage_res = self._run_checked(
+                ["-s", valid_serial, "shell", stage_script],
+                context=f"Staging and restoring worlds on {valid_serial} (backup at {staged_path})",
+            )
+            actual_staged = staged_path if _parse_staged_marker(stage_res.stdout) else None
+            self._verify_remote_restored_worlds(
+                valid_serial,
+                expected_world_ids=expected_world_ids,
+                staged_path=actual_staged,
+                preserve_unselected=preserve_unselected,
+            )
+            return actual_staged
         finally:
-            with contextlib.suppress(OSError):
-                local_tmp.unlink()
-
-        self._run_checked(
-            ["-s", valid_serial, "shell", f"am force-stop {MINECRAFT_PACKAGE}"],
-            context=f"Stopping Minecraft on {valid_serial}",
-        )
-        q_games = shlex.quote(REMOTE_GAMES_DIR)
-        q_staged = shlex.quote(staged_path)
-        q_com_mojang = shlex.quote(REMOTE_COM_MOJANG)
-        q_worlds = shlex.quote(REMOTE_WORLDS_DIR)
-        q_tar = shlex.quote(remote_tar)
-        preserve_step = ""
-        if preserve_unselected:
-            q_staged_worlds = shlex.quote(f"{staged_path}/com.mojang/minecraftWorlds")
-            preserve_step = (
-                f" && if [ -d {q_staged_worlds} ]; then for d in {q_staged_worlds}/*; do"
-                ' if [ -d "$d" ]; then if [ ! -L "$d" ]; then'
-                ' wid=$(basename "$d");'
-                f' if [ ! -e {q_worlds}/"$wid" ]; then cp -a "$d" {q_worlds}/"$wid"'
-                " || exit 1; fi;"
-                " fi; fi; done; fi"
-            )
-        stage_script = (
-            f"if [ -d {q_games} ]; then if [ -e {q_staged} ]; then false;"
-            f" else mv {q_games} {q_staged}; fi; fi"
-            f" && mkdir -p {q_worlds}"
-            f" && tar -xzf {q_tar} -C {q_com_mojang}"
-            f"{preserve_step}"
-            f" && chmod -R g+rwX {q_games}"
-            f" && rm -f {q_tar}"
-        )
-        self._run_checked(
-            ["-s", valid_serial, "shell", stage_script],
-            context=f"Staging and restoring worlds on {valid_serial} (backup at {staged_path})",
-        )
-
-        ls_res = self._run_checked(
-            ["-s", valid_serial, "shell", f"ls -1 {q_worlds}"],
-            context=f"Verifying restored worlds on {valid_serial} (backup at {staged_path})",
-        )
-        restored_ids = set(_parse_world_listing(ls_res.stdout))
-        mismatch = (
-            not expected_world_ids.issubset(restored_ids)
-            if preserve_unselected
-            else (
-                restored_ids != expected_world_ids or len(restored_ids) != len(expected_world_ids)
-            )
-        )
-        if mismatch:
-            raise DeviceAccessError(
-                f"Restore verification mismatch on {valid_serial}: "
-                f"expected {sorted(expected_world_ids)}, found {sorted(restored_ids)} "
-                f"(previous games staged at {staged_path})"
-            )
-        return staged_path
+            if pushed:
+                with contextlib.suppress(Exception):
+                    self._runner.run(["-s", valid_serial, "shell", f"rm -f {q_tar}"])

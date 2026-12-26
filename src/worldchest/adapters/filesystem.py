@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import re
 import shutil
+import stat
+import sys
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from worldchest.domain.filter import classify_com_mojang_path, validate_safe_relative_path
@@ -22,12 +25,102 @@ from worldchest.domain.nbt import extract_world_metadata
 _TIMESTAMP_TAG_RE = re.compile(r"^[A-Za-z0-9._\-]{1,64}$")
 _WORLDS_DIR_NAME = "minecraftWorlds"
 _WORLDS_PREFIX = f"{_WORLDS_DIR_NAME}/"
+_MACOS_ALIAS_NAMES = frozenset({"var", "tmp", "etc"})
+
+
+def _raise_walk_error(exc: OSError) -> None:
+    raise DeviceAccessError(f"Failed walking directory: {exc}") from exc
 
 
 def _validate_timestamp_tag(timestamp_tag: str) -> str:
     if not _TIMESTAMP_TAG_RE.match(timestamp_tag):
         raise UnsafeArchiveError(f"Invalid timestamp tag: {timestamp_tag!r}")
     return timestamp_tag
+
+
+def _is_macos_system_alias(path: Path) -> bool:
+    if sys.platform != "darwin" or path.parent != Path("/") or path.name not in _MACOS_ALIAS_NAMES:
+        return False
+    return path.is_symlink() and os.readlink(path) == f"private/{path.name}"
+
+
+def _check_no_symlink_ancestors(path: Path) -> None:
+    for candidate in (path, *path.parents):
+        if _is_macos_system_alias(candidate):
+            continue
+        if candidate.is_symlink():
+            raise UnsafeArchiveError(f"Refusing symlink path or ancestor: {candidate}")
+
+
+def _check_relative_components_no_symlink(target: Path, base_dir: Path) -> None:
+    try:
+        rel = target.relative_to(base_dir)
+    except ValueError as exc:
+        raise UnsafeArchiveError(f"Refusing to write outside target root: {target}") from exc
+    current = base_dir
+    if current.is_symlink():
+        raise UnsafeArchiveError(f"Refusing symlinked directory: {current}")
+    for part in rel.parts:
+        current = current / part
+        if current.is_symlink():
+            raise UnsafeArchiveError(f"Refusing symlink component inside target: {current}")
+
+
+def _chmod_private_checked(directory: Path) -> None:
+    try:
+        os.chmod(directory, 0o700)
+    except OSError as exc:
+        if os.name == "posix" and (directory.stat().st_mode & 0o077) != 0:
+            raise WorldChestError(
+                f"Failed to set private permissions (0700) on directory {directory}: {exc}"
+            ) from exc
+
+
+def _ensure_private_dir_chain(target_dir: Path, base_dir: Path) -> None:
+    _check_relative_components_no_symlink(target_dir, base_dir)
+    rel = target_dir.relative_to(base_dir)
+    current = base_dir
+    for part in rel.parts:
+        current = current / part
+        if not current.exists():
+            current.mkdir(mode=0o700)
+        _chmod_private_checked(current)
+
+
+def _open_regular_nofollow(path: Path) -> int:
+    try:
+        st = os.lstat(path)
+    except OSError as exc:
+        raise DeviceAccessError(f"Failed to inspect file '{path}': {exc}") from exc
+    if stat.S_ISLNK(st.st_mode):
+        raise UnsafeArchiveError(f"Refusing symlink file: {path}")
+    if not stat.S_ISREG(st.st_mode):
+        raise UnsafeArchiveError(f"Refusing non-regular file (FIFO/device/socket): {path}")
+
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise UnsafeArchiveError(f"Refusing symlink file: {path}") from exc
+        raise DeviceAccessError(f"Failed to read file '{path}': {exc}") from exc
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise UnsafeArchiveError(f"Refusing non-regular file (FIFO/device/socket): {path}")
+    return fd
+
+
+def _read_regular_file_nofollow(path: Path) -> bytes:
+    fd = _open_regular_nofollow(path)
+    try:
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            return handle.read()
+    except OSError as exc:
+        raise DeviceAccessError(f"Failed to read file '{path}': {exc}") from exc
+    finally:
+        if fd >= 0:
+            os.close(fd)
 
 
 def _check_symlink(entry_path: Path, resolved_root: Path) -> bool:
@@ -39,32 +132,42 @@ def _check_symlink(entry_path: Path, resolved_root: Path) -> bool:
     return True
 
 
-def _nearest_existing(path: Path) -> Path:
-    current = path
-    while not current.exists() and current != current.parent:
-        current = current.parent
-    return current
+def _check_path_prefix_collisions(paths: Mapping[str, object] | Sequence[str]) -> None:
+    file_set = set(paths)
+    dir_prefixes: set[str] = set()
+    for rel_path in file_set:
+        parts = rel_path.split("/")
+        for depth in range(1, len(parts)):
+            prefix = "/".join(parts[:depth])
+            if prefix in file_set:
+                raise UnsafeArchiveError(f"Path collision between file '{prefix}' and '{rel_path}'")
+            dir_prefixes.add(prefix)
+    overlap = sorted(file_set & dir_prefixes)
+    if overlap:
+        raise UnsafeArchiveError(f"Path collision involving '{overlap[0]}'")
 
 
-def _write_file_atomic(dest: Path, data: bytes | Path, base_resolved: Path) -> None:
-    parent = dest.parent
-    if dest.is_symlink() or parent.is_symlink():
-        raise UnsafeArchiveError(f"Refusing symlink target or parent: {dest}")
-    if not _nearest_existing(parent).resolve(strict=False).is_relative_to(base_resolved):
-        raise UnsafeArchiveError(f"Refusing to write outside target root: {dest}")
-    parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with contextlib.suppress(OSError):
-        os.chmod(parent, 0o700)
+def _write_file_atomic(
+    dest: Path,
+    data: bytes | Path,
+    base_resolved: Path,
+    *,
+    base_dir: Path | None = None,
+) -> None:
+    anchor = base_dir if base_dir is not None else base_resolved
+    _check_relative_components_no_symlink(dest, anchor)
     if not dest.resolve(strict=False).is_relative_to(base_resolved):
         raise UnsafeArchiveError(f"Refusing to write outside target root: {dest}")
+    _ensure_private_dir_chain(dest.parent, anchor)
 
-    fd, tmp_name = tempfile.mkstemp(dir=parent, prefix=".worldchest-", suffix=".tmp")
+    fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=".worldchest-", suffix=".tmp")
     tmp_path = Path(tmp_name)
     try:
         with os.fdopen(fd, "wb") as handle:
             if isinstance(data, Path):
-                with data.open("rb") as source:
-                    shutil.copyfileobj(source, handle)
+                src_fd = _open_regular_nofollow(data)
+                with os.fdopen(src_fd, "rb") as src_handle:
+                    shutil.copyfileobj(src_handle, handle)
             else:
                 handle.write(data)
         if dest.is_symlink():
@@ -82,13 +185,17 @@ def _collect_validated_world_ids(files: Mapping[str, bytes]) -> tuple[dict[str, 
     world_level_dats: set[str] = set()
     for rel_path, payload in sorted(files.items()):
         safe_rel = validate_safe_relative_path(rel_path)
+        if safe_rel.startswith(_WORLDS_PREFIX) and len(safe_rel.split("/")) < 3:
+            raise UnsafeArchiveError(f"Invalid world file path: {safe_rel!r}")
+        if not classify_com_mojang_path(safe_rel, include_media=True).included:
+            raise UnsafeArchiveError(
+                f"Disallowed restore path per Include/Skip rules: {safe_rel!r}"
+            )
         if safe_rel in validated:
             raise UnsafeArchiveError(f"Duplicate normalized restore path: {safe_rel!r}")
         validated[safe_rel] = payload
         if safe_rel.startswith(_WORLDS_PREFIX):
             parts = safe_rel.split("/")
-            if len(parts) < 3:
-                raise UnsafeArchiveError(f"Invalid world file path: {safe_rel!r}")
             world_id = parts[1]
             world_ids.add(world_id)
             if len(parts) == 3 and parts[2] == "level.dat":
@@ -101,69 +208,63 @@ def _collect_validated_world_ids(files: Mapping[str, bytes]) -> tuple[dict[str, 
         raise WorldChestError(
             f"Restore payload missing level.dat for world(s): {', '.join(missing_level)}"
         )
+    _check_path_prefix_collisions(validated)
     return validated, world_ids
 
 
-def _has_existing_worlds(target_dir: Path) -> bool:
-    if os.path.islink(target_dir):
-        raise UnsafeArchiveError(f"Refusing symlinked worlds directory: {target_dir}")
-    return target_dir.is_dir() and any(target_dir.iterdir())
-
-
-def _promote_staged_tree(
-    target_dir: Path,
-    new_tree: Path,
-    *,
-    had_existing: bool,
-    staged_path: Path,
+def _copy_unselected_world_tree(
+    entry: Path,
+    dest_world_dir: Path,
+    tmp_stage: Path,
+    tmp_stage_resolved: Path,
 ) -> None:
-    """Rotate the current worlds tree aside and promote the fully built replacement."""
-    if had_existing:
-        shutil.move(str(target_dir), str(staged_path))
-    elif target_dir.is_dir():
-        target_dir.rmdir()
-    try:
-        os.replace(new_tree, target_dir)
-    except BaseException:
-        if had_existing and not target_dir.exists():
-            with contextlib.suppress(OSError):
-                shutil.move(str(staged_path), str(target_dir))
-        raise
-
-
-def _copy_world_tree(entry: Path, dest_root: Path, base_resolved: Path) -> None:
-    def _walk_error(exc: OSError) -> None:
-        raise DeviceAccessError(f"Failed to read directory '{exc.filename}': {exc}") from exc
-
-    for dirpath, dirnames, filenames in os.walk(entry, followlinks=False, onerror=_walk_error):
+    _ensure_private_dir_chain(dest_world_dir, tmp_stage)
+    for dirpath, dirnames, filenames in os.walk(
+        entry, followlinks=False, onerror=_raise_walk_error
+    ):
         current = Path(dirpath)
-        for child in sorted(dirnames) + sorted(filenames):
-            if (current / child).is_symlink():
-                raise UnsafeArchiveError(f"Refusing symlink inside world: {current / child}")
+        rel_dir = current.relative_to(entry)
+        _ensure_private_dir_chain(dest_world_dir / rel_dir, tmp_stage)
+        for dirname in sorted(dirnames):
+            child_dir = current / dirname
+            if child_dir.is_symlink():
+                raise UnsafeArchiveError(f"Refusing symlink inside unselected world: {child_dir}")
         for filename in sorted(filenames):
             source_file = current / filename
-            dest_file = dest_root / entry.name / source_file.relative_to(entry)
-            try:
-                _write_file_atomic(dest_file, source_file, base_resolved)
-            except OSError as exc:
-                raise DeviceAccessError(f"Failed to preserve file '{source_file}': {exc}") from exc
+            dest_file = dest_world_dir / rel_dir / filename
+            _write_file_atomic(
+                dest_file,
+                source_file,
+                tmp_stage_resolved,
+                base_dir=tmp_stage,
+            )
 
 
-def _restore_unselected_worlds(
-    source_root: Path,
-    dest_root: Path,
+def _stage_unselected_worlds(
+    existing_worlds_dir: Path,
+    tmp_worlds_dir: Path,
     selected_world_ids: set[str],
-    base_resolved: Path,
+    tmp_stage: Path,
+    tmp_stage_resolved: Path,
 ) -> set[str]:
+    if not existing_worlds_dir.exists():
+        return set()
+    if existing_worlds_dir.is_symlink():
+        raise UnsafeArchiveError(f"Refusing symlinked worlds directory: {existing_worlds_dir}")
     preserved_ids: set[str] = set()
-    for entry in sorted(source_root.iterdir()):
+    for entry in sorted(existing_worlds_dir.iterdir()):
         if entry.name in selected_world_ids:
             continue
         if entry.is_symlink():
-            raise UnsafeArchiveError(f"Refusing symlinked world directory: {entry}")
+            raise UnsafeArchiveError(f"Refusing symlinked unselected world directory: {entry}")
         if not entry.is_dir():
             continue
-        _copy_world_tree(entry, dest_root, base_resolved)
+        _copy_unselected_world_tree(
+            entry,
+            tmp_worlds_dir / entry.name,
+            tmp_stage,
+            tmp_stage_resolved,
+        )
         preserved_ids.add(entry.name)
     return preserved_ids
 
@@ -186,38 +287,49 @@ def _verify_restored_worlds(
             )
 
 
-def _build_and_promote(
-    worlds_root: Path,
-    validated: Mapping[str, bytes],
-    world_ids: set[str],
+def _promote_staged_restore(
+    base_dir: Path,
+    tmp_stage: Path,
     *,
-    had_existing: bool,
-    staged_path: Path,
-    preserve_unselected: bool,
-) -> set[str]:
-    """Build and verify the full replacement tree in a sibling dir, then promote it."""
-    worlds_root.parent.mkdir(parents=True, exist_ok=True)
-    new_tree = Path(tempfile.mkdtemp(dir=worlds_root.parent, prefix=".worldchest-restore-"))
-    try:
-        new_resolved = new_tree.resolve()
-        for safe_rel, payload in validated.items():
-            if safe_rel.startswith(_WORLDS_PREFIX):
-                _write_file_atomic(
-                    new_tree / safe_rel.removeprefix(_WORLDS_PREFIX), payload, new_resolved
+    is_direct_worlds_dir: bool,
+    staged_backup_path: Path,
+    timestamp_tag: str,
+) -> str | None:
+    if is_direct_worlds_dir:
+        had_existing = base_dir.exists() and any(base_dir.iterdir())
+        if had_existing:
+            shutil.move(str(base_dir), str(staged_backup_path))
+        elif base_dir.exists():
+            base_dir.rmdir()
+        shutil.move(str(tmp_stage / _WORLDS_DIR_NAME), str(base_dir))
+        return str(staged_backup_path) if had_existing else None
+
+    staged_used: str | None = None
+    for entry in sorted(tmp_stage.iterdir()):
+        dest_sub = base_dir / entry.name
+        if dest_sub.exists() and any(dest_sub.iterdir()):
+            if entry.name == _WORLDS_DIR_NAME:
+                shutil.move(str(dest_sub), str(staged_backup_path))
+                staged_used = str(staged_backup_path)
+            else:
+                media_backup = (
+                    base_dir.parent / f"{base_dir.name}_{entry.name}_pre_worldchest_{timestamp_tag}"
                 )
-        preserved_ids: set[str] = set()
-        if preserve_unselected and had_existing:
-            preserved_ids = _restore_unselected_worlds(
-                worlds_root, new_tree, world_ids, new_resolved
-            )
-        _verify_restored_worlds(new_tree, world_ids, preserved_ids)
-        _promote_staged_tree(
-            worlds_root, new_tree, had_existing=had_existing, staged_path=staged_path
-        )
-    except BaseException:
-        shutil.rmtree(new_tree, ignore_errors=True)
-        raise
-    return preserved_ids
+                if media_backup.exists():
+                    raise DeviceAccessError(
+                        f"Staged backup directory already exists: {media_backup}"
+                    )
+                shutil.move(str(dest_sub), str(media_backup))
+        elif dest_sub.exists():
+            shutil.rmtree(dest_sub)
+        shutil.move(str(entry), str(dest_sub))
+    return staged_used
+
+
+def _normalize_root_path(root: Path) -> Path:
+    abs_root = Path(os.path.abspath(str(root)))
+    _check_no_symlink_ancestors(abs_root)
+    return abs_root
 
 
 class FilesystemWorldAdapter:
@@ -228,13 +340,14 @@ class FilesystemWorldAdapter:
         """Accept either a com.mojang directory or a minecraftWorlds directory directly."""
         if root.is_symlink():
             raise UnsafeArchiveError(f"Refusing symlinked root directory: {root}")
-        if not root.exists() or not root.is_dir():
+        abs_root = _normalize_root_path(root)
+        if not abs_root.exists() or not abs_root.is_dir():
             raise DeviceAccessError(f"Directory does not exist or is not a folder: {root}")
-        if (root / _WORLDS_DIR_NAME).is_dir():
-            return root, False
-        if root.name == _WORLDS_DIR_NAME:
-            return root, True
-        return root, False
+        if (abs_root / _WORLDS_DIR_NAME).is_dir():
+            return abs_root, False
+        if abs_root.name == _WORLDS_DIR_NAME:
+            return abs_root, True
+        return abs_root, False
 
     @staticmethod
     def scan_com_mojang_dir(
@@ -247,11 +360,8 @@ class FilesystemWorldAdapter:
         resolved_root = base_dir.resolve()
         collected: dict[str, bytes] = {}
 
-        def _walk_error(exc: OSError) -> None:
-            raise DeviceAccessError(f"Failed to read directory '{exc.filename}': {exc}") from exc
-
         for dirpath, dirnames, filenames in os.walk(
-            base_dir, followlinks=False, onerror=_walk_error
+            base_dir, followlinks=False, onerror=_raise_walk_error
         ):
             current = Path(dirpath)
             safe_dirs: list[str] = []
@@ -269,10 +379,7 @@ class FilesystemWorldAdapter:
                 safe_rel = validate_safe_relative_path(mojang_rel)
                 if not classify_com_mojang_path(safe_rel, include_media=include_media).included:
                     continue
-                try:
-                    collected[safe_rel] = file_path.read_bytes()
-                except OSError as exc:
-                    raise DeviceAccessError(f"Failed to read file '{file_path}': {exc}") from exc
+                collected[safe_rel] = _read_regular_file_nofollow(file_path)
 
         return dict(sorted(collected.items()))
 
@@ -299,14 +406,15 @@ class FilesystemWorldAdapter:
         timestamp_tag: str,
         preserve_unselected: bool = False,
     ) -> str | None:
-        """Non-destructively stage existing worlds aside and write restored files atomically."""
+        """Stage and verify restored worlds before atomically swapping out existing data."""
         valid_tag = _validate_timestamp_tag(timestamp_tag)
         if root.is_symlink():
             raise UnsafeArchiveError(f"Refusing symlinked restore target: {root}")
-        if root.exists() and not root.is_dir():
+        abs_root = _normalize_root_path(root)
+        if abs_root.exists() and not abs_root.is_dir():
             raise DeviceAccessError(f"Restore target is not a directory: {root}")
-        root.mkdir(parents=True, exist_ok=True)
-        base_dir, is_direct_worlds_dir = FilesystemWorldAdapter.resolve_com_mojang_root(root)
+        _ensure_private_dir_chain(abs_root, abs_root.parent)
+        base_dir, is_direct_worlds_dir = FilesystemWorldAdapter.resolve_com_mojang_root(abs_root)
         validated, world_ids = _collect_validated_world_ids(files)
 
         if is_direct_worlds_dir:
@@ -316,26 +424,42 @@ class FilesystemWorldAdapter:
                     f"Direct minecraftWorlds target cannot accept non-world path: {non_world[0]!r}"
                 )
 
-        worlds_root = base_dir if is_direct_worlds_dir else base_dir / _WORLDS_DIR_NAME
-        base_resolved = base_dir.resolve()
-        had_existing = _has_existing_worlds(worlds_root)
-        staged_path = base_dir.parent / f"{base_dir.name}_pre_worldchest_{valid_tag}"
-        if had_existing and staged_path.exists():
-            raise DeviceAccessError(f"Staged backup directory already exists: {staged_path}")
+        staged_backup_path = base_dir.parent / f"{base_dir.name}_pre_worldchest_{valid_tag}"
+        if staged_backup_path.exists():
+            raise DeviceAccessError(f"Staged backup directory already exists: {staged_backup_path}")
 
-        # Non-world files (packs, etc.) live outside the worlds tree being promoted.
-        if not is_direct_worlds_dir:
+        tmp_stage = Path(tempfile.mkdtemp(dir=base_dir.parent, prefix=".worldchest-stage-"))
+        try:
+            _chmod_private_checked(tmp_stage)
+            tmp_stage_resolved = tmp_stage.resolve()
             for safe_rel, payload in validated.items():
-                if not safe_rel.startswith(_WORLDS_PREFIX):
-                    _write_file_atomic(base_dir / safe_rel, payload, base_resolved)
+                _write_file_atomic(
+                    tmp_stage / safe_rel,
+                    payload,
+                    tmp_stage_resolved,
+                    base_dir=tmp_stage,
+                )
 
-        preserved_ids = _build_and_promote(
-            worlds_root,
-            validated,
-            world_ids,
-            had_existing=had_existing,
-            staged_path=staged_path,
-            preserve_unselected=preserve_unselected,
-        )
-        _verify_restored_worlds(worlds_root, world_ids, preserved_ids)
-        return str(staged_path) if had_existing else None
+            tmp_worlds_dir = tmp_stage / _WORLDS_DIR_NAME
+            existing_worlds_dir = base_dir if is_direct_worlds_dir else base_dir / _WORLDS_DIR_NAME
+            preserved_ids: set[str] = set()
+            if preserve_unselected:
+                preserved_ids = _stage_unselected_worlds(
+                    existing_worlds_dir,
+                    tmp_worlds_dir,
+                    world_ids,
+                    tmp_stage,
+                    tmp_stage_resolved,
+                )
+
+            _verify_restored_worlds(tmp_worlds_dir, world_ids, preserved_ids)
+            return _promote_staged_restore(
+                base_dir,
+                tmp_stage,
+                is_direct_worlds_dir=is_direct_worlds_dir,
+                staged_backup_path=staged_backup_path,
+                timestamp_tag=valid_tag,
+            )
+        finally:
+            if tmp_stage.exists():
+                shutil.rmtree(tmp_stage, ignore_errors=True)
