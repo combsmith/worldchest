@@ -9,6 +9,7 @@ import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NoReturn
 
 from worldchest.adapters.adb import AdbRunner, SubprocessAdbRunner
 from worldchest.app.service import WorldChestService
@@ -59,6 +60,17 @@ class _CommandResult:
 
 
 _Handler = Callable[[argparse.Namespace, WorldChestService], _CommandResult]
+
+
+class _WorldChestArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser whose usage errors also carry the official disclaimer (exit code 2)."""
+
+    def error(self, message: str) -> NoReturn:
+        self.print_usage(sys.stderr)
+        self.exit(2, f"{self.prog}: error: {message}\n{OFFICIAL_DISCLAIMER}\n")
+
+
+type _Subparsers = argparse._SubParsersAction[_WorldChestArgumentParser]
 
 
 def _write_stdout(text: str) -> None:
@@ -386,6 +398,12 @@ def _cmd_restore(args: argparse.Namespace, service: WorldChestService) -> _Comma
     ]
     if receipt.staged_backup_path is not None:
         lines.append(f"  Previous games staged at: {receipt.staged_backup_path}")
+    override_used = bool(args.allow_downgrade and not report.compatible)
+    if override_used:
+        lines.append(
+            "  Override: --allow-downgrade used; restored worlds may require a newer "
+            "Minecraft version than the target."
+        )
     for warning in compat_warnings:
         lines.append(f"  Warning:  {warning}")
     lines.append(
@@ -395,6 +413,7 @@ def _cmd_restore(args: argparse.Namespace, service: WorldChestService) -> _Comma
     payload = receipt.to_dict()
     payload["compatibility_fully_verified"] = report.fully_verified
     payload["compatibility_warnings"] = compat_warnings
+    payload["downgrade_override_used"] = override_used
     return _CommandResult(exit_code=0, data=payload, text="\n".join(lines))
 
 
@@ -496,13 +515,13 @@ def _add_source_group(parser: argparse.ArgumentParser, *, target: bool = False) 
 
 
 def _add_subparser(
-    subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
+    subparsers: _Subparsers,
     name: str,
     help_text: str,
-    common: argparse.ArgumentParser,
+    common: _WorldChestArgumentParser,
     *,
     aliases: Sequence[str] = (),
-) -> argparse.ArgumentParser:
+) -> _WorldChestArgumentParser:
     return subparsers.add_parser(
         name,
         aliases=list(aliases),
@@ -515,8 +534,8 @@ def _add_subparser(
 
 
 def _register_vault_commands(
-    subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
-    common: argparse.ArgumentParser,
+    subparsers: _Subparsers,
+    common: _WorldChestArgumentParser,
 ) -> None:
     _add_subparser(subparsers, "init", "Initialize the local parent-owned vault.", common)
     _add_subparser(subparsers, "status", "Show disclosures, consent, and vault metrics.", common)
@@ -544,8 +563,8 @@ def _register_vault_commands(
 
 
 def _register_adb_commands(
-    subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
-    common: argparse.ArgumentParser,
+    subparsers: _Subparsers,
+    common: _WorldChestArgumentParser,
 ) -> None:
     doctor_parser = _add_subparser(
         subparsers, "doctor", "Diagnose Android ADB readiness and storage mode.", common
@@ -561,8 +580,8 @@ def _register_adb_commands(
 
 
 def _register_transfer_commands(
-    subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
-    common: argparse.ArgumentParser,
+    subparsers: _Subparsers,
+    common: _WorldChestArgumentParser,
 ) -> None:
     scan_parser = _add_subparser(
         subparsers, "scan", "Inspect worlds without writing a snapshot.", common
@@ -633,8 +652,8 @@ def _register_transfer_commands(
 
 
 def _register_server_command(
-    subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
-    common: argparse.ArgumentParser,
+    subparsers: _Subparsers,
+    common: _WorldChestArgumentParser,
 ) -> None:
     serve_parser = _add_subparser(
         subparsers, "serve", "Run the localhost Parent Companion Web UI.", common
@@ -655,7 +674,7 @@ def _register_server_command(
 def _build_parser() -> argparse.ArgumentParser:
     env_vault = os.environ.get("WORLDCHEST_VAULT", "").strip()
     default_vault = env_vault or DEFAULT_VAULT_DIR
-    parser = argparse.ArgumentParser(
+    parser = _WorldChestArgumentParser(
         prog="worldchest",
         description=f"{BRAND_NAME} — {SECONDARY_TAGLINE}",
         epilog=_CLI_EPILOG,
@@ -673,7 +692,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Emit machine-readable JSON output envelope.",
     )
 
-    common = argparse.ArgumentParser(add_help=False)
+    common = _WorldChestArgumentParser(add_help=False)
     common.add_argument("--vault", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     common.add_argument(
         "--json", action="store_true", default=argparse.SUPPRESS, help=argparse.SUPPRESS

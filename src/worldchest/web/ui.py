@@ -711,8 +711,9 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
       <section class="card" id="receipts">
         <h2>Restore Receipts &amp; In-Game Load Check</h2>
         <p class="muted">
-          Checksums confirm files copied accurately. Verification completes only after a parent
-          opens each restored world in Minecraft and checks it off below.
+          Snapshot checksums are verified before copying, and restored folders are checked
+          afterward. Verification completes only after a parent opens each restored world in
+          Minecraft and checks it off below.
         </p>
         <div id="load-verification-list" data-testid="load-verification-list">
           <p class="muted">No restore receipts recorded yet.</p>
@@ -981,7 +982,7 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
           const badges = el("div", "", "");
           badges.style.marginTop = "8px";
           badges.appendChild(
-            el("span", "badge badge-ok", "[OK] Files copied & checksums verified")
+            el("span", "badge badge-ok", "[OK] Snapshot checksums verified; files copied")
           );
           badges.appendChild(
             el(

@@ -69,9 +69,18 @@ def _lexical_folder_key(raw_target: str) -> str:
     return "/" + "/".join(parts)
 
 
+def _folder_worlds_key(raw_target: str) -> str:
+    """Key a folder target so a com.mojang root and its minecraftWorlds dir share one lock."""
+    key = _lexical_folder_key(raw_target)
+    suffix = "/minecraftWorlds"
+    if key.endswith(suffix):
+        return key[: -len(suffix)] or "/"
+    return key
+
+
 def _destination_lock(target_kind: str, target: str) -> threading.Lock:
     """Return the process-wide lock serializing restores to one destination."""
-    key = (target_kind, _lexical_folder_key(target) if target_kind == "folder" else target)
+    key = (target_kind, _folder_worlds_key(target) if target_kind == "folder" else target)
     with _DESTINATION_LOCKS_GUARD:
         lock = _DESTINATION_LOCKS.get(key)
         if lock is None:

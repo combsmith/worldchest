@@ -257,3 +257,18 @@ def test_service_uses_adb_path_env_and_cli_handles_blank_vault(
     all_interfaces = ".".join(("0", "0", "0", "0"))
     with pytest.raises(WorldChestError, match="non-loopback"):
         _format_server_endpoint((all_interfaces, 8765))
+
+
+def test_destination_lock_shared_between_com_mojang_and_worlds_dir(tmp_path: Path) -> None:
+    root = _destination_lock("folder", str(tmp_path / "com.mojang"))
+    worlds = _destination_lock("folder", str(tmp_path / "com.mojang" / "minecraftWorlds"))
+    assert root is worlds
+
+
+def test_cli_usage_errors_carry_disclaimer_and_exit_2(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert main(["bogus-command"]) == 2
+    assert OFFICIAL_DISCLAIMER in capsys.readouterr().err
+    assert main(["restore"]) == 2
+    assert OFFICIAL_DISCLAIMER in capsys.readouterr().err
