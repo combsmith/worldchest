@@ -683,7 +683,7 @@ def _emit_error(command: str, use_json: bool, exc: Exception, exit_code: int) ->
         )
         _write_stdout(json.dumps(envelope, indent=2))
     else:
-        _write_stderr(f"Error: {message}")
+        _write_stderr(f"Error: {message}\n{OFFICIAL_DISCLAIMER}")
 
 
 def _emit_result(command: str, use_json: bool, result: _CommandResult) -> int:
@@ -701,9 +701,9 @@ def _emit_result(command: str, use_json: bool, result: _CommandResult) -> int:
         envelope = _build_json_envelope(command=command, ok=ok, data=result.data, error=error)
         _write_stdout(json.dumps(envelope, indent=2))
     elif result.exit_code == 0:
-        _write_stdout(result.text)
+        _write_stdout(f"{result.text}\n{OFFICIAL_DISCLAIMER}")
     else:
-        _write_stderr(f"Error: {result.text}")
+        _write_stderr(f"Error: {result.text}\n{OFFICIAL_DISCLAIMER}")
     return result.exit_code
 
 

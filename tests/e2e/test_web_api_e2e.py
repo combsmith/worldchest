@@ -724,3 +724,17 @@ def test_input_validation_revoke_and_edge_error_statuses(tmp_path: Path) -> None
         server.shutdown()
         server.server_close()
         thread.join(timeout=5.0)
+
+
+def test_filesystem_error_returns_structured_json_error(tmp_path: Path) -> None:
+    vault_path = tmp_path / "vault-is-a-file"
+    vault_path.write_text("not a directory", encoding="utf-8")
+    with _live_server(vault_path) as (port, token, _runner):
+        status, _h, data = _post_json(
+            port,
+            "/api/consent",
+            {"guardian_confirmed_adult": True, "guardian_label": "Parent"},
+            header_value=token,
+        )
+        assert status == 500
+        assert "error" in data

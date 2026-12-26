@@ -309,9 +309,13 @@ class VaultStore:
         return self._read_receipt_file(path)
 
     def confirm_worlds_loaded_in_game(
-        self, receipt_id: str, verified_world_ids: Sequence[str]
+        self, receipt_id: str, verified_world_ids: Sequence[str], *, replace: bool = False
     ) -> RestoreReceipt:
-        """Record parent confirmation that restored worlds opened cleanly in-game."""
+        """Record parent confirmation that restored worlds opened cleanly in-game.
+
+        By default IDs are merged into existing confirmations; ``replace=True`` makes them
+        the complete confirmed set (allowing a mistaken confirmation to be withdrawn).
+        """
         self.consent.require_consent()
         receipt = self.get_restore_receipt(receipt_id)
         allowed = set(receipt.world_ids)
@@ -320,7 +324,8 @@ class VaultStore:
             raise WorldChestError(
                 f"Unknown world ID(s) for receipt {receipt_id}: {', '.join(unknown)}"
             )
-        merged = tuple(sorted(set(receipt.verified_world_ids) | set(verified_world_ids)))
+        base = set() if replace else set(receipt.verified_world_ids)
+        merged = tuple(sorted(base | set(verified_world_ids)))
         updated = RestoreReceipt(
             receipt_id=receipt.receipt_id,
             restored_at=receipt.restored_at,

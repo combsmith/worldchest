@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -35,6 +36,17 @@ from worldchest.domain.models import (
     WorldMetadata,
 )
 from worldchest.vault.store import VaultStore
+
+_MAX_RECEIPT_LABEL_LEN = 200
+_DESTINATION_LOCKS: dict[tuple[str, str], threading.Lock] = {}
+_DESTINATION_LOCKS_GUARD = threading.Lock()
+
+
+def _destination_lock(target_kind: str, target: str) -> threading.Lock:
+    """Return the process-wide lock serializing restores to one destination."""
+    key = (target_kind, str(Path(target).resolve()) if target_kind == "folder" else target)
+    with _DESTINATION_LOCKS_GUARD:
+        return _DESTINATION_LOCKS.setdefault(key, threading.Lock())
 
 
 def _timestamp_tag() -> str:
@@ -259,26 +271,33 @@ class WorldChestService:
             messages = "; ".join(issue.message for issue in report.issues)
             raise VersionIncompatibleError(messages)
 
+        if len(target_path_or_serial) > _MAX_RECEIPT_LABEL_LEN:
+            raise WorldChestError(
+                f"Restore target is too long to record in a receipt "
+                f"(max {_MAX_RECEIPT_LABEL_LEN} characters); nothing was changed."
+            )
+
         include_media = world_ids is None
         files = self.vault.materialize_snapshot_files(
             snapshot_id, world_ids=world_ids, include_media=include_media
         )
         tag = _timestamp_tag()
-        staged_backup_path = self._execute_restore_target(
-            target_kind,
-            target_path_or_serial,
-            files,
-            tag,
-            preserve_unselected=(world_ids is not None),
-        )
-        return self.vault.record_restore_receipt(
-            snapshot_id=snapshot_id,
-            target_kind=target_kind,
-            target_label=target_path_or_serial,
-            target_game_version=effective_target_version,
-            world_ids=[world.world_id for world in selected_worlds],
-            staged_backup_path=staged_backup_path,
-        )
+        with _destination_lock(target_kind, target_path_or_serial):
+            staged_backup_path = self._execute_restore_target(
+                target_kind,
+                target_path_or_serial,
+                files,
+                tag,
+                preserve_unselected=(world_ids is not None),
+            )
+            return self.vault.record_restore_receipt(
+                snapshot_id=snapshot_id,
+                target_kind=target_kind,
+                target_label=target_path_or_serial,
+                target_game_version=effective_target_version,
+                world_ids=[world.world_id for world in selected_worlds],
+                staged_backup_path=staged_backup_path,
+            )
 
     def _select_worlds_for_restore(
         self, manifest: SnapshotManifest, world_ids: Sequence[str] | None
@@ -335,7 +354,13 @@ class WorldChestService:
         return self.vault.list_restore_receipts()
 
     def confirm_in_game_load(
-        self, receipt_id: str, verified_world_ids: Sequence[str]
+        self, receipt_id: str, verified_world_ids: Sequence[str], *, replace: bool = False
     ) -> RestoreReceipt:
-        """Record parent confirmation that restored worlds open in-game without crashing."""
-        return self.vault.confirm_worlds_loaded_in_game(receipt_id, verified_world_ids)
+        """Record parent confirmation that restored worlds open in-game without crashing.
+
+        With ``replace=True`` the given IDs become the full confirmed set, so a parent can
+        un-confirm a world; otherwise they are merged into existing confirmations.
+        """
+        return self.vault.confirm_worlds_loaded_in_game(
+            receipt_id, verified_world_ids, replace=replace
+        )

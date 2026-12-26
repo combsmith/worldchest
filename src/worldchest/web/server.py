@@ -356,6 +356,12 @@ class WorldChestRequestHandler(BaseHTTPRequestHandler):
             self._send_error_json(_error_status(exc), str(exc), type(exc).__name__)
         except ValueError as exc:
             self._send_error_json(HTTPStatus.UNPROCESSABLE_ENTITY, str(exc), "ValueError")
+        except OSError as exc:
+            self._send_error_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                f"Filesystem error: {exc.strerror or type(exc).__name__}",
+                type(exc).__name__,
+            )
         except Exception as exc:
             self._send_error_json(_error_status(exc), "Internal server error.", type(exc).__name__)
 
@@ -566,7 +572,9 @@ class WorldChestRequestHandler(BaseHTTPRequestHandler):
     def _handle_confirm_load(self, receipt_id: str) -> None:
         payload = _parse_json_object(self._read_request_body())
         verified_world_ids = _require_str_list(payload, "verified_world_ids")
-        receipt = self._wc_server.service.confirm_in_game_load(receipt_id, verified_world_ids)
+        receipt = self._wc_server.service.confirm_in_game_load(
+            receipt_id, verified_world_ids, replace=True
+        )
         self._send_json(HTTPStatus.OK, {"receipt": receipt.to_dict()})
 
 
