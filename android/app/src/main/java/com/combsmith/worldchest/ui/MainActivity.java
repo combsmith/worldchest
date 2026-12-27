@@ -42,6 +42,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Four-step parent UI for consent, SAF vault selection, Wireless Debugging, and backup/restore. */
 public class MainActivity extends AppCompatActivity {
@@ -62,6 +63,8 @@ public class MainActivity extends AppCompatActivity {
     private EditText inputConnectPort;
     private TextView tvAdbStatus;
     private TextView tvOperationLog;
+
+    private final AtomicInteger vaultGeneration = new AtomicInteger();
 
     private volatile VaultEngine vaultEngine;
     private volatile BedrockVersion lastGameVersion;
@@ -150,6 +153,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void initVaultFromUri(Uri treeUri, boolean persist) {
+        final int generation = vaultGeneration.incrementAndGet();
         vaultEngine = null;
         lastReceiptId = null;
         lastRestoredWorldIds = List.of();
@@ -160,6 +164,9 @@ public class MainActivity extends AppCompatActivity {
                 SafTreeStorageTarget target = new SafTreeStorageTarget(treeUri.toString(), ops);
                 VaultEngine engine = new VaultEngine(target);
                 VaultEngine.ConsentRecord consent = engine.getConsent();
+                if (generation != vaultGeneration.get()) {
+                    return;
+                }
                 vaultEngine = engine;
                 if (persist) {
                     getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()

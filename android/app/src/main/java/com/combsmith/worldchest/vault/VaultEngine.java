@@ -507,6 +507,12 @@ public final class VaultEngine {
             Map<String, String> blobCheckCache) {
         List<String> errors = new ArrayList<>();
         for (SnapshotFileEntry entry : manifest.files()) {
+            try {
+                WorldFileFilter.validateSafeRelativePath(entry.relativePath());
+            } catch (WorldChestException exc) {
+                errors.add(entry.relativePath() + ": unsafe path (" + exc.getMessage() + ")");
+                continue;
+            }
             if (!SHA256_RE.matcher(entry.contentHash()).matches()) {
                 errors.add(entry.relativePath() + ": invalid SHA-256");
                 continue;
@@ -614,7 +620,7 @@ public final class VaultEngine {
                     obj.getLong("total_bytes"),
                     obj.getLong("newly_stored_bytes"),
                     obj.getLong("deduplicated_bytes"));
-        } catch (JSONException exc) {
+        } catch (JSONException | IllegalArgumentException exc) {
             throw new WorldChestException("Corrupt snapshot manifest " + filename, exc);
         }
     }
