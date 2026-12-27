@@ -3,11 +3,12 @@
 > NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
 
 - **Story:** [`#13`](https://github.com/combsmith/worldchest/issues/13) (`EFR-4`, prev. `FR-4`; `SM-5`; `CL-04`, `CL-05`, `CL-09`)
-- **Status:** Protocol & recording template ready — human field execution pending as of 2026-12-25
+- **Status:** Android 16 physical device run complete (`2026-12-27`); iOS physical iPad/iPhone run and 232-world offline NBT read pending
 - **Time-box:** 1 working day (unfinished items are recorded as `"not shown"`, never as a failure)
 - **Pinned Bedrock floor (`CL-04`):** **Minecraft Bedrock `>= 26.70`** (released `2026-12-08`, fixes `MCPE-227874` where importing `.mcworld` while open failed and fixes save-on-suspend bugs)
 - **Publisher & direct contact:** `CombSmith LLC` (`support@combsmith.com`)
 - **Out of scope (`CL-15`):** Dedicated Fire OS → Android 16 Alexa Tablet migration hardware test was rejected `2026-12-25` to protect the $0 hardware budget and 1-day time-box.
+- **Decider call (`2026-12-27`):** Third-party file-manager `.mcworld` tap-to-open is **not required functionality** for WorldChest.
 
 ---
 
@@ -17,10 +18,10 @@ Test one disposable non-sensitive world per device (never risk a real family wor
 
 | Device Slot | Device Model | OS Version | Bedrock Version (`>= 26.70`?) | Export Action Exists in Game? | `.mcworld` Arrives at Destination? | Re-Import Succeeds (Closed & Open)? | Imported World Loads In-Game Without Crash? | Notes / Failure Mode |
 |---|---|---|---|---|---|---|---|---|
-| Android 15 phone/tablet | `[PENDING PHYSICAL DEVICE RUN]` | `[PENDING PHYSICAL DEVICE RUN]` | `[PENDING PHYSICAL DEVICE RUN]` | `[PENDING PHYSICAL DEVICE RUN]` | `[PENDING PHYSICAL DEVICE RUN]` | `[PENDING PHYSICAL DEVICE RUN]` | `[PENDING PHYSICAL DEVICE RUN]` | `[PENDING PHYSICAL DEVICE RUN]` |
+| Android 15/16 phone/tablet | Samsung Galaxy S22 (`SM-S901U`) | Android 16 (`SDK 36`, One UI 8.0) | `1.26.71.1` (`v26.71`, Yes) | **No** (`Edit World > File management` offers only `Duplicate world` and `Delete world`; `Settings > Storage > Worlds > Manage` offers only `Select all` and `Delete`) | N/A from in-game UI; `worldchest export-mcworld` produced a valid `139,075 B` `.mcworld` | **Not shown via stock file managers** (Google `Files` showed only `Google` and `Google Wallet`; Samsung `My Files` showed `Search the Play Store?`). Both send opaque `content://` URIs missing a `.mcworld` suffix, which fail `PatternMatcher{GLOB: .*\.mcworld}`. Raw `file://` failed on `targetSdk=36`. An app's own `FileProvider` `content://` URI ending in `.mcworld` with `FLAG_GRANT_READ_URI_PERMISSION` matches Minecraft's filter. | **Yes via `worldchest` ADB restore** (all 3 restored worlds loaded, and `Save & Quit` rewrote `level.dat` and `world_icon.jpeg` cleanly as `u0_a342:ext_data_rw`) | Also verified `2026-12-27`: toggling `Application` → `External` does **not** move pre-existing `Application` worlds (`/data/user/0/com.mojang.minecraftpe/games/...`). `ACTION_OPEN_DOCUMENT_TREE` blocks `Android/data`, and `DocumentsUI` `Copy to...` created an empty folder (`FileSystemProvider: Queried directory ... is hidden`). |
 | Household iPad or iPhone | `[PENDING PHYSICAL DEVICE RUN]` | `[PENDING PHYSICAL DEVICE RUN]` | `[PENDING PHYSICAL DEVICE RUN]` | `[PENDING PHYSICAL DEVICE RUN]` | `[PENDING PHYSICAL DEVICE RUN]` | `[PENDING PHYSICAL DEVICE RUN]` | `[PENDING PHYSICAL DEVICE RUN]` | `[PENDING PHYSICAL DEVICE RUN]` |
 
-- **`SM-5` count (devices succeeding on both export and re-import):** `[PENDING PHYSICAL DEVICE RUN] / 2`
+- **`SM-5` count (devices succeeding on both export and re-import):** `0 / 2` via stock `.mcworld` share-sheet (`1 / 1` Android `16` device passed whole-library ADB backup + `fuse-bpf` `ext_data_rw` restore + in-game load/save; iPad/iPhone run scheduled `2026-12-27`)
 
 ---
 
@@ -62,16 +63,16 @@ adb shell dumpsys package com.mojang.minecraftpe | grep -E "flags=|pkgFlags=|ALL
 
 | Check Item | Result | Date |
 |---|---|---|
-| Installed `versionName` | `[PENDING PHYSICAL DEVICE RUN]` | `[PENDING]` |
-| `ALLOW_BACKUP` flag present in `pkgFlags`? | `[PENDING PHYSICAL DEVICE RUN]` | `[PENDING]` |
-| `fullBackupContent` / `dataExtractionRules` behavior | `[PENDING PHYSICAL DEVICE RUN]` | `[PENDING]` |
-| Google One device-backup UI lists Minecraft data / size? | `[PENDING PHYSICAL DEVICE RUN]` | `[PENDING]` |
-| Impact on `EFR-1` Fake-Door copy claims | `[PENDING PHYSICAL DEVICE RUN]` | `[PENDING]` |
+| Installed `versionName` | `1.26.71.1` (`versionCode=972607101`, `minSdk=32`, `targetSdk=36`) | `2026-12-27` |
+| `ALLOW_BACKUP` flag present in `pkgFlags`? | **Yes** (`flags=[ HAS_CODE ALLOW_CLEAR_USER_DATA ALLOW_BACKUP ]`, `pkgFlags` matches) | `2026-12-27` |
+| `fullBackupContent` / `dataExtractionRules` behavior | Both absent (`null`); no custom `backupAgent`. Note `Application` worlds live under custom `root` subdir `/data/user/0/com.mojang.minecraftpe/games/` (outside `files/`) and exceed Android Auto Backup's `25 MB` app cap on typical libraries. | `2026-12-27` |
+| Google One device-backup UI lists Minecraft data / size? | Not shown on fresh bench setup (`dumpsys backup`: `Backup Manager is disabled`, `Last backup pass started: 0`; cloud backup left disabled) | `2026-12-27` |
+| Impact on `EFR-1` Fake-Door copy claims | Confirms positioning: do **not** claim Android never sets `ALLOW_BACKUP`; explain that Auto Backup's `25 MB` cap and disabled default leave local libraries unprotected when a device is lost or broken. | `2026-12-27` |
 
 ---
 
 ## 5. Summary Roll-Up (Update `brief.md §6` Row 3 After Execution)
 
-- **Physical device runs executed as of `2026-12-25`:** `0` (`[PENDING PHYSICAL DEVICE RUN]`)
-- **Automated coverage note:** `WorldChest v0.1.0` provides unit-tested coverage for `.mcworld` import/export (`FR-09`), binary `level.dat` NBT parsing (`FR-04`), downgrade blocking (`FR-13`), and `ALLOW_BACKUP` flag parsing (`FR-11`) — none of which substitute for the physical Android 15 + iOS device run recorded here.
-- **`brief.md §6` row 3 updated?** `[PENDING PHYSICAL DEVICE RUN]`
+- **Physical device runs executed as of `2026-12-27`:** `1` (`Samsung Galaxy S22 SM-S901U`, Android 16 / One UI 8.0, Bedrock `1.26.71.1`); iOS physical iPad/iPhone run scheduled (`#13`).
+- **Automated coverage note:** `WorldChest v0.2.0` provides unit-tested coverage for `.mcworld` import/export (`FR-09`), binary `level.dat` NBT parsing (`FR-04`), downgrade blocking (`FR-13`), and `ALLOW_BACKUP` flag parsing (`FR-11`); live Android 16 ADB backup + `fuse-bpf` `ext_data_rw` restore + in-game load/save passed `2026-12-27`.
+- **`brief.md §6` row 3 updated?** `[PENDING iOS PHYSICAL DEVICE RUN]`

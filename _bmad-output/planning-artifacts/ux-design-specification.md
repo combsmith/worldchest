@@ -229,3 +229,14 @@ Every E2E test selector below is a stable contract shared between `src/worldches
 | `diff-form` | Snapshot Comparison / Rewind Diff form *(additive `v0.2.0`)* | Selects `from` and `to` snapshot IDs for `GET /api/snapshots/diff` (`FR-18`) |
 | `diff-submit-btn` | Compare Snapshots button *(additive `v0.2.0`)* | Triggers read-only `GET /api/snapshots/diff?from=<id>&to=<id>` |
 | `diff-results` | Snapshot Diff results panel *(additive `v0.2.0`)* | Displays added/removed/modified/unchanged worlds, deltas, hash changes & version shifts |
+
+---
+
+## Mobile App Companion Flow (`v0.3.0`, Android `com.combsmith.worldchest`)
+
+Four sequential, plain-language steps inside one scrollable parent screen carrying the official Minecraft disclaimer, `CombSmith LLC`, and `support@combsmith.com`:
+
+1. **Step 1 — Adult Guardian Consent:** Explicit `18+` checkbox, guardian label input, Save/Revoke Consent buttons. Zero child identifiers requested.
+2. **Step 2 — Choose Cloud or Device Backup Folder:** Launches Android `ACTION_OPEN_DOCUMENT_TREE` so the parent selects their preferred folder (local device, SD card, USB drive, or synced cloud target) with persistent URI access.
+3. **Step 3 — Connect On-Device Wireless Debugging:** Guides one-time pairing without a PC or separate Shizuku install (`Open Developer Options`, `Start Pairing Notification` with inline 6-digit `RemoteInput`, manual `Port + 6-Digit Code` fallback, `Connect + Run Doctor`). Clearly warns when Minecraft is set to `Application` storage that switching to `External` does not move older worlds.
+4. **Step 4 — Scan, Back Up, Verify, Export & Restore:** Plain-language buttons for `Scan Worlds`, `Back Up Worlds`, `Verify Vault`, `Export .mcworld` (via `FileProvider`), and non-destructive `Restore Latest Snapshot` (rotating prior `games/` first).

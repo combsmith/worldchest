@@ -557,8 +557,26 @@ Standard error envelope: `{ "error": "<plain_language_message>", "error_type": "
 
 ---
 
-## 8. Future Post-MVP Roadmap Notes
+## 8. `ADR-008`: On-Device Android App & User-Selected Cloud Storage (`v0.3.0`)
 
-1. **Embedded `libadb-android` Android APK evaluation (`#57`, `CL-12`):** Evaluate replacing desktop-tethered `adb` with an on-device companion using `MuntashirAkon/libadb-android` (dual-licensed Apache-2.0 / GPL-3.0+, unaudited) to eliminate the dormant external Shizuku APK — **contingent on** Google Play self-ADB review, security audit, and monitoring Google Issue `526109803` (proposed loopback `adbd` restriction following `CVE-2026-0073`) and Android 17 `ACCESS_LOCAL_NETWORK` permissions.
-2. **Parent-owned cloud sync via OAuth `drive.file` (`#52`, `CL-14`):** Reuse ADR-002's dual SHA-256/MD5 blob layout to sync encrypted blobs (`rclone crypt`-compatible or parent-owned envelope) directly into the parent's own Google Drive (`drive.file` narrow scope), OneDrive, or iCloud Drive — zero CombSmith storage custody.
+- **Status:** Accepted (`2026-12-27`, Decider answers `3.1` & `3.2`)
+- **Context:** Live Galaxy S22 testing (`Android 16`, `SDK 36`, Bedrock `1.26.71.1`) proved on
+  `2026-12-27` that:
+  1. Switching `Application` → `External` does **not** migrate pre-existing worlds (`/data/user/0/com.mojang.minecraftpe/games/...`).
+  2. `ACTION_OPEN_DOCUMENT_TREE` blocks `Android/data` and hides `data`/`obb`.
+  3. Even privileged `DocumentsUI` `Copy to...` produces empty folders (`FileSystemProvider: Queried directory ... is hidden`).
+  4. Only `shell` UID `2000` (`ext_data_rw`) via ADB (USB or on-device loopback Wireless Debugging) reads and non-destructively restores whole Bedrock libraries on unrooted Android 14–16.
+- **Decision:**
+  1. Add a native **Java 17 Android app** under `android/` (`com.combsmith.worldchest`, `minSdk 30`, `targetSdk 36`, Groovy Gradle build files, zero Kotlin/`.kts` so org `codeql-reusable.yml` runs buildless `java-kotlin` analysis cleanly while `ci.yml` compiles and runs JUnit + Android Lint + APK assembly on `ubuntu-latest`).
+  2. Embed **`com.github.MuntashirAkon:libadb-android:3.1.1`** (elected under `Apache-2.0`, paired with `conscrypt-android` and BouncyCastle RSA-2048 X.509 cert generation stored inside app-private `filesDir`) for guided on-device `127.0.0.1` Wireless Debugging pairing (`AdbMdns` + inline notification `RemoteInput`) with zero external `Shizuku` APK dependency. Keep USB / `WebUSB` desktop companion as the resilient fallback against Google Issue `526109803` (proposed loopback `adbd` restriction).
+  3. Route all vault I/O through a pluggable **`StorageTarget`** interface (`FileStorageTarget` for JVM tests; `SafTreeStorageTarget` backed by Android `ACTION_OPEN_DOCUMENT_TREE` persistent URI grants and `DocumentFile` / `ContentResolver`) so parents choose their own local or cloud-synced storage destination during setup (`zero CombSmith custody`, `CL-13`).
+  4. Mirror Python `v0.2.0`'s exact `v1` vault JSON schemas (`vault.json`, `blobs/<2>/<sha256>`, `snapshots/<id>.json`, `receipts/<id>.json`), `ADR-003` filter, NBT parser, 6-flag clutter/compatibility engine, and `fuse-bpf` `games_pre_worldchest_<ts>` restore script byte-for-byte.
+  5. Serve single-world `.mcworld` exports via `androidx.core.content.FileProvider` (`content://com.combsmith.worldchest.fileprovider/exports/<name>.mcworld`) with `FLAG_GRANT_READ_URI_PERMISSION`.
+  6. Note `sonar-project.properties` excludes `android/**` because the org-managed Python `sonarcloud.yml` workflow does not emit Java `.class` binaries; Android static hygiene runs via `gradle -p android test lintDebug assembleDebug` in `ci.yml` and CodeQL `java-kotlin`.
+- **iOS Gate (`3.3`):** Physical iPad/iPhone run (`share-sheet.md §1–§2`, `UIDocumentPickerViewController([.folder])` security-scoped bookmark check) determines the iOS tier architecture.
+
+## 9. Future Post-MVP Roadmap Notes
+
+1. **Google Play self-ADB policy review & `libadb-android` security audit (`#57`, `CL-12`):** Complete third-party review of embedded loopback ADB and monitor Google Issue `526109803` and Android 17 `ACCESS_LOCAL_NETWORK` permissions before public Play Store submission.
+2. **Direct Google Drive `drive.file` & iCloud Drive adapters (`#52`, `CL-14`):** Implement OAuth cloud providers behind `StorageTarget` so parents who prefer in-app cloud sign-in over SAF folder selection get zero-friction setup — still zero CombSmith storage custody.
 3. **Hosted cloud legal, COPPA & age-signal gates (`#43`, `CL-13`):** Before any CombSmith-operated server stores user worlds, complete formal legal review covering COPPA Verifiable Parental Consent, GDPR-K, Texas SB 2420, and California AB 1043 (effective `2027-01-01` OS age-signal actual-knowledge rules), plus retention/deletion SLAs and Mojang EULA outcome (`#9`).

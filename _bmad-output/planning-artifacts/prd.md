@@ -369,6 +369,42 @@ All CLI banners/help/version output, Parent Web UI pages, generated reports/rece
 - Reads vault manifests strictly under initialized-vault active-consent gating (`ADR-001`) and
   mutates zero files.
 
+### `FR-19` — Guided On-Device Android Wireless Debugging Pairing & Loopback Transport (`v0.3.0`; `CL-12`)
+- Provides a standalone Android app (`com.combsmith.worldchest`, Java 17, `minSdk 30`, `targetSdk 36`)
+  that pairs directly with the device's own `adbd` over `127.0.0.1` Wireless Debugging using
+  `MuntashirAkon/libadb-android:3.1.1` (elected under `Apache-2.0`) — **zero external `Shizuku` APK
+  and no computer required for daily backups**.
+- Uses `AdbMdns` (`adb-tls-pairing` and `adb-tls-connect`), manual `host/port/code` fallback, and a
+  pairing notification with `RemoteInput` so parents can enter the 6-digit pairing code directly
+  from the notification shade while viewing Android's Wireless Debugging screen.
+- Detects `Application` vs `External` storage mode via `doctor()` and warns parents explicitly
+  before changing the setting that Bedrock `1.26.71.1` does **not** move pre-existing `Application`
+  worlds (`/data/user/0/com.mojang.minecraftpe/games/...`) into `External` storage.
+
+### `FR-20` — User-Selected Cloud / Storage Target Configuration (`v0.3.0`; `CL-13`, `CL-14`)
+- Lets the parent pick the backup vault destination during setup via a pluggable `StorageTarget`
+  interface (Android `ACTION_OPEN_DOCUMENT_TREE` persistent URI permission via `DocumentFile` /
+  `ContentResolver`; local directory target for JVM/desktop; future Google Drive `drive.file` and
+  iOS `UIDocumentPickerViewController([.folder])` security-scoped bookmark).
+- Stores zero world files on CombSmith servers and enforces explicit adult guardian consent before
+  scanning, backing up, verifying, exporting, or restoring.
+
+### `FR-21` — Cross-Platform Java/Python `v1` Vault Schema Parity (`v0.3.0`)
+- Android Java engine implements byte-compatible `v1` vault schemas (`vault.json`,
+  `blobs/<first2>/<sha256>`, `snapshots/<id>.json`, `receipts/<id>.json`) matching Python
+  `WorldChest v0.2.0`, so vaults written on Android can be verified, audited, diffed, and restored
+  by the Python CLI/Web companion (and vice versa).
+- Enforces the same `BrandCompliance` disclosures, `ADR-003` user-content-only filter (skipping
+  crash/lock/Mojang proprietary files), bounded little-endian `level.dat` NBT parser, 6-flag
+  clutter analysis, `MinimumCompatibleClientVersion` downgrade guard, SHA-256 + MD5 dual hashing,
+  and Android 14–16 `fuse-bpf` `games_pre_worldchest_<ts>` non-destructive restore sequence.
+
+### `FR-22` — App `FileProvider` `.mcworld` Export & Restore Helper (`v0.3.0`)
+- Exports a single world from any vault snapshot as a sanitized `.mcworld` archive and serves it
+  through `androidx.core.content.FileProvider` (`content://com.combsmith.worldchest.fileprovider/exports/<name>.mcworld`)
+  with `FLAG_GRANT_READ_URI_PERMISSION`, satisfying Minecraft Bedrock's `PatternMatcher{GLOB: .*\.mcworld}`
+  intent filter on Android 14–16 (`targetSdk=36`).
+
 ---
 
 ## Part C — Non-Functional Requirements (`NFR-01` – `NFR-10`)
