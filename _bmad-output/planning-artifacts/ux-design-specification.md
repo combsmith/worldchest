@@ -1,12 +1,12 @@
 ---
 artifact: ux-design-specification
 project: worldchest
-version: 0.2.0
-status: done
-last_updated: 2026-12-26
+version: 0.3.0
+status: in-progress
+last_updated: 2026-12-27
 ---
 
-# UX Design Specification — WorldChest (v0.1.0 baseline → v0.2.0 hardening)
+# UX Design Specification — WorldChest (v0.1.0 baseline → v0.2.0 hardening → v0.3.0 Android companion)
 
 > NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
 
@@ -232,11 +232,11 @@ Every E2E test selector below is a stable contract shared between `src/worldches
 
 ---
 
-## Mobile App Companion Flow (`v0.3.0`, Android `com.combsmith.worldchest`)
+## 7. Mobile App Companion Flow (`v0.3.0`, Android `com.combsmith.worldchest`)
 
 Four sequential, plain-language steps inside one scrollable parent screen carrying the official Minecraft disclaimer, `CombSmith LLC`, and `support@combsmith.com`:
 
-1. **Step 1 — Adult Guardian Consent:** Explicit `18+` checkbox **and** `consent-local-checkbox` (local-only, zero-custody acknowledgement) — both required before Save is enabled, guardian label input, Save/Revoke Consent buttons. Zero child identifiers requested.
-2. **Step 2 — Choose Cloud or Device Backup Folder:** Launches Android `ACTION_OPEN_DOCUMENT_TREE` so the parent selects their preferred folder (local device, SD card, USB drive, or a local folder kept in sync by a cloud app) with persistent URI access. Some cloud providers (e.g. Google Drive, OneDrive) do not expose directory selection through `ACTION_OPEN_DOCUMENT_TREE`, so direct cloud targets are not guaranteed; the UI says so and recommends a locally synced folder.
+1. **Step 1 — Adult Guardian Consent:** Requires both the explicit `18+` checkbox and `consent-local-checkbox` (local-only, zero-custody acknowledgement, matching Flow 1), guardian label input, and Save/Revoke Consent buttons. Zero child identifiers requested.
+2. **Step 2 — Choose Cloud or Device Backup Folder:** Launches Android `ACTION_OPEN_DOCUMENT_TREE` so the parent selects their preferred folder (local device, SD card, USB drive, or a locally synced cloud folder) with persistent URI access. Note that Google Drive and OneDrive do not support `ACTION_OPEN_DOCUMENT_TREE` directory selection directly; direct OAuth cloud adapters follow under `#52`.
 3. **Step 3 — Connect On-Device Wireless Debugging:** Guides one-time pairing without a PC or separate Shizuku install (`Open Developer Options`, `Start Pairing Notification` with inline 6-digit `RemoteInput`, manual `Port + 6-Digit Code` fallback, `Connect + Run Doctor`). Clearly warns when Minecraft is set to `Application` storage that switching to `External` does not move older worlds.
-4. **Step 4 — Scan, Back Up, Verify, Export & Restore:** Plain-language buttons for `Scan Worlds`, `Back Up Worlds`, `Verify Vault`, `Export .mcworld` (via `FileProvider`), and non-destructive `Restore Latest Snapshot` (rotating prior `games/` first).
+4. **Step 4 — Scan, Back Up, Verify, Export, Restore & Confirm Load:** Plain-language buttons for `Scan Worlds`, `Back Up Worlds`, `Verify Vault`, `Export .mcworld` (via `FileProvider`), non-destructive `Restore Latest Snapshot` (rotating prior `games/` first), and Criterion `(c)` `Confirm Load` receipt recording (`FR-15`, `receipts/<id>.json`).

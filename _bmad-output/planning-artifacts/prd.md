@@ -15,7 +15,7 @@ status: final
 - **Source Discussion:** https://github.com/combsmith/incubator/discussions/5
 - **Seeded from:** `brief.md` (updated `2026-12-25`); `brainstorm.md`, `market-research.md`, `ost.md`, and `_bmad-output/evidence/change-list.md` (signed off `2026-12-25`)
 - **Owner:** John 📋 (PM), `bmad-prd` `update` (`v1.0` Evidence Programme → `v2.0` Product & Evidence Programme)
-- **Last updated:** 2026-12-26
+- **Last updated:** 2026-12-27
 
 > **Version 2.0 Scope & Decider Authorization Note (`2026-12-25`).**
 > `prd.md` `v1.0` (`2026-10-21`) scoped the pre-product Evidence Programme only. On **2026-12-25**,
@@ -41,6 +41,14 @@ status: final
 > `27.0` Version Audit) and `FR-18` (Snapshot Comparison / Rewind Diff). **`v0.2.0` adds zero cloud
 > storage, zero telemetry, zero billing/app-store code, zero third-party runtime dependencies, and
 > lifts no `CL-13` commercial gate.**
+>
+> **Version `v0.3.0` Addendum — On-Device Android App & User-Selected Cloud Storage (`2026-12-27`).**
+> Authorized by the Decider on `2026-12-27` (`3.1` & `3.2`) following live Galaxy S22 / Android 16
+> sandbox experiments (`share-sheet.md`). Adds `FR-19`–`FR-22` (`ADR-008`) for a standalone Java 17
+> Android companion (`com.combsmith.worldchest`) using guided `127.0.0.1` Wireless Debugging pairing
+> and a user-selected SAF `StorageTarget` vault. **`v0.3.0` keeps zero CombSmith server custody of
+> minors' data, zero billing/telemetry, and no Play Store publication until `#57` review (including
+> `libadb-android:3.1.1`'s transitive `LGPL-3.0` `spake2-android:2.2.1` dependency) and `CL-13` close.**
 
 ---
 
@@ -48,7 +56,7 @@ status: final
 
 This document is the single Product Requirements source of truth for:
 - **Part A (§1–§3):** Vision, Target Users, User Journeys (`UJ-1`–`UJ-8`), and Glossary.
-- **Part B (§4):** Product Functional Requirements (`FR-01`–`FR-18`; `v0.1.0` MVP `FR-01`–`FR-16` plus `v0.2.0` hardening/audit/diff `FR-17`–`FR-18`).
+- **Part B (§4):** Product Functional Requirements (`FR-01`–`FR-22`; `v0.1.0` MVP `FR-01`–`FR-16`, `v0.2.0` hardening/audit/diff `FR-17`–`FR-18`, plus `v0.3.0` Android app & user-selected storage `FR-19`–`FR-22`).
 - **Part C (§5):** Product MVP (`v0.1.0`) Non-Functional Requirements (`NFR-01`–`NFR-10`).
 - **Part D (§6):** Integrated Post-Gate Architectural & Legal Decisions (`CL-12`, `CL-13`, `CL-14`).
 - **Part E (§7):** Active Evidence Programme Requirements (`EFR-1`–`EFR-8`, incorporating `CL-01`–`CL-11`).
@@ -184,9 +192,9 @@ exists (`mojang-watch.md`).
 
 ---
 
-## Part B — Product Functional Requirements (`v0.1.0` & `v0.2.0`)
+## Part B — Product Functional Requirements (`v0.1.0`, `v0.2.0` & `v0.3.0`)
 
-## 4. Functional Requirements (`FR-01` – `FR-18`)
+## 4. Functional Requirements (`FR-01` – `FR-22`)
 
 ### `FR-01` — Brand & Usage Guidelines Compliance
 All CLI banners/help/version output, Parent Web UI pages, generated reports/receipts, and docs must:
@@ -372,13 +380,13 @@ All CLI banners/help/version output, Parent Web UI pages, generated reports/rece
 ### `FR-19` — Guided On-Device Android Wireless Debugging Pairing & Loopback Transport (`v0.3.0`; `CL-12`)
 - Provides a standalone Android app (`com.combsmith.worldchest`, Java 17, `minSdk 30`, `targetSdk 36`)
   that pairs directly with the device's own `adbd` over `127.0.0.1` Wireless Debugging using
-  `MuntashirAkon/libadb-android:3.1.1` (elected under `Apache-2.0`) — **zero external `Shizuku` APK
-  and no computer required for daily backups**.
-- Uses `AdbMdns` (`adb-tls-pairing` and `adb-tls-connect`), manual `host/port/code` fallback, and a
-  pairing notification with `RemoteInput` so parents can enter the 6-digit pairing code directly
-  from the notification shade while viewing Android's Wireless Debugging screen. Because `targetSdk 36`
-  requires the `POST_NOTIFICATIONS` runtime permission (Android 13+), the app requests it at runtime and,
-  if denied, falls back to entering the pairing code in the in-app `Port + 6-Digit Code` fields.
+  `MuntashirAkon/libadb-android:3.1.1` (dual-licensed `GPL-3.0-or-later OR Apache-2.0`, elected
+  under `Apache-2.0`; **note transitive `LGPL-3.0` dependency `spake2-android:2.2.1` tracked under
+  `#57` before proprietary Play Store distribution**) — **zero external `Shizuku` APK and no
+  computer required for daily backups**.
+- Uses `AdbMdns` (`adb-tls-pairing` and `adb-tls-connect`), requests the Android 13+ `POST_NOTIFICATIONS`
+  runtime permission for the inline 6-digit `RemoteInput` pairing notification, and falls back
+  gracefully to manual in-app `host/port/code` fields when notification permission is denied.
 - Detects `Application` vs `External` storage mode via `doctor()` and warns parents explicitly
   before changing the setting that Bedrock `1.26.71.1` does **not** move pre-existing `Application`
   worlds (`/data/user/0/com.mojang.minecraftpe/games/...`) into `External` storage.
@@ -402,12 +410,12 @@ All CLI banners/help/version output, Parent Web UI pages, generated reports/rece
   and Android 14–16 `fuse-bpf` `games_pre_worldchest_<ts>` non-destructive restore sequence.
 
 ### `FR-22` — App `FileProvider` `.mcworld` Export & Restore Helper (`v0.3.0`)
-- Exports a single world from any vault snapshot as a sanitized `.mcworld` archive and serves it
-  through `androidx.core.content.FileProvider` (`content://com.combsmith.worldchest.fileprovider/exports/<name>.mcworld`)
+- Declares `<queries><package android:name="com.mojang.minecraftpe" /></queries>` in
+  `AndroidManifest.xml` for Android 11+ (`targetSdk=36`) package visibility, and exports a single
+  world from any vault snapshot as a sanitized `.mcworld` archive served through
+  `androidx.core.content.FileProvider` (`content://com.combsmith.worldchest.fileprovider/exports/<name>.mcworld`)
   with `FLAG_GRANT_READ_URI_PERMISSION`, satisfying Minecraft Bedrock's `PatternMatcher{GLOB: .*\.mcworld}`
-  intent filter on Android 14–16 (`targetSdk=36`). The manifest declares
-  `<queries><package android:name="com.mojang.minecraftpe" /></queries>` so Android 11+ package
-  visibility permits detecting Minecraft and resolving explicit intents to it.
+  intent filter.
 
 ---
 
@@ -548,11 +556,11 @@ Roll all 5 rows into `brief.md §6` and post a summary comment on worldchest Dis
   decision comment (target: ~5 working days of human test execution).
 - **SM-C1 Waitlist size (counter-metric):** Do not chase raw list size via urgency copy or dark
   patterns; rate vs pre-set threshold governs `SM-2`.
-- **SM-C2 Lines of product code written (counter-metric — updated `2026-12-26`):** Historical
-  pre-code freeze lifted **solely** for the Local-First & Parent-Owned-Storage `v0.1.0` MVP and
-  `v0.2.0` hardening/audit/diff release to retire Criterion `(c)` and close deferred security/spec
-  items. Still strictly **0 lines** of hosted cloud backend, telemetry, billing, or mobile app-store
-  code until commercial/legal gates close (`CL-13`).
+- **SM-C2 Lines of product code written (counter-metric — updated `2026-12-27`):** Historical
+  pre-code freeze lifted for the Local-First & Parent-Owned-Storage `v0.1.0` MVP, `v0.2.0`
+  hardening/audit/diff release, and `v0.3.0` Epic 9 Android prototype (`com.combsmith.worldchest`,
+  authorized `2026-12-27`). Still strictly **0 lines** of hosted cloud backend, telemetry, billing,
+  or public app-store submission code until commercial/legal gates close (`CL-13`, `#57`).
 - **SM-C3 Participant hand-holding (counter-metric):** Coaching during `EFR-3` invalidates that
   attempt's unaided count.
 
@@ -560,10 +568,10 @@ Roll all 5 rows into `brief.md §6` and post a summary comment on worldchest Dis
 
 1. **Conversion threshold & visitor floor (`EFR-1`):** Must be set and dated in `fake-door.md` before first visitor.
 2. **GA4 `G-RKM2V4WQ9D` retention / cookie notice & waitlist provider (`EFR-1`):** Freeze in `fake-door.md` before launch.
-3. **Physical `EFR-4` results:** iOS `Files` whole-folder capability (`#24`), Android 15 vs iOS Bedrock `>= 26.70` cross-version result (`#63`), and `ALLOW_BACKUP` output (`CL-09`).
+3. **Physical `EFR-4` results:** iOS `Files` whole-folder capability (`#24`) and Android 16 vs iOS Bedrock `>= 26.70` cross-version result (`#63`). (`ALLOW_BACKUP` / `dataExtractionRules` check `CL-09` recorded `2026-12-27` in `share-sheet.md`.)
 4. **Mojang written inquiry response (`EFR-5`):** Owner sends `eula-note.md` draft; track reply or non-response.
 5. **Post-decision incumbent watch (`EFR-7`):** Does watching stop at Story `#15` or continue if re-parked?
-6. **Future hosted-plan decisions (`CL-12`, `CL-13`, `CL-14`):** Embedded `libadb-android` vs Shizuku vs Desktop-only; full legal counsel review for COPPA / GDPR-K / TX SB 2420 / CA AB 1043 (`2027-01-01`); hosted R2/B2 unit economics vs BYOS-only forever.
+6. **Future hosted-plan & store-release decisions (`CL-12`, `CL-13`, `CL-14`):** `libadb-android:3.1.1` security audit + transitive `LGPL-3.0` (`spake2-android:2.2.1`) compliance/replacement + Google Play self-ADB review (`#57`; `ADR-008` selected embedded `libadb-android` with USB/`WebUSB` fallback for the `v0.3.0` Android build); full legal counsel review for COPPA / GDPR-K / TX SB 2420 / CA AB 1043 (`2027-01-01`); hosted R2/B2 unit economics vs BYOS-only forever.
 7. **232-world archive `MinimumCompatibleClientVersion` scan (`CL-05(c)`):** Run offline once owner connects the archive to `worldchest audit --folder` (`FR-17`) or `worldchest scan`.
 
 ## 12. Assumptions Index

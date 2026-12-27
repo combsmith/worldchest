@@ -8,12 +8,12 @@ baseline_version: 0.1.0
 stack: backend-python
 runtime: python-3.12-stdlib-only
 generated: 2026-12-25
-updated: 2026-12-26
+updated: 2026-12-27
 canonical_domain: https://worldchest.combsmith.com/
 publisher: CombSmith LLC
 contact: support@combsmith.com
-readiness_verdict: ready-for-release
-status: done
+readiness_verdict: in-progress-v030
+status: in-progress
 
 epics:
   - id: 1
@@ -285,7 +285,7 @@ epics:
       - id: "9.1"
         title: Android Domain Parity (Brand, Filter, NBT, Clutter & Compat)
         frs: [FR-21]
-        nfrs: [NFR-01, NFR-04, NFR-08, NFR-09]
+        nfrs: [NFR-04, NFR-08, NFR-09]
         adrs: [ADR-003, ADR-004, ADR-008]
         modules:
           - android/app/src/main/java/com/combsmith/worldchest/domain/
@@ -365,7 +365,7 @@ deferred_human_evidence:
 
 post_mvp_roadmap:
   - ref: "#57"
-    description: Embedded libadb-android APK evaluation (CL-12)
+    description: Google Play self-ADB policy review, libadb-android security audit & LGPL-3.0 spake2-android gate (CL-12)
   - ref: "#52"
     description: Parent-owned OAuth drive.file cloud sync (CL-14)
   - ref: "#43"
