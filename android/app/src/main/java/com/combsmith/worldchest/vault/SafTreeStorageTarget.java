@@ -216,11 +216,24 @@ public final class SafTreeStorageTarget implements StorageTarget {
         String name = leafName(safe);
         DocumentNodeOps.DocRef dirRef = ensureDir(dirPath);
         Map<String, DocumentNodeOps.DocRef> children = listDirCached(dirPath, dirRef);
-        if (children.containsKey(name)) {
+        DocumentNodeOps.DocRef existing = children.get(name);
+        if (existing != null) {
+            byte[] current;
+            try {
+                current = ops.readDoc(existing);
+            } catch (WorldChestException ignored) {
+                current = null;
+            }
+            if (Arrays.equals(data, current)) {
+                return;
+            }
+            // Incomplete or damaged copy from an interrupted write: repair in place.
+            writeAndVerifyExact(existing, data, safe);
             return;
         }
         String mime = safe.endsWith(".json") ? MIME_JSON : MIME_OCTET;
         DocumentNodeOps.DocRef fileRef = ops.createFile(dirRef, mime, name);
+        // Cache before writing: a retry then finds the partial document and repairs it in place.
         children.put(name, fileRef);
         writeAndVerifyExact(fileRef, data, safe);
     }

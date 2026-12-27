@@ -48,7 +48,7 @@ consult them before implementing changes, per the org `AGENTS.md` BMAD rules.
 - Lint: `.venv/bin/ruff check src tests`
 - Format check: `.venv/bin/ruff format --check src tests`
 - Typecheck: `.venv/bin/mypy --strict src tests`
-- Android build, lint & unit tests: `JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home ANDROID_HOME=/Users/dj/Library/Android/sdk gradle -p android test lintDebug assembleDebug`
+- Android build, lint & unit tests (requires JDK 21 and the Android SDK, with `JAVA_HOME`/`ANDROID_HOME` set for your machine): `gradle -p android test lintDebug assembleDebug`
 
 ## Required Environment Variables
 

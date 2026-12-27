@@ -54,6 +54,7 @@ public final class PairingNotificationReceiver extends BroadcastReceiver {
                                     .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
                                     .setContentTitle("WorldChest Wireless Pairing")
                                     .setContentText(message)
+                                    .setSubText(com.combsmith.worldchest.domain.BrandCompliance.OFFICIAL_DISCLAIMER)
                                     .setAutoCancel(true)
                                     .build());
                 }

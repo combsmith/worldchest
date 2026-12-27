@@ -264,7 +264,7 @@ public final class VaultEngine {
             String sha256 = digestHex("SHA-256", payload);
             String md5 = toHex(LegacyMd5.digest(payload));
             String blobPath = "blobs/" + sha256.substring(0, 2) + "/" + sha256;
-            if (storage.exists(blobPath)) {
+            if (blobMatches(blobPath, payload)) {
                 deduplicated += payload.length;
             } else {
                 storage.writeImmutableBytes(blobPath, payload);
@@ -331,7 +331,9 @@ public final class VaultEngine {
             if (data.length != entry.sizeBytes() || !digestHex("SHA-256", data).equals(entry.contentHash())) {
                 throw new IntegrityMismatchException("Corrupt blob during materialize: " + safePath);
             }
-            out.put(safePath, data);
+            if (out.put(safePath, data) != null) {
+                throw new IntegrityMismatchException("Duplicate normalized snapshot path: " + safePath);
+            }
         }
         return out;
     }
@@ -486,6 +488,17 @@ public final class VaultEngine {
         return new VerifyReport(
                 ok, snapCount, verifiedSnaps, snapErrors, rcptCount, rcptErrors,
                 blobCount, orphaned, corrupt, misplaced);
+    }
+
+    private boolean blobMatches(String blobPath, byte[] payload) {
+        if (!storage.exists(blobPath)) {
+            return false;
+        }
+        try {
+            return java.util.Arrays.equals(storage.readBytes(blobPath), payload);
+        } catch (WorldChestException exc) {
+            return false;
+        }
     }
 
     private List<String> verifySnapshotEntries(
@@ -712,7 +725,11 @@ public final class VaultEngine {
         for (int i = 0; i < arr.length(); i++) {
             parts.add(arr.getInt(i));
         }
-        return BedrockVersion.fromList(parts);
+        try {
+            return BedrockVersion.fromList(parts);
+        } catch (IllegalArgumentException exc) {
+            throw new JSONException("Invalid version for " + key + ": " + exc.getMessage());
+        }
     }
 
     private static List<String> readStringList(JSONArray arr) throws JSONException {

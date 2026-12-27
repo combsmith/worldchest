@@ -1,6 +1,7 @@
 package com.combsmith.worldchest.ui;
 
 import android.Manifest;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -76,10 +77,7 @@ public class MainActivity extends AppCompatActivity {
                 }
                 int flags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
                 getContentResolver().takePersistableUriPermission(uri, flags);
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                        .putString(KEY_TREE_URI, uri.toString())
-                        .apply();
-                initVaultFromUri(uri);
+                initVaultFromUri(uri, true);
             });
 
     private final ActivityResultLauncher<String> notificationPermissionLauncher =
@@ -141,7 +139,7 @@ public class MainActivity extends AppCompatActivity {
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         String savedUri = prefs.getString(KEY_TREE_URI, null);
         if (savedUri != null) {
-            initVaultFromUri(Uri.parse(savedUri));
+            initVaultFromUri(Uri.parse(savedUri), false);
         }
     }
 
@@ -151,7 +149,10 @@ public class MainActivity extends AppCompatActivity {
         executor.shutdownNow();
     }
 
-    private void initVaultFromUri(Uri treeUri) {
+    private void initVaultFromUri(Uri treeUri, boolean persist) {
+        vaultEngine = null;
+        lastReceiptId = null;
+        lastRestoredWorldIds = List.of();
         executor.execute(() -> {
             try {
                 AndroidSafDocumentNodeOps ops =
@@ -160,6 +161,11 @@ public class MainActivity extends AppCompatActivity {
                 VaultEngine engine = new VaultEngine(target);
                 VaultEngine.ConsentRecord consent = engine.getConsent();
                 vaultEngine = engine;
+                if (persist) {
+                    getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                            .putString(KEY_TREE_URI, treeUri.toString())
+                            .apply();
+                }
                 runOnUiThread(() -> {
                     tvFolderStatus.setText("Vault folder selected: " + treeUri.getLastPathSegment());
                     if (consent != null && consent.guardianConfirmedAdult()) {
@@ -355,8 +361,10 @@ public class MainActivity extends AppCompatActivity {
                 viewIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 appendLogAsync("Exported " + firstWorld.levelName() + " to " + contentUri);
                 runOnUiThread(() -> {
-                    if (viewIntent.resolveActivity(getPackageManager()) != null) {
+                    try {
                         startActivity(Intent.createChooser(viewIntent, "Export .mcworld"));
+                    } catch (ActivityNotFoundException exc) {
+                        appendLog("No app found to open .mcworld export.");
                     }
                 });
             } catch (RuntimeException exc) {
@@ -375,10 +383,17 @@ public class MainActivity extends AppCompatActivity {
                     return;
                 }
                 VaultEngine.SnapshotManifest latest = snaps.get(0);
+                WorldChestAdbManager adb = WorldChestAdbManager.getInstance(this);
+                WorldChestAdbManager.DeviceDoctorResult doc = adb.diagnose();
+                lastGameVersion = doc.minecraftVersion();
                 CompatibilityChecker.CompatibilityReport compat =
                         CompatibilityChecker.checkRestoreCompatibility(latest.worlds(), lastGameVersion);
                 if (!compat.compatible()) {
                     throw new VersionIncompatibleException(compat.issues().get(0).message());
+                }
+                if (!compat.fullyVerified()) {
+                    appendLogAsync("Advisory: compatibility could not be fully verified (missing version info for "
+                            + compat.unverifiedWorldIds().size() + " world(s) or the destination); restoring anyway.");
                 }
                 Map<String, byte[]> files = engine.materializeSnapshot(latest.snapshotId());
                 String tag = TAG_TS.format(Instant.now());

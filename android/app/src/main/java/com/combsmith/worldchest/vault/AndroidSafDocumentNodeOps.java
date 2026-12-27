@@ -45,7 +45,8 @@ public final class AndroidSafDocumentNodeOps implements DocumentNodeOps {
         };
         try (Cursor cursor = resolver.query(childrenUri, projection, null, null, null)) {
             if (cursor == null) {
-                return out;
+                throw new WorldChestException(
+                        "SAF provider returned no listing for directory: " + dir.name());
             }
             while (cursor.moveToNext()) {
                 String docId = cursor.getString(0);
