@@ -188,11 +188,12 @@ public final class AdbScripts {
         if (exactLen > Integer.MAX_VALUE) {
             throw new UnsafeArchiveException("Remote tar length exceeds buffer limit: " + exactLen);
         }
-        byte[] target = new byte[(int) exactLen];
+        final int totalLen = (int) exactLen;
+        byte[] target = new byte[totalLen];
         byte[] chunk = new byte[32 * 1024];
         int received = 0;
-        while (received < exactLen) {
-            int toRead = (int) Math.min(chunk.length, exactLen - received);
+        while (received < totalLen) {
+            int toRead = Math.min(chunk.length, totalLen - received);
             int n = readIgnoreZeroCheckClose(in, chunk, 0, toRead);
             if (n < 0) {
                 throw new DeviceAccessException(
