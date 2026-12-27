@@ -376,7 +376,9 @@ All CLI banners/help/version output, Parent Web UI pages, generated reports/rece
   and no computer required for daily backups**.
 - Uses `AdbMdns` (`adb-tls-pairing` and `adb-tls-connect`), manual `host/port/code` fallback, and a
   pairing notification with `RemoteInput` so parents can enter the 6-digit pairing code directly
-  from the notification shade while viewing Android's Wireless Debugging screen.
+  from the notification shade while viewing Android's Wireless Debugging screen. Because `targetSdk 36`
+  requires the `POST_NOTIFICATIONS` runtime permission (Android 13+), the app requests it at runtime and,
+  if denied, falls back to entering the pairing code in the in-app `Port + 6-Digit Code` fields.
 - Detects `Application` vs `External` storage mode via `doctor()` and warns parents explicitly
   before changing the setting that Bedrock `1.26.71.1` does **not** move pre-existing `Application`
   worlds (`/data/user/0/com.mojang.minecraftpe/games/...`) into `External` storage.
@@ -403,7 +405,9 @@ All CLI banners/help/version output, Parent Web UI pages, generated reports/rece
 - Exports a single world from any vault snapshot as a sanitized `.mcworld` archive and serves it
   through `androidx.core.content.FileProvider` (`content://com.combsmith.worldchest.fileprovider/exports/<name>.mcworld`)
   with `FLAG_GRANT_READ_URI_PERMISSION`, satisfying Minecraft Bedrock's `PatternMatcher{GLOB: .*\.mcworld}`
-  intent filter on Android 14–16 (`targetSdk=36`).
+  intent filter on Android 14–16 (`targetSdk=36`). The manifest declares
+  `<queries><package android:name="com.mojang.minecraftpe" /></queries>` so Android 11+ package
+  visibility permits detecting Minecraft and resolving explicit intents to it.
 
 ---
 
