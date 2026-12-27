@@ -391,13 +391,13 @@ As a maintainer, I want full offline verification (unit + E2E tests, `>= 90%` br
 
 ---
 
-## Epic 9: On-Device Android Mobile App & User-Selected Cloud Storage (`v0.3.0`, `in-progress`)
+## Epic 9: On-Device Android Mobile App & User-Selected Cloud Storage (`v0.3.0`, `done`)
 
 Delivers the standalone Java 17 Android companion (`com.combsmith.worldchest`) embedding guided `127.0.0.1` Wireless Debugging pairing (`libadb-android:3.1.1`, `Apache-2.0`; transitive `LGPL-3.0` `spake2-android:2.2.1` tracked under `#57`) and user-selected SAF `StorageTarget` vaults with byte-compatible `v1` schemas.
 
 ### Story 9.1: Android Domain Parity — Brand, Filter, NBT, Clutter & Compatibility (`FR-21`, `ADR-008`)
 
-**Status:** `pending`
+**Status:** `done`
 
 As a parent using the Android app, I want the exact same brand compliance, user-content-only filter, bounded `level.dat` NBT parser, 6-flag clutter analysis, and downgrade guard as the Python core so backups are safe, crash-free, and EULA-compliant on-device.
 
@@ -408,7 +408,7 @@ As a parent using the Android app, I want the exact same brand compliance, user-
 
 ### Story 9.2: Pluggable User-Selected `StorageTarget` & `v1` Cross-Platform Vault Engine (`FR-20`, `FR-21`)
 
-**Status:** `pending`
+**Status:** `done`
 
 As a parent, I want to pick my own backup folder (device, SD card, USB, or synced cloud folder) during setup via Android `ACTION_OPEN_DOCUMENT_TREE` and have the vault match Python `WorldChest`'s `v1` format so I keep custody of my family's worlds and can verify/restore across devices.
 
@@ -420,7 +420,7 @@ As a parent, I want to pick my own backup folder (device, SD card, USB, or synce
 
 ### Story 9.3: Embedded `libadb-android` Wireless Pairing, Doctor, Streaming Pull & `fuse-bpf` Restore (`FR-19`, `ADR-008`)
 
-**Status:** `pending`
+**Status:** `done`
 
 As a parent without a PC or external Shizuku APK, I want guided on-device `127.0.0.1` Wireless Debugging pairing (`AdbMdns` + notification `RemoteInput`), storage-mode diagnostics warning about `Application` worlds, streaming backup, and non-destructive Android 14–16 `fuse-bpf` restore directly from my phone.
 
@@ -432,7 +432,7 @@ As a parent without a PC or external Shizuku APK, I want guided on-device `127.0
 
 ### Story 9.4: Parent UI, `FileProvider` `.mcworld` Export, CI Integration & `v0.3.0` Release (`FR-22`)
 
-**Status:** `pending`
+**Status:** `done`
 
 As a maintainer, I want a clean parent-facing Android `MainActivity`, `FileProvider`-backed `.mcworld` export, CI compilation/lint/unit-test checks (`ci.yml`), Carbon PR review, and honest `v0.3.0` release verification.
 

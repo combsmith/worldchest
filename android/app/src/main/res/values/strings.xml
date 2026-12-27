@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">WorldChest</string>
+    <string name="pairing_channel_name">Wireless Debugging Pairing</string>
+    <string name="pairing_channel_desc">Inline pairing code entry for on-device WorldChest setup</string>
+    <string name="log_idle">Ready. Complete steps 1 through 3 to back up or restore worlds.</string>
+    <string name="saf_provider_note">Local folders, SD/USB drives, and folder-tree apps (Nextcloud, Syncthing) work directly. Google Drive and OneDrive Android apps omit SAF directory-tree picking (planned direct OAuth adapter).</string>
+    <string name="storage_mode_note">Warning: switching Minecraft Settings > Storage > File Storage Location to External does not move pre-existing Application worlds.</string>
+</resources>

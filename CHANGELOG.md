@@ -11,6 +11,34 @@ Site: https://worldchest.combsmith.com/
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-27
+
+On-device Android companion app (`android/`, pure Java 17 + Groovy Gradle `9.9.4`,
+zero Kotlin/`.kts`, zero external Shizuku APK), user-selected SAF cloud/local vault
+storage with recoverable commit protocol, and live Android 16 hardware validation.
+Python core remains zero-dependency (`dependencies = []`) with no CombSmith cloud
+custody (`CL-13`).
+
+### Added
+- **Pure Java 17 Android App (`android/`, `Epic 9`, `FR-19`..`FR-22`, `ADR-008`):**
+  - `com.combsmith.worldchest` (`minSdk 30`, `targetSdk 36`, `compileSdk 36`, AGP `9.5.3`) with `<queries>` visibility for `com.mojang.minecraftpe`, `POST_NOTIFICATIONS` runtime handling with in-app fallback, and `FileProvider` `.mcworld` export (`content://com.combsmith.worldchest.fileprovider/exports/...`).
+  - Domain parity (`BrandCompliance`, `WorldFileFilter`, `BedrockNbtParser`, `CompatibilityChecker`): `ADR-003` include/skip filter, bounded LE NBT tags `0..12`, 6-flag clutter analysis, and downgrade guard.
+  - Pluggable `StorageTarget` (`FileStorageTarget`, `SafTreeStorageTarget`, `AndroidSafDocumentNodeOps`) and `VaultEngine` emitting Python-compatible `v1` schemas (`vault.json`, `blobs/<2>/<sha256>`, `snapshots/<id>.json`, `receipts/<id>.json`).
+  - Embedded `com.github.MuntashirAkon:libadb-android:3.1.1` (elected under `Apache-2.0`; transitive `LGPL-3.0` `spake2-android:2.2.1` tracked under `#57` for Play Store compliance) with BouncyCastle RSA-2048 X.509 cert generation, `PairingNotificationReceiver` inline `RemoteInput`, `AdbScripts`, and `fuse-bpf` `games_pre_worldchest_<ts>` restore.
+  - Dependency verification checksums committed in `android/gradle/verification-metadata.xml` with JitPack scoped strictly to `com.github.MuntashirAkon.*`.
+  - CI integration in `.github/workflows/ci.yml` (`gradle -p android test lintDebug assembleDebug`) and `android/**` excluded from Python-only `sonar-project.properties`.
+- **Live Android 16 Hardware Validation:**
+  - Verified on-device inline `RemoteInput` loopback Wireless Debugging pairing, `Doctor` (`EXTERNAL`, 3 worlds), backup to a user-selected SAF folder, Python `worldchest verify --all` (`ok: true`, 21 blobs, 0 errors) and `audit --snapshot` (3 worlds, 0 unreadable), on-device `fuse-bpf` restore, playable in-game world load, and Criterion `(c)` receipt confirmation updated via `.next`/`.bak` recovery journals.
+
+### Fixed
+- **Framed `AdbStream` Reads (`libadb-android:3.1.1` `mPendingClose` deadlock):** Added `WC_TAR_LEN:<bytes>` length-prefixed tar pull (`AdbScripts.buildFramedPullTarCommand` / `readFramedTarBytes`) and marker-terminated reads for `runShell` and `pushBytes` so `WorldChestAdbManager` never calls `read()` past EOF on multi-packet streams.
+
+### Security & Reliability
+- Recoverable commit protocol on `SafTreeStorageTarget` (`<name>.next` verified write -> `<name>.bak` of last valid primary -> primary `"wt"` rewrite -> read-back verify; automatic recovery and repair on read without silent reinitialization).
+- Per-directory SAF child-URI caching avoiding $O(N^2)$ `findFile()` scans and duplicate `"vault (1).json"` suffixes.
+- Edge-to-edge inset handling (`android:fitsSystemWindows="true"`) on `targetSdk 36`.
+- Dual-checkbox parent consent (`18+` and local-only zero-custody acknowledgement) required before vault access.
+
 ## [0.2.0] - 2026-12-26
 
 Local-first hardening, vault integrity auditing, migration readiness audit, and

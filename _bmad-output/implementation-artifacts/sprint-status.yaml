@@ -3,8 +3,8 @@
 # Publisher: CombSmith LLC | Contact: support@combsmith.com | URL: https://worldchest.combsmith.com/
 
 project: worldchest
-version: 0.2.0
-baseline_version: 0.1.0
+version: 0.3.0
+baseline_version: 0.2.0
 stack: backend-python
 runtime: python-3.12-stdlib-only
 generated: 2026-12-25
@@ -12,8 +12,8 @@ updated: 2026-12-27
 canonical_domain: https://worldchest.combsmith.com/
 publisher: CombSmith LLC
 contact: support@combsmith.com
-readiness_verdict: in-progress-v030
-status: in-progress
+readiness_verdict: ready-v030
+status: done
 
 epics:
   - id: 1
@@ -280,7 +280,7 @@ epics:
   - id: 9
     title: On-Device Android Mobile App & User-Selected Cloud Storage
     refs: ["FR-19", "FR-20", "FR-21", "FR-22", "ADR-008"]
-    status: in-progress
+    status: done
     stories:
       - id: "9.1"
         title: Android Domain Parity (Brand, Filter, NBT, Clutter & Compat)
@@ -289,7 +289,7 @@ epics:
         adrs: [ADR-003, ADR-004, ADR-008]
         modules:
           - android/app/src/main/java/com/combsmith/worldchest/domain/
-        status: pending
+        status: done
       - id: "9.2"
         title: Pluggable User-Selected StorageTarget & v1 Vault Engine
         frs: [FR-20, FR-21]
@@ -297,7 +297,7 @@ epics:
         adrs: [ADR-001, ADR-002, ADR-008]
         modules:
           - android/app/src/main/java/com/combsmith/worldchest/vault/
-        status: pending
+        status: done
       - id: "9.3"
         title: Embedded libadb-android Pairing, Doctor & fuse-bpf Restore
         frs: [FR-19]
@@ -305,7 +305,7 @@ epics:
         adrs: [ADR-005, ADR-008]
         modules:
           - android/app/src/main/java/com/combsmith/worldchest/adb/
-        status: pending
+        status: done
       - id: "9.4"
         title: Parent UI, FileProvider .mcworld Export, CI & v0.3.0 Release
         frs: [FR-22]
@@ -315,22 +315,32 @@ epics:
           - android/app/src/main/java/com/combsmith/worldchest/ui/MainActivity.java
           - .github/workflows/ci.yml
           - sonar-project.properties
-        status: pending
+        status: done
 
-# v0.2.0 verification (measured offline via pytest-cov, mypy, ruff, gitleaks)
+# v0.3.0 verification (measured offline via pytest-cov, mypy, ruff, gradle test/lintDebug/assembleDebug, and live Android 16 hardware E2E)
 verification:
-  version: 0.2.0
-  baseline_version: 0.1.0
-  date: 2026-12-26
+  version: 0.3.0
+  baseline_version: 0.2.0
+  date: 2026-12-27
   tests_passed: 440
   statements: 4824
   branches: 1614
   branch_coverage_pct: 95.54
+  android_junit_suites: 5
+  android_junit_tests_passed: 19
+  android_lint: clean
+  android_apk_assemble_debug: clean
+  s22_android16_hardware_e2e: verified
   mypy_strict: clean
   ruff_check: clean
   ruff_format: clean
   inline_suppressions: 0
   runtime_dependencies: 0
+  baseline_v020:
+    tests_passed: 440
+    statements: 4824
+    branches: 1614
+    branch_coverage_pct: 95.54
   baseline_v010:
     tests_passed: 363
     statements: 3383

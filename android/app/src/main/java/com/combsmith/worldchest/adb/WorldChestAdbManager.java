@@ -1,0 +1,396 @@
+package com.combsmith.worldchest.adb;
+
+import android.content.Context;
+import android.os.Build;
+import android.util.Base64;
+
+import com.combsmith.worldchest.domain.BedrockVersion;
+import com.combsmith.worldchest.domain.DeviceAccessException;
+import com.combsmith.worldchest.domain.StorageLocation;
+
+import org.bouncycastle.asn1.x500.X500Name;
+import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
+import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
+import org.bouncycastle.jce.provider.BouncyCastleProvider;
+import org.bouncycastle.operator.OperatorCreationException;
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyFactory;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.NoSuchAlgorithmException;
+import java.security.PrivateKey;
+import java.security.SecureRandom;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateException;
+import java.security.cert.CertificateFactory;
+import java.security.spec.InvalidKeySpecException;
+import java.security.spec.PKCS8EncodedKeySpec;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import io.github.muntashirakon.adb.AbsAdbConnectionManager;
+import io.github.muntashirakon.adb.AdbStream;
+
+/** Embedded libadb-android loopback connection manager for on-device Wireless Debugging. */
+public final class WorldChestAdbManager extends AbsAdbConnectionManager {
+    private static final String LOOPBACK_HOST = "127.0.0.1";
+    private static final String RC_MARKER = "__WC_RC__";
+    private static final String PUSH_OK_MARKER = "WORLDCHEST_PUSH_OK";
+    private static final BouncyCastleProvider BC_PROVIDER = new BouncyCastleProvider();
+
+    private static volatile WorldChestAdbManager instance;
+
+    private final Context appContext;
+    private final PrivateKey privateKey;
+    private final Certificate certificate;
+
+    public record ShellResult(int exitCode, String output) {
+    }
+
+    public record DeviceDoctorResult(
+            boolean connected,
+            String model,
+            String androidRelease,
+            boolean minecraftInstalled,
+            BedrockVersion minecraftVersion,
+            Boolean allowBackup,
+            String dataExtractionRules,
+            StorageLocation storageLocation,
+            List<String> worldIds,
+            List<String> warnings) {
+    }
+
+    public static synchronized WorldChestAdbManager getInstance(Context context) {
+        if (instance == null) {
+            instance = new WorldChestAdbManager(context.getApplicationContext());
+        }
+        return instance;
+    }
+
+    private WorldChestAdbManager(Context appContext) {
+        this.appContext = appContext;
+        try {
+            File keyDir = new File(appContext.getFilesDir(), "adb_keys");
+            if (!keyDir.exists() && !keyDir.mkdirs()) {
+                throw new DeviceAccessException("Unable to create ADB key directory");
+            }
+            File privFile = new File(keyDir, "worldchest_rsa.pk8");
+            File certFile = new File(keyDir, "worldchest_cert.der");
+            if (privFile.isFile() && certFile.isFile()) {
+                this.privateKey = loadPrivateKey(privFile);
+                this.certificate = loadCertificate(certFile);
+            } else {
+                KeyPair pair = generateRsa2048KeyPair();
+                Certificate cert = buildSelfSignedCert(pair);
+                writePrivateBytes(privFile, pair.getPrivate().getEncoded());
+                writePrivateBytes(certFile, cert.getEncoded());
+                this.privateKey = pair.getPrivate();
+                this.certificate = cert;
+            }
+        } catch (IOException
+                 | NoSuchAlgorithmException
+                 | InvalidKeySpecException
+                 | CertificateException
+                 | OperatorCreationException exc) {
+            throw new DeviceAccessException("Failed to initialize ADB identity keypair", exc);
+        }
+        setApi(Build.VERSION.SDK_INT);
+        setHostAddress(LOOPBACK_HOST);
+    }
+
+    @Override
+    protected PrivateKey getPrivateKey() {
+        return privateKey;
+    }
+
+    @Override
+    protected Certificate getCertificate() {
+        return certificate;
+    }
+
+    @Override
+    protected String getDeviceName() {
+        return "WorldChest";
+    }
+
+    public boolean pairLoopback(int pairingPort, String pairingCode) {
+        int validPort = AdbScripts.validatePort(pairingPort);
+        String validCode = AdbScripts.validatePairingCode(pairingCode);
+        try {
+            return pair(LOOPBACK_HOST, validPort, validCode);
+        } catch (Exception exc) {
+            throw new DeviceAccessException(
+                    "Wireless Debugging pairing failed on 127.0.0.1:" + validPort + ": " + exc.getMessage(),
+                    exc);
+        }
+    }
+
+    public boolean connectLoopback(Integer connectPortOrNull) {
+        try {
+            if (connectPortOrNull != null && connectPortOrNull > 0) {
+                int validPort = AdbScripts.validatePort(connectPortOrNull);
+                return connect(LOOPBACK_HOST, validPort);
+            }
+            return autoConnect(appContext, 10_000L);
+        } catch (Exception exc) {
+            throw new DeviceAccessException(
+                    "Wireless Debugging connection failed: " + exc.getMessage(), exc);
+        }
+    }
+
+    public ShellResult runShell(String command) {
+        String wrapped = command + "\n__wc_ec=$?\nprintf '\\n" + RC_MARKER + "%d\\n' \"$__wc_ec\"\n";
+        try (AdbStream stream = openStream("exec:sh -c " + AdbScripts.posixQuote(wrapped))) {
+            String raw = readUntilMarkerLine(stream.openInputStream(), RC_MARKER);
+            int idx = raw.lastIndexOf(RC_MARKER);
+            if (idx < 0) {
+                return new ShellResult(-1, raw.trim());
+            }
+            String body = raw.substring(0, idx).trim();
+            String rcTail = raw.substring(idx + RC_MARKER.length()).trim();
+            int newline = rcTail.indexOf('\n');
+            String rcToken = newline >= 0 ? rcTail.substring(0, newline).trim() : rcTail;
+            int exitCode = Integer.parseInt(rcToken);
+            return new ShellResult(exitCode, body);
+        } catch (Exception exc) {
+            throw new DeviceAccessException("ADB shell command failed: " + exc.getMessage(), exc);
+        }
+    }
+
+    public DeviceDoctorResult diagnose() {
+        ShellResult modelRes = runShell("getprop ro.product.model");
+        ShellResult relRes = runShell("getprop ro.build.version.release");
+        ShellResult dumpsysRes = runShell("dumpsys package " + AdbScripts.MINECRAFT_PACKAGE);
+        AdbScripts.DumpsysInfo dumpsys = AdbScripts.parseDumpsysPackage(dumpsysRes.output());
+        List<String> warnings = new ArrayList<>();
+        if (!dumpsys.installed()) {
+            warnings.add("Package '" + AdbScripts.MINECRAFT_PACKAGE + "' is not installed.");
+            return new DeviceDoctorResult(
+                    true, modelRes.output(), relRes.output(),
+                    false, null, null, null,
+                    StorageLocation.UNKNOWN, List.of(), warnings);
+        }
+        ShellResult lsRes = runShell(AdbScripts.buildListWorldsCommand());
+        AdbScripts.WorldsProbe probe = AdbScripts.classifyWorldsProbe(
+                lsRes.exitCode(), lsRes.output(), lsRes.output());
+        if (!probe.warning().isEmpty()) {
+            warnings.add(probe.warning());
+        }
+        return new DeviceDoctorResult(
+                true,
+                modelRes.output(),
+                relRes.output(),
+                true,
+                dumpsys.version(),
+                dumpsys.allowBackup(),
+                dumpsys.dataExtractionRules(),
+                probe.storageLocation(),
+                probe.worldIds(),
+                warnings);
+    }
+
+    public Map<String, byte[]> pullComMojangFiles(boolean includeMedia) {
+        String cmd = AdbScripts.buildFramedPullTarCommand();
+        try (AdbStream stream = openStream("exec:sh -c " + AdbScripts.posixQuote(cmd))) {
+            byte[] tarBytes = AdbScripts.readFramedTarBytes(
+                    stream.openInputStream(),
+                    AdbScripts.DEFAULT_MAX_TAR_BYTES + 16L * 1024L * 1024L);
+            return AdbScripts.extractTarStream(
+                    new ByteArrayInputStream(tarBytes), includeMedia, AdbScripts.DEFAULT_MAX_TAR_BYTES);
+        } catch (DeviceAccessException exc) {
+            throw exc;
+        } catch (Exception exc) {
+            throw new DeviceAccessException("Failed pulling worlds via ADB: " + exc.getMessage(), exc);
+        }
+    }
+
+    public String restoreWorldsAndroid15Safe(
+            Map<String, byte[]> files, String timestampTag, boolean preserveUnselected) {
+        String validTag = AdbScripts.validateTimestampTag(timestampTag);
+        AdbScripts.RestoreBundle bundle = AdbScripts.buildRestoreTarGz(files);
+        String remoteTar = AdbScripts.REMOTE_TMP_DIR + "/worldchest-restore-" + validTag + ".tar.gz";
+        String stagedPath = AdbScripts.REMOTE_FILES_DIR + "/games_pre_worldchest_" + validTag;
+        try {
+            pushBytes(bundle.tarGzBytes(), remoteTar);
+            ShellResult stopRes = runShell("am force-stop " + AdbScripts.MINECRAFT_PACKAGE);
+            if (stopRes.exitCode() != 0) {
+                throw new DeviceAccessException("Failed stopping Minecraft: " + stopRes.output());
+            }
+            String script = AdbScripts.buildStageAndRestoreScript(
+                    validTag, bundle.worldIds(), preserveUnselected);
+            ShellResult stageRes = runShell(script);
+            if (stageRes.exitCode() != 0) {
+                throw new DeviceAccessException(
+                        "Restore failed (backup at " + stagedPath + "): " + stageRes.output());
+            }
+            ShellResult lsRes = runShell(AdbScripts.buildListWorldsCommand());
+            if (lsRes.exitCode() != 0) {
+                throw new DeviceAccessException(
+                        "Post-restore verification failed: " + lsRes.output());
+            }
+            Set<String> restoredIds = new HashSet<>(
+                    AdbScripts.classifyWorldsProbe(0, lsRes.output(), "").worldIds());
+            if (!restoredIds.containsAll(bundle.worldIds())) {
+                throw new DeviceAccessException(
+                        "Post-restore world listing missing expected worlds: " + bundle.worldIds());
+            }
+            boolean staged = AdbScripts.parseStagedMarker(stageRes.output());
+            return staged ? stagedPath : null;
+        } finally {
+            try {
+                runShell("rm -f " + AdbScripts.posixQuote(remoteTar));
+            } catch (DeviceAccessException ignored) {
+                // Best-effort temporary archive cleanup.
+            }
+        }
+    }
+
+    private void pushBytes(byte[] payload, String remotePath) {
+        String cmd = "head -c " + payload.length + " > " + AdbScripts.posixQuote(remotePath)
+                + " && echo " + PUSH_OK_MARKER;
+        try (AdbStream stream = openStream("exec:" + cmd)) {
+            OutputStream out = stream.openOutputStream();
+            int offset = 0;
+            int chunkSize = 16 * 1024;
+            while (offset < payload.length) {
+                int count = Math.min(chunkSize, payload.length - offset);
+                out.write(payload, offset, count);
+                offset += count;
+            }
+            out.flush();
+            String reply = readUntilMarkerLine(stream.openInputStream(), PUSH_OK_MARKER);
+            if (!reply.contains(PUSH_OK_MARKER)) {
+                throw new DeviceAccessException("Remote push missing confirmation marker: " + reply);
+            }
+        } catch (DeviceAccessException exc) {
+            throw exc;
+        } catch (Exception exc) {
+            throw new DeviceAccessException("Failed pushing restore archive: " + exc.getMessage(), exc);
+        }
+    }
+
+    private static String readUntilMarkerLine(InputStream in, String marker) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[16 * 1024];
+        while (true) {
+            int n;
+            try {
+                n = in.read(buf);
+            } catch (IOException exc) {
+                // libadb-android 3.1.1 throws IOException("Stream closed.") on remote CLSE/EOF.
+                if ("Stream closed.".equals(exc.getMessage())) {
+                    break;
+                }
+                throw exc;
+            }
+            if (n < 0) {
+                break;
+            }
+            out.write(buf, 0, n);
+            String current = out.toString(StandardCharsets.UTF_8.name());
+            int markerIdx = current.lastIndexOf(marker);
+            if (markerIdx >= 0 && current.indexOf('\n', markerIdx) >= 0) {
+                // Stop immediately so we never block in AdbStream.read() after mPendingClose.
+                return current;
+            }
+        }
+        return out.toString(StandardCharsets.UTF_8.name());
+    }
+
+    private static byte[] readAllBytes(InputStream in) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[32 * 1024];
+        while (true) {
+            int n;
+            try {
+                n = in.read(buf);
+            } catch (IOException exc) {
+                // libadb-android 3.1.1 throws IOException("Stream closed.") on remote CLSE/EOF.
+                if ("Stream closed.".equals(exc.getMessage())) {
+                    break;
+                }
+                throw exc;
+            }
+            if (n < 0) {
+                break;
+            }
+            out.write(buf, 0, n);
+        }
+        return out.toByteArray();
+    }
+
+    private static KeyPair generateRsa2048KeyPair() throws NoSuchAlgorithmException {
+        KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
+        kpg.initialize(2048, new SecureRandom());
+        return kpg.generateKeyPair();
+    }
+
+    private static Certificate buildSelfSignedCert(KeyPair pair)
+            throws OperatorCreationException, CertificateException {
+        long now = System.currentTimeMillis();
+        Date notBefore = new Date(now - 60_000L);
+        Date notAfter = new Date(now + 10L * 365L * 24L * 60L * 60L * 1000L);
+        X500Name issuer = new X500Name("CN=WorldChest");
+        JcaX509v3CertificateBuilder builder = new JcaX509v3CertificateBuilder(
+                issuer,
+                BigInteger.valueOf(now),
+                notBefore,
+                notAfter,
+                issuer,
+                pair.getPublic());
+        var signer = new JcaContentSignerBuilder("SHA256WithRSA")
+                .setProvider(BC_PROVIDER)
+                .build(pair.getPrivate());
+        return new JcaX509CertificateConverter()
+                .setProvider(BC_PROVIDER)
+                .getCertificate(builder.build(signer));
+    }
+
+    private static PrivateKey loadPrivateKey(File file)
+            throws IOException, NoSuchAlgorithmException, InvalidKeySpecException {
+        byte[] encoded = readFileBytes(file);
+        return KeyFactory.getInstance("RSA").generatePrivate(new PKCS8EncodedKeySpec(encoded));
+    }
+
+    private static Certificate loadCertificate(File file) throws IOException, CertificateException {
+        try (FileInputStream fis = new FileInputStream(file)) {
+            return CertificateFactory.getInstance("X.509").generateCertificate(fis);
+        }
+    }
+
+    private static byte[] readFileBytes(File file) throws IOException {
+        try (FileInputStream fis = new FileInputStream(file)) {
+            return readAllBytes(fis);
+        }
+    }
+
+    private static void writePrivateBytes(File file, byte[] bytes) throws IOException {
+        try (FileOutputStream fos = new FileOutputStream(file)) {
+            fos.write(bytes);
+            fos.flush();
+        }
+        file.setReadable(false, false);
+        file.setReadable(true, true);
+        file.setWritable(false, false);
+        file.setWritable(true, true);
+    }
+
+    public static String encodeStatusPreview(byte[] data) {
+        return Base64.encodeToString(data, Base64.NO_WRAP);
+    }
+}

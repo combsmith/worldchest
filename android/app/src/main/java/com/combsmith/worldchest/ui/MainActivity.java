@@ -1,0 +1,459 @@
+package com.combsmith.worldchest.ui;
+
+import android.Manifest;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.Settings;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.TextView;
+
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
+
+import com.combsmith.worldchest.R;
+import com.combsmith.worldchest.adb.AdbScripts;
+import com.combsmith.worldchest.adb.PairingNotificationHelper;
+import com.combsmith.worldchest.adb.WorldChestAdbManager;
+import com.combsmith.worldchest.domain.BedrockVersion;
+import com.combsmith.worldchest.domain.BrandCompliance;
+import com.combsmith.worldchest.domain.CompatibilityChecker;
+import com.combsmith.worldchest.domain.VersionIncompatibleException;
+import com.combsmith.worldchest.domain.WorldMetadata;
+import com.combsmith.worldchest.vault.AndroidSafDocumentNodeOps;
+import com.combsmith.worldchest.vault.SafTreeStorageTarget;
+import com.combsmith.worldchest.vault.VaultEngine;
+
+import java.io.File;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/** Four-step parent UI for consent, SAF vault selection, Wireless Debugging, and backup/restore. */
+public class MainActivity extends AppCompatActivity {
+    private static final String PREFS_NAME = "worldchest_prefs";
+    private static final String KEY_TREE_URI = "vault_tree_uri";
+    private static final DateTimeFormatter TAG_TS =
+            DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC);
+
+    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+
+    private EditText inputGuardianLabel;
+    private CheckBox checkboxAdult18;
+    private CheckBox checkboxLocalCustody;
+    private TextView tvConsentStatus;
+    private TextView tvFolderStatus;
+    private EditText inputPairingPort;
+    private EditText inputPairingCode;
+    private EditText inputConnectPort;
+    private TextView tvAdbStatus;
+    private TextView tvOperationLog;
+
+    private volatile VaultEngine vaultEngine;
+    private volatile BedrockVersion lastGameVersion;
+    private volatile String lastModel = "Android";
+    private volatile String lastReceiptId;
+    private volatile List<String> lastRestoredWorldIds = List.of();
+
+    private final ActivityResultLauncher<Uri> folderPickerLauncher =
+            registerForActivityResult(new ActivityResultContracts.OpenDocumentTree(), uri -> {
+                if (uri == null) {
+                    appendLog("Folder selection canceled.");
+                    return;
+                }
+                int flags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+                getContentResolver().takePersistableUriPermission(uri, flags);
+                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                        .putString(KEY_TREE_URI, uri.toString())
+                        .apply();
+                initVaultFromUri(uri);
+            });
+
+    private final ActivityResultLauncher<String> notificationPermissionLauncher =
+            registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {
+                if (granted) {
+                    PairingNotificationHelper.postPairingNotification(this);
+                    appendLog("Posted inline pairing notification.");
+                } else {
+                    appendLog("Notification permission denied; use the in-app pairing port and code boxes below.");
+                }
+            });
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_main);
+
+        TextView tvBanner = findViewById(R.id.tv_brand_banner);
+        tvBanner.setText(BrandCompliance.formatBrandBanner());
+
+        inputGuardianLabel = findViewById(R.id.input_guardian_label);
+        checkboxAdult18 = findViewById(R.id.checkbox_adult_18);
+        checkboxLocalCustody = findViewById(R.id.checkbox_local_custody);
+        tvConsentStatus = findViewById(R.id.tv_consent_status);
+        tvFolderStatus = findViewById(R.id.tv_folder_status);
+        inputPairingPort = findViewById(R.id.input_pairing_port);
+        inputPairingCode = findViewById(R.id.input_pairing_code);
+        inputConnectPort = findViewById(R.id.input_connect_port);
+        tvAdbStatus = findViewById(R.id.tv_adb_status);
+        tvOperationLog = findViewById(R.id.tv_operation_log);
+
+        Button btnSaveConsent = findViewById(R.id.btn_save_consent);
+        Button btnChooseFolder = findViewById(R.id.btn_choose_folder);
+        Button btnOpenWireless = findViewById(R.id.btn_open_wireless_settings);
+        Button btnPostPairingNotif = findViewById(R.id.btn_post_pairing_notification);
+        Button btnPairAndConnect = findViewById(R.id.btn_pair_and_connect);
+        Button btnConnectDoctor = findViewById(R.id.btn_connect_doctor);
+        Button btnScanWorlds = findViewById(R.id.btn_scan_worlds);
+        Button btnBackupWorlds = findViewById(R.id.btn_backup_worlds);
+        Button btnVerifyVault = findViewById(R.id.btn_verify_vault);
+        Button btnExportMcworld = findViewById(R.id.btn_export_mcworld);
+        Button btnRestoreLatest = findViewById(R.id.btn_restore_latest);
+        Button btnConfirmLoad = findViewById(R.id.btn_confirm_load);
+
+        btnSaveConsent.setOnClickListener(v -> handleSaveConsent());
+        btnChooseFolder.setOnClickListener(v -> folderPickerLauncher.launch(null));
+        btnOpenWireless.setOnClickListener(v ->
+                startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)));
+        btnPostPairingNotif.setOnClickListener(v -> handlePostPairingNotification());
+        btnPairAndConnect.setOnClickListener(v -> handlePairAndDoctor());
+        btnConnectDoctor.setOnClickListener(v -> handleConnectAndDoctor());
+        btnScanWorlds.setOnClickListener(v -> handleScanWorlds());
+        btnBackupWorlds.setOnClickListener(v -> handleBackupWorlds());
+        btnVerifyVault.setOnClickListener(v -> handleVerifyVault());
+        btnExportMcworld.setOnClickListener(v -> handleExportMcworld());
+        btnRestoreLatest.setOnClickListener(v -> handleRestoreLatest());
+        btnConfirmLoad.setOnClickListener(v -> handleConfirmLoad());
+
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        String savedUri = prefs.getString(KEY_TREE_URI, null);
+        if (savedUri != null) {
+            initVaultFromUri(Uri.parse(savedUri));
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        executor.shutdownNow();
+    }
+
+    private void initVaultFromUri(Uri treeUri) {
+        executor.execute(() -> {
+            try {
+                AndroidSafDocumentNodeOps ops =
+                        new AndroidSafDocumentNodeOps(getContentResolver(), treeUri);
+                SafTreeStorageTarget target = new SafTreeStorageTarget(treeUri.toString(), ops);
+                VaultEngine engine = new VaultEngine(target);
+                VaultEngine.ConsentRecord consent = engine.getConsent();
+                vaultEngine = engine;
+                runOnUiThread(() -> {
+                    tvFolderStatus.setText("Vault folder selected: " + treeUri.getLastPathSegment());
+                    if (consent != null && consent.guardianConfirmedAdult()) {
+                        tvConsentStatus.setText("Consent active for " + consent.guardianLabel());
+                    } else {
+                        tvConsentStatus.setText("Folder ready. Save Step 1 parent consent.");
+                    }
+                    appendLog("Loaded SAF vault target.");
+                });
+            } catch (RuntimeException exc) {
+                runOnUiThread(() -> {
+                    tvFolderStatus.setText("Folder error: " + exc.getMessage());
+                    appendLog("Folder error: " + exc.getMessage());
+                });
+            }
+        });
+    }
+
+    private void handleSaveConsent() {
+        VaultEngine engine = vaultEngine;
+        if (engine == null) {
+            tvConsentStatus.setText("Select a Step 2 backup folder first, then save consent.");
+            return;
+        }
+        boolean adult = checkboxAdult18.isChecked();
+        boolean localOnly = checkboxLocalCustody.isChecked();
+        String label = inputGuardianLabel.getText().toString();
+        executor.execute(() -> {
+            try {
+                VaultEngine.ConsentRecord record = engine.recordConsent(adult, localOnly, label);
+                runOnUiThread(() -> {
+                    tvConsentStatus.setText("Consent saved for " + record.guardianLabel());
+                    appendLog("Consent recorded (policy v" + record.policyVersion() + ").");
+                });
+            } catch (RuntimeException exc) {
+                runOnUiThread(() -> {
+                    tvConsentStatus.setText(exc.getMessage());
+                    appendLog("Consent error: " + exc.getMessage());
+                });
+            }
+        });
+    }
+
+    private void handlePostPairingNotification() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS);
+            return;
+        }
+        PairingNotificationHelper.postPairingNotification(this);
+        appendLog("Posted inline pairing notification.");
+    }
+
+    private void handlePairAndDoctor() {
+        String portText = inputPairingPort.getText().toString().trim();
+        String codeText = inputPairingCode.getText().toString().trim();
+        String connectText = inputConnectPort.getText().toString().trim();
+        executor.execute(() -> {
+            try {
+                int pairingPort = Integer.parseInt(portText);
+                Integer connectPort = connectText.isEmpty() ? null : Integer.parseInt(connectText);
+                WorldChestAdbManager manager = WorldChestAdbManager.getInstance(this);
+                boolean paired = manager.pairLoopback(pairingPort, codeText);
+                if (!paired) {
+                    runOnUiThread(() -> tvAdbStatus.setText("Pairing returned false. Check port and code."));
+                    return;
+                }
+                boolean connected = manager.connectLoopback(connectPort);
+                if (!connected) {
+                    runOnUiThread(() -> tvAdbStatus.setText("Paired, but connect failed. Enter Connect Port."));
+                    return;
+                }
+                showDoctorResult(manager.diagnose());
+            } catch (RuntimeException exc) {
+                runOnUiThread(() -> {
+                    tvAdbStatus.setText("ADB error: " + exc.getMessage());
+                    appendLog("ADB pair error: " + exc.getMessage());
+                });
+            }
+        });
+    }
+
+    private void handleConnectAndDoctor() {
+        String connectText = inputConnectPort.getText().toString().trim();
+        executor.execute(() -> {
+            try {
+                Integer connectPort = connectText.isEmpty() ? null : Integer.parseInt(connectText);
+                WorldChestAdbManager manager = WorldChestAdbManager.getInstance(this);
+                boolean connected = manager.connectLoopback(connectPort);
+                if (!connected) {
+                    runOnUiThread(() -> tvAdbStatus.setText("Connect failed. Pair first or check Connect Port."));
+                    return;
+                }
+                showDoctorResult(manager.diagnose());
+            } catch (RuntimeException exc) {
+                runOnUiThread(() -> {
+                    tvAdbStatus.setText("ADB error: " + exc.getMessage());
+                    appendLog("ADB connect error: " + exc.getMessage());
+                });
+            }
+        });
+    }
+
+    private void showDoctorResult(WorldChestAdbManager.DeviceDoctorResult doc) {
+        lastGameVersion = doc.minecraftVersion();
+        lastModel = doc.model() == null || doc.model().isEmpty() ? "Android" : doc.model();
+        String summary = "Doctor: " + doc.storageLocation().name()
+                + ", " + doc.worldIds().size() + " worlds"
+                + ", Minecraft " + (doc.minecraftVersion() == null ? "missing" : doc.minecraftVersion())
+                + ", Android " + doc.androidRelease()
+                + (doc.warnings().isEmpty() ? "" : "\n" + String.join(" ", doc.warnings()));
+        runOnUiThread(() -> {
+            tvAdbStatus.setText(summary);
+            appendLog(summary);
+        });
+    }
+
+    private void handleScanWorlds() {
+        executor.execute(() -> {
+            try {
+                VaultEngine engine = requireVault();
+                engine.requireConsent();
+                Map<String, byte[]> files = WorldChestAdbManager.getInstance(this).pullComMojangFiles(false);
+                int worldCount = countWorlds(files);
+                appendLogAsync("Scan OK: " + files.size() + " filtered files across " + worldCount + " worlds.");
+            } catch (RuntimeException exc) {
+                appendLogAsync("Scan failed: " + exc.getMessage());
+            }
+        });
+    }
+
+    private void handleBackupWorlds() {
+        executor.execute(() -> {
+            try {
+                VaultEngine engine = requireVault();
+                engine.requireConsent();
+                Map<String, byte[]> files = WorldChestAdbManager.getInstance(this).pullComMojangFiles(false);
+                VaultEngine.SnapshotManifest snap = engine.createSnapshot(
+                        files, "adb", lastModel, lastGameVersion, "On-device Android backup", false);
+                StringBuilder names = new StringBuilder();
+                for (WorldMetadata w : snap.worlds()) {
+                    if (names.length() > 0) {
+                        names.append(", ");
+                    }
+                    names.append(w.levelName());
+                }
+                appendLogAsync("Backup complete: " + snap.snapshotId()
+                        + " (" + snap.worlds().size() + " worlds: " + names
+                        + ", " + snap.files().size() + " files, "
+                        + snap.newlyStoredBytes() + " new B, "
+                        + snap.deduplicatedBytes() + " dedup B).");
+            } catch (RuntimeException exc) {
+                appendLogAsync("Backup failed: " + exc.getMessage());
+            }
+        });
+    }
+
+    private void handleVerifyVault() {
+        executor.execute(() -> {
+            try {
+                VaultEngine.VerifyReport report = requireVault().verifyAll();
+                appendLogAsync("Verify ok=" + report.ok()
+                        + " snapshots=" + report.verifiedSnapshots() + "/" + report.snapshotCount()
+                        + " receipts=" + report.receiptCount()
+                        + " blobs=" + report.blobCount()
+                        + " corrupt=" + report.corruptBlobs().size()
+                        + " misplaced=" + report.misplacedBlobs().size());
+            } catch (RuntimeException exc) {
+                appendLogAsync("Verify failed: " + exc.getMessage());
+            }
+        });
+    }
+
+    private void handleExportMcworld() {
+        executor.execute(() -> {
+            try {
+                VaultEngine engine = requireVault();
+                List<VaultEngine.SnapshotManifest> snaps = engine.listSnapshots();
+                if (snaps.isEmpty() || snaps.get(0).worlds().isEmpty()) {
+                    appendLogAsync("No snapshot available to export.");
+                    return;
+                }
+                VaultEngine.SnapshotManifest latest = snaps.get(0);
+                WorldMetadata firstWorld = latest.worlds().get(0);
+                File exportDir = new File(getCacheDir(), "exports");
+                File outFile = new File(exportDir, "worldchest-export.mcworld");
+                engine.exportWorldToMcworld(latest.snapshotId(), firstWorld.worldId(), outFile);
+                Uri contentUri = FileProvider.getUriForFile(
+                        this, "com.combsmith.worldchest.fileprovider", outFile);
+                Intent viewIntent = new Intent(Intent.ACTION_VIEW);
+                viewIntent.setDataAndType(contentUri, "application/octet-stream");
+                viewIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                appendLogAsync("Exported " + firstWorld.levelName() + " to " + contentUri);
+                runOnUiThread(() -> {
+                    if (viewIntent.resolveActivity(getPackageManager()) != null) {
+                        startActivity(Intent.createChooser(viewIntent, "Export .mcworld"));
+                    }
+                });
+            } catch (RuntimeException exc) {
+                appendLogAsync("Export failed: " + exc.getMessage());
+            }
+        });
+    }
+
+    private void handleRestoreLatest() {
+        executor.execute(() -> {
+            try {
+                VaultEngine engine = requireVault();
+                List<VaultEngine.SnapshotManifest> snaps = engine.listSnapshots();
+                if (snaps.isEmpty()) {
+                    appendLogAsync("No snapshot available to restore.");
+                    return;
+                }
+                VaultEngine.SnapshotManifest latest = snaps.get(0);
+                CompatibilityChecker.CompatibilityReport compat =
+                        CompatibilityChecker.checkRestoreCompatibility(latest.worlds(), lastGameVersion);
+                if (!compat.compatible()) {
+                    throw new VersionIncompatibleException(compat.issues().get(0).message());
+                }
+                Map<String, byte[]> files = engine.materializeSnapshot(latest.snapshotId());
+                String tag = TAG_TS.format(Instant.now());
+                String stagedPath = WorldChestAdbManager.getInstance(this)
+                        .restoreWorldsAndroid15Safe(files, tag, false);
+                List<String> worldIds = new ArrayList<>();
+                for (WorldMetadata w : latest.worlds()) {
+                    worldIds.add(w.worldId());
+                }
+                VaultEngine.RestoreReceipt receipt = engine.recordRestoreReceipt(
+                        latest.snapshotId(), "adb", lastModel, lastGameVersion, worldIds, stagedPath);
+                lastReceiptId = receipt.receiptId();
+                lastRestoredWorldIds = worldIds;
+                appendLogAsync("Restore complete: " + receipt.receiptId()
+                        + " snapshot=" + latest.snapshotId()
+                        + " worlds=" + worldIds.size()
+                        + " staged=" + stagedPath);
+            } catch (RuntimeException exc) {
+                appendLogAsync("Restore failed: " + exc.getMessage());
+            }
+        });
+    }
+
+    private void handleConfirmLoad() {
+        executor.execute(() -> {
+            try {
+                VaultEngine engine = requireVault();
+                String rcptId = lastReceiptId;
+                List<String> worldIds = lastRestoredWorldIds;
+                if (rcptId == null || worldIds.isEmpty()) {
+                    List<VaultEngine.RestoreReceipt> receipts = engine.listRestoreReceipts();
+                    if (receipts.isEmpty()) {
+                        appendLogAsync("No restore receipt found to confirm.");
+                        return;
+                    }
+                    rcptId = receipts.get(0).receiptId();
+                    worldIds = receipts.get(0).worldIds();
+                }
+                VaultEngine.RestoreReceipt updated = engine.confirmWorldsLoaded(rcptId, worldIds);
+                appendLogAsync("Load confirmed on " + updated.receiptId()
+                        + " verified=" + updated.verifiedWorldIds().size());
+            } catch (RuntimeException exc) {
+                appendLogAsync("Confirm load failed: " + exc.getMessage());
+            }
+        });
+    }
+
+    private VaultEngine requireVault() {
+        VaultEngine engine = vaultEngine;
+        if (engine == null) {
+            throw new IllegalStateException("Choose a Step 2 backup folder first.");
+        }
+        return engine;
+    }
+
+    private static int countWorlds(Map<String, byte[]> files) {
+        int count = 0;
+        for (String key : files.keySet()) {
+            if (key.startsWith("minecraftWorlds/") && key.endsWith("/level.dat")) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private void appendLogAsync(String line) {
+        runOnUiThread(() -> appendLog(line));
+    }
+
+    private void appendLog(String line) {
+        String existing = tvOperationLog.getText().toString();
+        if (existing.isEmpty() || existing.equals(getString(R.string.log_idle))) {
+            tvOperationLog.setText(line);
+        } else {
+            tvOperationLog.setText(line + "\n" + existing);
+        }
+    }
+}
