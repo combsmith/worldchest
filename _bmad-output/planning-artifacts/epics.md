@@ -416,7 +416,7 @@ As a parent, I want to pick my own backup folder (device, SD card, USB, or synce
 
 **Acceptance Criteria:**
 - **Given** a vault written by Java `VaultEngine` into a `FileStorageTarget` or Android `SafTreeStorageTarget`, **When** inspected by Python `.venv/bin/worldchest verify --all` and `audit --snapshot`, **Then** `vault.json`, `blobs/<2>/<sha256>`, `snapshots/<id>.json`, and `receipts/<id>.json` validate with zero errors.
-- **Given** `SafTreeStorageTarget` updates mutable files (`vault.json`, `receipts/<id>.json`) or stores many blobs, **When** operating over Android SAF, **Then** it caches directory child URIs per shard (avoiding $O(N^2)$ `findFile()` scans) and truncates/rewrites existing document URIs via `openOutputStream(uri, "wt")` instead of producing `"vault (1).json"` duplicates.
+- **Given** `SafTreeStorageTarget` updates mutable files (`vault.json`, `receipts/<id>.json`) or stores many blobs, **When** operating over Android SAF, **Then** it caches directory child URIs per shard (avoiding $O(N^2)$ `findFile()` scans) and updates existing document URIs through a recoverable commit protocol (verified `<name>.next` write, `<name>.bak` of the last valid copy, then primary rewrite via `openOutputStream(uri, "wt")`) instead of producing `"vault (1).json"` duplicates, **And** when the write is interrupted at any step (process kill, full destination, disconnected removable storage) leaving the primary empty or partial, the next read recovers the last valid `vault.json` / receipt from `.next` or `.bak`, repairs the primary, and verification and restore of intact snapshots still succeed.
 
 ### Story 9.3: Embedded `libadb-android` Wireless Pairing, Doctor, Streaming Pull & `fuse-bpf` Restore (`FR-19`, `ADR-008`)
 
