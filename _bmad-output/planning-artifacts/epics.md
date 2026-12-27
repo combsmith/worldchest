@@ -1,12 +1,12 @@
 ---
 artifact: epics
 project: worldchest
-version: 0.2.0
-status: done
-last_updated: 2026-12-26
+version: 0.3.0
+status: in-progress
+last_updated: 2026-12-27
 ---
 
-# Epics & Implementation Stories — WorldChest (v0.1.0 baseline → v0.2.0 hardening)
+# Epics & Implementation Stories — WorldChest (v0.1.0 baseline → v0.2.0 hardening → v0.3.0 Android companion)
 
 > NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
 
@@ -17,7 +17,7 @@ last_updated: 2026-12-26
 
 ## Epic & Story Overview
 
-8 Epics · 23 Stories (`1.1`–`6.2` shipped in `v0.1.0`; `7.1`–`8.3` `done` in `v0.2.0`) traced to `FR-01`..`FR-18` and `NFR-01`..`NFR-10`. Every story requires TDD (failing test first) and zero runtime third-party dependencies (`src/worldchest/`). `v0.2.0` adds zero cloud/telemetry/billing code and lifts no `CL-13` commercial gate.
+9 Epics · 27 Stories (`1.1`–`6.2` shipped in `v0.1.0`; `7.1`–`8.3` `done` in `v0.2.0`; `9.1`–`9.4` `in-progress` for `v0.3.0`) traced to `FR-01`..`FR-22` and `NFR-01`..`NFR-10`. Every story requires TDD (failing test first); Python stories (`1.1`–`8.3`) require zero runtime third-party dependencies (`src/worldchest/`), and Android stories (`9.1`–`9.4`) follow `ADR-008` licensing rules. `v0.2.0` adds zero cloud/telemetry/billing code, and `v0.3.0` keeps zero CombSmith cloud custody and lifts no `CL-13` commercial gate.
 
 | Epic | Story | Title | FR(s) | NFR(s) | ADR(s) | Target Module(s) |
 |---|---|---|---|---|---|---|
@@ -44,6 +44,10 @@ last_updated: 2026-12-26
 | 8 | `8.1` | Read-Only Library Readiness & Bedrock `27.0` Version Audit | `FR-17` | `NFR-01`, `NFR-02`, `NFR-06`, `NFR-09`, `NFR-10` | `ADR-004` | `src/worldchest/domain/audit.py`, `src/worldchest/app/service.py`, `src/worldchest/cli.py`, `src/worldchest/web/` |
 | 8 | `8.2` | Read-Only Snapshot Comparison / Rewind Diff | `FR-18` | `NFR-01`, `NFR-02`, `NFR-06`, `NFR-09`, `NFR-10` | `ADR-004` | `src/worldchest/domain/diff.py`, `src/worldchest/app/service.py`, `src/worldchest/cli.py`, `src/worldchest/web/` |
 | 8 | `8.3` | `v0.2.0` Local-First Hardening Release Verification | `FR-01`..`FR-18` | `NFR-01`..`NFR-10` | `ADR-001`..`ADR-007` | Full package, tests & BMAD status reconciliation |
+| 9 | `9.1` | Android Domain Parity (Brand, Filter, NBT, Clutter & Compat) | `FR-21` | `NFR-04`, `NFR-08`, `NFR-09` | `ADR-003`, `ADR-004`, `ADR-008` | `android/.../domain/` |
+| 9 | `9.2` | Pluggable User-Selected `StorageTarget` & `v1` Vault Engine | `FR-20`, `FR-21` | `NFR-02`, `NFR-03`, `NFR-04`, `NFR-09` | `ADR-001`, `ADR-002`, `ADR-008` | `android/.../vault/` |
+| 9 | `9.3` | Embedded `libadb-android` Pairing, Doctor & `fuse-bpf` Restore | `FR-19` | `NFR-03`, `NFR-04`, `NFR-09`, `NFR-10` | `ADR-005`, `ADR-008` | `android/.../adb/` |
+| 9 | `9.4` | Parent UI, `FileProvider` `.mcworld` Export, CI & `v0.3.0` Release | `FR-22` | `NFR-06`, `NFR-07`, `NFR-08` | `ADR-008` | `android/.../ui/MainActivity.java`, `.github/workflows/ci.yml`, `sonar-project.properties` |
 
 ---
 
@@ -384,3 +388,55 @@ As a maintainer, I want full offline verification (unit + E2E tests, `>= 90%` br
 **Acceptance Criteria:**
 - **Given** all Epic 7 and Epic 8 stories land, **When** running the local CI verification suite offline, **Then** `pytest`, `ruff check`, `ruff format --check`, and `mypy --strict` all pass cleanly with `>= 90%` branch coverage, zero inline suppression markers, and zero third-party runtime dependencies.
 - **Given** `v0.2.0` is verified, **When** updating `sprint-status.yaml`, **Then** measured `v0.2.0` verification numbers replace/supplement the `v0.1.0` baseline honestly (never pre-populated before execution) and `deferred_human_evidence` remains honestly `pending-human`.
+
+---
+
+## Epic 9: On-Device Android Mobile App & User-Selected Cloud Storage (`v0.3.0`, `in-progress`)
+
+Delivers the standalone Java 17 Android companion (`com.combsmith.worldchest`) embedding guided `127.0.0.1` Wireless Debugging pairing (`libadb-android:3.1.1`, `Apache-2.0`; transitive `LGPL-3.0` `spake2-android:2.2.1` tracked under `#57`) and user-selected SAF `StorageTarget` vaults with byte-compatible `v1` schemas.
+
+### Story 9.1: Android Domain Parity — Brand, Filter, NBT, Clutter & Compatibility (`FR-21`, `ADR-008`)
+
+**Status:** `pending`
+
+As a parent using the Android app, I want the exact same brand compliance, user-content-only filter, bounded `level.dat` NBT parser, 6-flag clutter analysis, and downgrade guard as the Python core so backups are safe, crash-free, and EULA-compliant on-device.
+
+**Technical Notes:** `android/app/src/main/java/com/combsmith/worldchest/domain/` + JUnit tests.
+
+**Acceptance Criteria:**
+- **Given** `BrandCompliance`, `WorldFileFilter`, and `BedrockNbtParser` are tested via JUnit, **When** running `gradle -p android test`, **Then** all brand strings, `ADR-003` include/skip rules, unsafe-path rejections, LE NBT tags `0..12`, bounds guards, 6-flag clutter checks, and version compatibility guards match Python `v0.2.0`.
+
+### Story 9.2: Pluggable User-Selected `StorageTarget` & `v1` Cross-Platform Vault Engine (`FR-20`, `FR-21`)
+
+**Status:** `pending`
+
+As a parent, I want to pick my own backup folder (device, SD card, USB, or synced cloud folder) during setup via Android `ACTION_OPEN_DOCUMENT_TREE` and have the vault match Python `WorldChest`'s `v1` format so I keep custody of my family's worlds and can verify/restore across devices.
+
+**Technical Notes:** `android/app/src/main/java/com/combsmith/worldchest/vault/` (`StorageTarget`, `FileStorageTarget`, `SafTreeStorageTarget`, `VaultEngine`) + JUnit tests.
+
+**Acceptance Criteria:**
+- **Given** a vault written by Java `VaultEngine` into a `FileStorageTarget` or Android `SafTreeStorageTarget`, **When** inspected by Python `.venv/bin/worldchest verify --all` and `audit --snapshot`, **Then** `vault.json`, `blobs/<2>/<sha256>`, `snapshots/<id>.json`, and `receipts/<id>.json` validate with zero errors.
+- **Given** `SafTreeStorageTarget` updates mutable files (`vault.json`, `receipts/<id>.json`) or stores many blobs, **When** operating over Android SAF, **Then** it caches directory child URIs per shard (avoiding $O(N^2)$ `findFile()` scans) and updates existing document URIs through a recoverable commit protocol (verified `<name>.next` write, `<name>.bak` of the last valid copy, then primary rewrite via `openOutputStream(uri, "wt")`) instead of producing `"vault (1).json"` duplicates, **And** when the write is interrupted at any step (process kill, full destination, disconnected removable storage) leaving the primary empty or partial, the next read recovers the last valid `vault.json` / receipt from `.next` or `.bak`, repairs the primary, and verification and restore of intact snapshots still succeed.
+
+### Story 9.3: Embedded `libadb-android` Wireless Pairing, Doctor, Streaming Pull & `fuse-bpf` Restore (`FR-19`, `ADR-008`)
+
+**Status:** `pending`
+
+As a parent without a PC or external Shizuku APK, I want guided on-device `127.0.0.1` Wireless Debugging pairing (`AdbMdns` + notification `RemoteInput`), storage-mode diagnostics warning about `Application` worlds, streaming backup, and non-destructive Android 14–16 `fuse-bpf` restore directly from my phone.
+
+**Technical Notes:** `android/app/src/main/java/com/combsmith/worldchest/adb/` (`AdbScripts`, `WorldChestAdbManager`, `PairingNotificationReceiver`) + JUnit tests.
+
+**Acceptance Criteria:**
+- **Given** `AdbScripts` generates shell scripts for `doctor`, backup, and restore, **When** unit-tested with leading-hyphen IDs (`-9AbCdEf=`), **Then** every path uses safe quoting, `./<id>` prefixing, `games_pre_worldchest_<ts>` rotation, and `chmod -R g+rwX`.
+- **Given** the compiled debug APK is installed on the Galaxy S22 (Android 16), **When** paired over `127.0.0.1` Wireless Debugging, **Then** on-device `doctor`, backup to SAF folder, Python cross-verification, on-device restore, and in-game load all succeed.
+
+### Story 9.4: Parent UI, `FileProvider` `.mcworld` Export, CI Integration & `v0.3.0` Release (`FR-22`)
+
+**Status:** `pending`
+
+As a maintainer, I want a clean parent-facing Android `MainActivity`, `FileProvider`-backed `.mcworld` export, CI compilation/lint/unit-test checks (`ci.yml`), Carbon PR review, and honest `v0.3.0` release verification.
+
+**Technical Notes:** `android/app/src/main/java/com/combsmith/worldchest/ui/MainActivity.java`, `res/xml/file_paths.xml`, `.github/workflows/ci.yml`, `sonar-project.properties`, `pyproject.toml`, `CHANGELOG.md`, `README.md`, `AGENTS.md`.
+
+**Acceptance Criteria:**
+- **Given** `ci.yml` runs on PRs, **When** executing `build-and-test`, **Then** both Python checks (`ruff`, `mypy --strict`, `pytest`) and Android checks (`gradle -p android test lintDebug assembleDebug`) pass cleanly with zero inline suppressions.
