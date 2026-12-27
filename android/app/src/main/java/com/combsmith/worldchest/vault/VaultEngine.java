@@ -262,7 +262,7 @@ public final class VaultEngine {
             }
             byte[] payload = entry.getValue();
             String sha256 = digestHex("SHA-256", payload);
-            String md5 = digestHex("MD5", payload);
+            String md5 = toHex(LegacyMd5.digest(payload));
             String blobPath = "blobs/" + sha256.substring(0, 2) + "/" + sha256;
             if (storage.exists(blobPath)) {
                 deduplicated += payload.length;
@@ -506,7 +506,7 @@ public final class VaultEngine {
             }
             byte[] data = storage.readBytes(path);
             String sha = digestHex("SHA-256", data);
-            String md5 = digestHex("MD5", data);
+            String md5 = toHex(LegacyMd5.digest(data));
             boolean match = data.length == entry.sizeBytes()
                     && sha.equals(entry.contentHash())
                     && md5.equals(entry.md5Digest());
