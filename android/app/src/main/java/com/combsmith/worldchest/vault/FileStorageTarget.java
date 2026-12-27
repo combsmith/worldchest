@@ -57,7 +57,13 @@ public final class FileStorageTarget implements StorageTarget {
     public void writeImmutableBytes(String relativeVaultPath, byte[] data) {
         Path target = resolveSafe(relativeVaultPath);
         if (Files.exists(target)) {
-            return;
+            try {
+                if (java.util.Arrays.equals(Files.readAllBytes(target), data)) {
+                    return;
+                }
+            } catch (IOException ignored) {
+                // Unreadable existing copy: fall through and repair it.
+            }
         }
         atomicWrite(target, data);
     }
