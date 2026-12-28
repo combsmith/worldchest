@@ -183,7 +183,7 @@ public class AdbScriptsTest {
         String script = AdbScripts.buildStageAndRestoreScript(tag, Set.of("w1"), false)
                 .replace(AdbScripts.REMOTE_FILES_DIR, root.resolve("files").toString())
                 .replace(AdbScripts.REMOTE_TMP_DIR, tmp.toString());
-        Process process = new ProcessBuilder("sh", "-c", script).redirectErrorStream(true).start();
+        Process process = new ProcessBuilder("/bin/sh", "-c", script).redirectErrorStream(true).start();
         String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         assertEquals(output, expectedExit, process.waitFor());
         return output;
