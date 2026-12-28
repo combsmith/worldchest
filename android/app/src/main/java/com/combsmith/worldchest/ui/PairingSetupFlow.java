@@ -23,7 +23,12 @@ final class PairingSetupFlow {
     }
 
     private final Host host;
-    private Runnable afterPermission;
+    /** What to do once the permission answer arrives; plain ints so it survives a saved state. */
+    static final int NOTHING_PENDING = 0;
+    static final int PENDING_POST_ONLY = 1;
+    static final int PENDING_OPEN_PAGE = 2;
+
+    private int pending = NOTHING_PENDING;
 
     PairingSetupFlow(Host host) {
         this.host = host;
@@ -34,32 +39,47 @@ final class PairingSetupFlow {
             host.explainDeveloperOptions();
             return;
         }
-        withNotification(host::openWirelessDebugging);
+        withNotification(PENDING_OPEN_PAGE);
     }
 
     void postNotificationOnly() {
-        withNotification(() -> { });
+        withNotification(PENDING_POST_ONLY);
     }
 
     /** Call for either answer: whether the notification can be shown is checked again. */
     void onNotificationPermissionResult() {
-        Runnable next = afterPermission;
-        afterPermission = null;
-        if (next != null) {
-            postThen(next);
+        int action = pending;
+        pending = NOTHING_PENDING;
+        if (action != NOTHING_PENDING) {
+            postThen(action);
         }
     }
 
-    private void withNotification(Runnable next) {
+    /** The action waiting on the permission answer, to be saved with the activity state. */
+    int pendingAction() {
+        return pending;
+    }
+
+    /** Puts back an action saved by {@link #pendingAction()} after the activity is recreated. */
+    void restorePendingAction(int action) {
+        pending = action == PENDING_POST_ONLY || action == PENDING_OPEN_PAGE ? action : NOTHING_PENDING;
+    }
+
+    private void withNotification(int action) {
         if (host.needsNotificationPermission()) {
-            afterPermission = next;
+            pending = action;
             host.requestNotificationPermission();
             return;
         }
-        postThen(next);
+        postThen(action);
     }
 
-    private void postThen(Runnable next) {
+    private Runnable continuation(int action) {
+        return action == PENDING_OPEN_PAGE ? host::openWirelessDebugging : () -> { };
+    }
+
+    private void postThen(int action) {
+        Runnable next = continuation(action);
         if (!host.canShowNotification()) {
             host.explainNotificationsOff(next);
             return;
