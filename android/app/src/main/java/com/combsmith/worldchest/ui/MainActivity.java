@@ -1,6 +1,8 @@
 package com.combsmith.worldchest.ui;
 
 import android.Manifest;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -26,6 +28,7 @@ import com.combsmith.worldchest.adb.WorldChestAdbManager;
 import com.combsmith.worldchest.domain.BedrockVersion;
 import com.combsmith.worldchest.domain.BrandCompliance;
 import com.combsmith.worldchest.domain.CompatibilityChecker;
+import com.combsmith.worldchest.domain.DeviceAccessException;
 import com.combsmith.worldchest.domain.VersionIncompatibleException;
 import com.combsmith.worldchest.domain.WorldMetadata;
 import com.combsmith.worldchest.vault.AndroidSafDocumentNodeOps;
@@ -33,12 +36,13 @@ import com.combsmith.worldchest.vault.SafTreeStorageTarget;
 import com.combsmith.worldchest.vault.VaultEngine;
 
 import java.io.File;
+import java.security.SecureRandom;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -47,9 +51,13 @@ public class MainActivity extends AppCompatActivity {
     private static final String PREFS_NAME = "worldchest_prefs";
     private static final String KEY_TREE_URI = "vault_tree_uri";
     private static final DateTimeFormatter TAG_TS =
-            DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC);
+            DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmssSSSSSS'Z'").withZone(ZoneOffset.UTC);
+    private static final SecureRandom TAG_RNG = new SecureRandom();
 
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    // Process-wide single worker so configuration changes never interrupt in-flight
+    // backup/restore operations (onDestroy no longer shuts it down).
+    private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
+    private final ExecutorService executor = EXECUTOR;
 
     private EditText inputGuardianLabel;
     private CheckBox checkboxAdult18;
@@ -75,7 +83,12 @@ public class MainActivity extends AppCompatActivity {
                     return;
                 }
                 int flags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
-                getContentResolver().takePersistableUriPermission(uri, flags);
+                try {
+                    getContentResolver().takePersistableUriPermission(uri, flags);
+                } catch (SecurityException exc) {
+                    appendLog("Folder permission could not be persisted: " + exc.getMessage());
+                    return;
+                }
                 getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
                         .putString(KEY_TREE_URI, uri.toString())
                         .apply();
@@ -126,8 +139,13 @@ public class MainActivity extends AppCompatActivity {
 
         btnSaveConsent.setOnClickListener(v -> handleSaveConsent());
         btnChooseFolder.setOnClickListener(v -> folderPickerLauncher.launch(null));
-        btnOpenWireless.setOnClickListener(v ->
-                startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)));
+        btnOpenWireless.setOnClickListener(v -> {
+            try {
+                startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
+            } catch (ActivityNotFoundException exc) {
+                appendLog("Developer Options screen unavailable; open Settings > Developer options manually.");
+            }
+        });
         btnPostPairingNotif.setOnClickListener(v -> handlePostPairingNotification());
         btnPairAndConnect.setOnClickListener(v -> handlePairAndDoctor());
         btnConnectDoctor.setOnClickListener(v -> handleConnectAndDoctor());
@@ -146,9 +164,54 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override
-    protected void onDestroy() {
-        super.onDestroy();
-        executor.shutdownNow();
+    protected void onResume() {
+        super.onResume();
+        VaultEngine engine = vaultEngine;
+        if (engine != null) {
+            executor.execute(() -> engine.storage().invalidateCache());
+        }
+    }
+
+    private static String newTimestampTag() {
+        byte[] rand = new byte[3];
+        TAG_RNG.nextBytes(rand);
+        StringBuilder sb = new StringBuilder(TAG_TS.format(Instant.now())).append('-');
+        for (byte b : rand) {
+            sb.append(String.format("%02x", b & 0xFF));
+        }
+        return sb.toString();
+    }
+
+    private File newStagingDir(String prefix) {
+        File dir = new File(getCacheDir(), prefix + "-" + newTimestampTag());
+        if (!dir.mkdirs()) {
+            throw new IllegalStateException("Failed creating staging directory: " + dir);
+        }
+        return dir;
+    }
+
+    private static void deleteRecursively(File file) {
+        if (file == null || !file.exists()) {
+            return;
+        }
+        File[] children = file.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                deleteRecursively(child);
+            }
+        }
+        file.delete();
+    }
+
+    private WorldChestAdbManager.DeviceDoctorResult requireLiveDoctor() {
+        WorldChestAdbManager.DeviceDoctorResult doc = WorldChestAdbManager.getInstance(this).diagnose();
+        if (!doc.minecraftInstalled() || doc.minecraftVersion() == null) {
+            throw new DeviceAccessException(
+                    "Cannot verify installed Minecraft version on this device. Run Connect & Run Doctor first.");
+        }
+        lastGameVersion = doc.minecraftVersion();
+        lastModel = doc.model() == null || doc.model().isEmpty() ? "Android" : doc.model();
+        return doc;
     }
 
     private void initVaultFromUri(Uri treeUri) {
@@ -280,26 +343,36 @@ public class MainActivity extends AppCompatActivity {
 
     private void handleScanWorlds() {
         executor.execute(() -> {
+            File staging = null;
             try {
                 VaultEngine engine = requireVault();
                 engine.requireConsent();
-                Map<String, byte[]> files = WorldChestAdbManager.getInstance(this).pullComMojangFiles(false);
+                staging = newStagingDir("scan");
+                List<String> files = WorldChestAdbManager.getInstance(this)
+                        .pullComMojangToDirectory(staging, false);
                 int worldCount = countWorlds(files);
                 appendLogAsync("Scan OK: " + files.size() + " filtered files across " + worldCount + " worlds.");
             } catch (RuntimeException exc) {
                 appendLogAsync("Scan failed: " + exc.getMessage());
+            } finally {
+                deleteRecursively(staging);
             }
         });
     }
 
     private void handleBackupWorlds() {
         executor.execute(() -> {
+            File staging = null;
             try {
                 VaultEngine engine = requireVault();
                 engine.requireConsent();
-                Map<String, byte[]> files = WorldChestAdbManager.getInstance(this).pullComMojangFiles(false);
-                VaultEngine.SnapshotManifest snap = engine.createSnapshot(
-                        files, "adb", lastModel, lastGameVersion, "On-device Android backup", false);
+                WorldChestAdbManager.DeviceDoctorResult doc = requireLiveDoctor();
+                staging = newStagingDir("backup");
+                List<String> files = WorldChestAdbManager.getInstance(this)
+                        .pullComMojangToDirectory(staging, false);
+                VaultEngine.SnapshotManifest snap = engine.createSnapshotFromDirectory(
+                        staging, files, "adb", lastModel, doc.minecraftVersion(),
+                        "On-device Android backup", false);
                 StringBuilder names = new StringBuilder();
                 for (WorldMetadata w : snap.worlds()) {
                     if (names.length() > 0) {
@@ -314,6 +387,8 @@ public class MainActivity extends AppCompatActivity {
                         + snap.deduplicatedBytes() + " dedup B).");
             } catch (RuntimeException exc) {
                 appendLogAsync("Backup failed: " + exc.getMessage());
+            } finally {
+                deleteRecursively(staging);
             }
         });
     }
@@ -350,13 +425,17 @@ public class MainActivity extends AppCompatActivity {
                 engine.exportWorldToMcworld(latest.snapshotId(), firstWorld.worldId(), outFile);
                 Uri contentUri = FileProvider.getUriForFile(
                         this, "com.combsmith.worldchest.fileprovider", outFile);
-                Intent viewIntent = new Intent(Intent.ACTION_VIEW);
-                viewIntent.setDataAndType(contentUri, "application/octet-stream");
-                viewIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                Intent sendIntent = new Intent(Intent.ACTION_SEND);
+                sendIntent.setType("application/octet-stream");
+                sendIntent.putExtra(Intent.EXTRA_STREAM, contentUri);
+                sendIntent.setClipData(ClipData.newRawUri("WorldChest export", contentUri));
+                sendIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 appendLogAsync("Exported " + firstWorld.levelName() + " to " + contentUri);
                 runOnUiThread(() -> {
-                    if (viewIntent.resolveActivity(getPackageManager()) != null) {
-                        startActivity(Intent.createChooser(viewIntent, "Export .mcworld"));
+                    try {
+                        startActivity(Intent.createChooser(sendIntent, "Export .mcworld"));
+                    } catch (ActivityNotFoundException exc) {
+                        appendLog("No app installed to handle .mcworld export.");
                     }
                 });
             } catch (RuntimeException exc) {
@@ -367,6 +446,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void handleRestoreLatest() {
         executor.execute(() -> {
+            File staging = null;
             try {
                 VaultEngine engine = requireVault();
                 List<VaultEngine.SnapshotManifest> snaps = engine.listSnapshots();
@@ -375,21 +455,25 @@ public class MainActivity extends AppCompatActivity {
                     return;
                 }
                 VaultEngine.SnapshotManifest latest = snaps.get(0);
+                WorldChestAdbManager.DeviceDoctorResult doc = requireLiveDoctor();
+                BedrockVersion liveVersion = doc.minecraftVersion();
                 CompatibilityChecker.CompatibilityReport compat =
-                        CompatibilityChecker.checkRestoreCompatibility(latest.worlds(), lastGameVersion);
+                        CompatibilityChecker.checkRestoreCompatibility(latest.worlds(), liveVersion);
                 if (!compat.compatible()) {
                     throw new VersionIncompatibleException(compat.issues().get(0).message());
                 }
-                Map<String, byte[]> files = engine.materializeSnapshot(latest.snapshotId());
-                String tag = TAG_TS.format(Instant.now());
+                staging = newStagingDir("restore");
+                File tarGz = new File(staging, "restore.tar.gz");
+                Set<String> archiveWorldIds = engine.streamSnapshotToRestoreTarGz(latest.snapshotId(), tarGz);
+                String tag = newTimestampTag();
                 String stagedPath = WorldChestAdbManager.getInstance(this)
-                        .restoreWorldsAndroid15Safe(files, tag, false);
+                        .restoreWorldsFromTarGzFile(tarGz, archiveWorldIds, tag, false);
                 List<String> worldIds = new ArrayList<>();
                 for (WorldMetadata w : latest.worlds()) {
                     worldIds.add(w.worldId());
                 }
                 VaultEngine.RestoreReceipt receipt = engine.recordRestoreReceipt(
-                        latest.snapshotId(), "adb", lastModel, lastGameVersion, worldIds, stagedPath);
+                        latest.snapshotId(), "adb", lastModel, liveVersion, worldIds, stagedPath);
                 lastReceiptId = receipt.receiptId();
                 lastRestoredWorldIds = worldIds;
                 appendLogAsync("Restore complete: " + receipt.receiptId()
@@ -398,6 +482,8 @@ public class MainActivity extends AppCompatActivity {
                         + " staged=" + stagedPath);
             } catch (RuntimeException exc) {
                 appendLogAsync("Restore failed: " + exc.getMessage());
+            } finally {
+                deleteRecursively(staging);
             }
         });
     }
@@ -434,9 +520,9 @@ public class MainActivity extends AppCompatActivity {
         return engine;
     }
 
-    private static int countWorlds(Map<String, byte[]> files) {
+    private static int countWorlds(List<String> files) {
         int count = 0;
-        for (String key : files.keySet()) {
+        for (String key : files) {
             if (key.startsWith("minecraftWorlds/") && key.endsWith("/level.dat")) {
                 count++;
             }

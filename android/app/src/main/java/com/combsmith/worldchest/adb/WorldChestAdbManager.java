@@ -50,7 +50,7 @@ import io.github.muntashirakon.adb.AdbStream;
 public final class WorldChestAdbManager extends AbsAdbConnectionManager {
     private static final String LOOPBACK_HOST = "127.0.0.1";
     private static final String RC_MARKER = "__WC_RC__";
-    private static final String PUSH_OK_MARKER = "WORLDCHEST_PUSH_OK";
+    private static final String PUSH_RC_MARKER = "WORLDCHEST_PUSH_RC:";
     private static final BouncyCastleProvider BC_PROVIDER = new BouncyCastleProvider();
 
     private static volatile WorldChestAdbManager instance;
@@ -143,10 +143,16 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager {
     public boolean connectLoopback(Integer connectPortOrNull) {
         try {
             if (connectPortOrNull != null && connectPortOrNull > 0) {
+                if (isConnected()) {
+                    return true;
+                }
                 int validPort = AdbScripts.validatePort(connectPortOrNull);
                 return connect(LOOPBACK_HOST, validPort);
             }
-            return autoConnect(appContext, 10_000L);
+            if (isConnected()) {
+                return true;
+            }
+            return connectTls(appContext, 10_000L);
         } catch (Exception exc) {
             throw new DeviceAccessException(
                     "Wireless Debugging connection failed: " + exc.getMessage(), exc);
@@ -154,7 +160,9 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager {
     }
 
     public ShellResult runShell(String command) {
-        String wrapped = command + "\n__wc_ec=$?\nprintf '\\n" + RC_MARKER + "%d\\n' \"$__wc_ec\"\n";
+        // Wrap command in a subshell so internal `exit 1` still emits __WC_RC__ and avoids
+        // libadb-android 3.1.1's AdbStream.mPendingClose read() deadlock.
+        String wrapped = "(\n" + command + "\n)\n__wc_ec=$?\nprintf '\\n" + RC_MARKER + "%d\\n' \"$__wc_ec\"\n";
         try (AdbStream stream = openStream("exec:sh -c " + AdbScripts.posixQuote(wrapped))) {
             String raw = readUntilMarkerLine(stream.openInputStream(), RC_MARKER);
             int idx = raw.lastIndexOf(RC_MARKER);
@@ -204,6 +212,30 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager {
                 warnings);
     }
 
+    public List<String> pullComMojangToDirectory(File stagingDir, boolean includeMedia) {
+        String cmd = AdbScripts.buildFramedPullTarCommand();
+        File tmpTar = new File(appContext.getCacheDir(), "wc-pull-" + System.nanoTime() + ".tar");
+        try {
+            try (AdbStream stream = openStream("exec:sh -c " + AdbScripts.posixQuote(cmd));
+                 FileOutputStream fos = new FileOutputStream(tmpTar)) {
+                AdbScripts.copyFramedTarToStream(
+                        stream.openInputStream(),
+                        fos,
+                        AdbScripts.DEFAULT_MAX_TAR_BYTES + 16L * 1024L * 1024L);
+            }
+            try (FileInputStream fis = new FileInputStream(tmpTar)) {
+                return AdbScripts.extractTarStreamToDirectory(
+                        fis, stagingDir, includeMedia, AdbScripts.DEFAULT_MAX_TAR_BYTES);
+            }
+        } catch (DeviceAccessException exc) {
+            throw exc;
+        } catch (Exception exc) {
+            throw new DeviceAccessException("Failed pulling worlds via ADB: " + exc.getMessage(), exc);
+        } finally {
+            tmpTar.delete();
+        }
+    }
+
     public Map<String, byte[]> pullComMojangFiles(boolean includeMedia) {
         String cmd = AdbScripts.buildFramedPullTarCommand();
         try (AdbStream stream = openStream("exec:sh -c " + AdbScripts.posixQuote(cmd))) {
@@ -219,20 +251,19 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager {
         }
     }
 
-    public String restoreWorldsAndroid15Safe(
-            Map<String, byte[]> files, String timestampTag, boolean preserveUnselected) {
+    public String restoreWorldsFromTarGzFile(
+            File tarGzFile, Set<String> expectedWorldIds, String timestampTag, boolean preserveUnselected) {
         String validTag = AdbScripts.validateTimestampTag(timestampTag);
-        AdbScripts.RestoreBundle bundle = AdbScripts.buildRestoreTarGz(files);
         String remoteTar = AdbScripts.REMOTE_TMP_DIR + "/worldchest-restore-" + validTag + ".tar.gz";
         String stagedPath = AdbScripts.REMOTE_FILES_DIR + "/games_pre_worldchest_" + validTag;
         try {
-            pushBytes(bundle.tarGzBytes(), remoteTar);
+            pushFile(tarGzFile, remoteTar);
             ShellResult stopRes = runShell("am force-stop " + AdbScripts.MINECRAFT_PACKAGE);
             if (stopRes.exitCode() != 0) {
                 throw new DeviceAccessException("Failed stopping Minecraft: " + stopRes.output());
             }
             String script = AdbScripts.buildStageAndRestoreScript(
-                    validTag, bundle.worldIds(), preserveUnselected);
+                    validTag, expectedWorldIds, preserveUnselected);
             ShellResult stageRes = runShell(script);
             if (stageRes.exitCode() != 0) {
                 throw new DeviceAccessException(
@@ -245,9 +276,9 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager {
             }
             Set<String> restoredIds = new HashSet<>(
                     AdbScripts.classifyWorldsProbe(0, lsRes.output(), "").worldIds());
-            if (!restoredIds.containsAll(bundle.worldIds())) {
+            if (!restoredIds.containsAll(expectedWorldIds)) {
                 throw new DeviceAccessException(
-                        "Post-restore world listing missing expected worlds: " + bundle.worldIds());
+                        "Post-restore world listing missing expected worlds: " + expectedWorldIds);
             }
             boolean staged = AdbScripts.parseStagedMarker(stageRes.output());
             return staged ? stagedPath : null;
@@ -260,22 +291,44 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager {
         }
     }
 
-    private void pushBytes(byte[] payload, String remotePath) {
-        String cmd = "head -c " + payload.length + " > " + AdbScripts.posixQuote(remotePath)
-                + " && echo " + PUSH_OK_MARKER;
-        try (AdbStream stream = openStream("exec:" + cmd)) {
+    public String restoreWorldsAndroid15Safe(
+            Map<String, byte[]> files, String timestampTag, boolean preserveUnselected) {
+        AdbScripts.RestoreBundle bundle = AdbScripts.buildRestoreTarGz(files);
+        File tmpGz = new File(appContext.getCacheDir(), "wc-restore-" + System.nanoTime() + ".tar.gz");
+        try {
+            writePrivateBytes(tmpGz, bundle.tarGzBytes());
+            return restoreWorldsFromTarGzFile(tmpGz, bundle.worldIds(), timestampTag, preserveUnselected);
+        } catch (IOException exc) {
+            throw new DeviceAccessException("Failed staging restore archive locally", exc);
+        } finally {
+            tmpGz.delete();
+        }
+    }
+
+    private void pushFile(File localFile, String remotePath) {
+        long length = localFile.length();
+        String qRemote = AdbScripts.posixQuote(remotePath);
+        String cmd = "umask 077 && rm -f " + qRemote + " && head -c " + length + " > " + qRemote
+                + "; printf '\\n" + PUSH_RC_MARKER + "%d\\n' \"$?\"";
+        try (AdbStream stream = openStream("exec:sh -c " + AdbScripts.posixQuote(cmd));
+             FileInputStream fis = new FileInputStream(localFile)) {
             OutputStream out = stream.openOutputStream();
-            int offset = 0;
-            int chunkSize = 16 * 1024;
-            while (offset < payload.length) {
-                int count = Math.min(chunkSize, payload.length - offset);
-                out.write(payload, offset, count);
-                offset += count;
+            byte[] buf = new byte[16 * 1024];
+            int n;
+            while ((n = fis.read(buf)) >= 0) {
+                out.write(buf, 0, n);
             }
             out.flush();
-            String reply = readUntilMarkerLine(stream.openInputStream(), PUSH_OK_MARKER);
-            if (!reply.contains(PUSH_OK_MARKER)) {
-                throw new DeviceAccessException("Remote push missing confirmation marker: " + reply);
+            String reply = readUntilMarkerLine(stream.openInputStream(), PUSH_RC_MARKER);
+            int idx = reply.lastIndexOf(PUSH_RC_MARKER);
+            if (idx < 0) {
+                throw new DeviceAccessException("Remote push missing exit-code marker: " + reply);
+            }
+            String tail = reply.substring(idx + PUSH_RC_MARKER.length()).trim();
+            int nl = tail.indexOf('\n');
+            int rc = Integer.parseInt(nl >= 0 ? tail.substring(0, nl).trim() : tail);
+            if (rc != 0) {
+                throw new DeviceAccessException("Remote push failed with exit code " + rc + ": " + reply);
             }
         } catch (DeviceAccessException exc) {
             throw exc;

@@ -13,9 +13,13 @@ import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.apache.commons.compress.compressors.gzip.GzipCompressorOutputStream;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -137,19 +141,20 @@ public final class AdbScripts {
     }
 
     public static String buildFramedPullTarCommand() {
-        return "tmp=\"/data/local/tmp/worldchest-pull-$$.tar\"; "
+        return "umask 077; tmp=$(mktemp /data/local/tmp/worldchest-pull.XXXXXX) || { printf 'WC_TAR_ERR:mktemp_failed\\n'; exit 1; }; "
                 + "trap 'rm -f \"$tmp\"' EXIT; "
-                + "if cd " + posixQuote(REMOTE_COM_MOJANG) + " && tar -cf \"$tmp\" .; then "
+                + "if cd " + posixQuote(REMOTE_COM_MOJANG) + " 2>/dev/null && tar -cf \"$tmp\" . 2>/dev/null; then "
                 + "sz=$(wc -c < \"$tmp\" | tr -d ' \\t\\r\\n'); "
                 + "printf 'WC_TAR_LEN:%s\\n' \"$sz\"; cat \"$tmp\"; "
                 + "else printf 'WC_TAR_ERR:tar_failed\\n'; fi";
     }
 
     /**
-     * Reads exactly the length-prefixed tar payload without calling read() past EOF,
+     * Streams exactly the length-prefixed tar payload to out without calling read() past EOF,
      * avoiding libadb-android 3.1.1's AdbStream.mPendingClose wait() deadlock.
      */
-    public static byte[] readFramedTarBytes(InputStream in, long maxBytes) throws IOException {
+    public static long copyFramedTarToStream(InputStream in, OutputStream out, long maxBytes)
+            throws IOException {
         if (maxBytes <= 0) {
             throw new UnsafeArchiveException("maxBytes must be positive");
         }
@@ -185,12 +190,8 @@ public final class AdbScripts {
             throw new UnsafeArchiveException(
                     "Remote tar length " + exactLen + " exceeds maximum of " + maxBytes);
         }
-        if (exactLen > Integer.MAX_VALUE) {
-            throw new UnsafeArchiveException("Remote tar length exceeds buffer limit: " + exactLen);
-        }
-        byte[] target = new byte[(int) exactLen];
         byte[] chunk = new byte[32 * 1024];
-        int received = 0;
+        long received = 0L;
         while (received < exactLen) {
             int toRead = (int) Math.min(chunk.length, exactLen - received);
             int n = readIgnoreZeroCheckClose(in, chunk, 0, toRead);
@@ -198,10 +199,18 @@ public final class AdbScripts {
                 throw new DeviceAccessException(
                         "Truncated tar stream (got " + received + " of " + exactLen + " bytes)");
             }
-            System.arraycopy(chunk, 0, target, received, n);
+            out.write(chunk, 0, n);
             received += n;
         }
-        return target;
+        out.flush();
+        return received;
+    }
+
+    public static byte[] readFramedTarBytes(InputStream in, long maxBytes) throws IOException {
+        long memoryCap = Math.min(maxBytes, 64L * 1024L * 1024L);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        copyFramedTarToStream(in, out, memoryCap);
+        return out.toByteArray();
     }
 
     private static int readIgnoreZeroCheckClose(InputStream in, byte[] buf, int off, int len)
@@ -218,6 +227,105 @@ public final class AdbScripts {
 
     public static String buildListWorldsCommand() {
         return "ls -1 " + posixQuote(REMOTE_WORLDS_DIR);
+    }
+
+    /**
+     * Extracts filtered tar entries directly to outDir in small streaming chunks so large
+     * libraries never require holding all uncompressed world files in heap memory.
+     */
+    public static List<String> extractTarStreamToDirectory(
+            InputStream tarIn, File outDir, boolean includeMedia, long maxUncompressedBytes) {
+        if (maxUncompressedBytes <= 0) {
+            throw new UnsafeArchiveException("maxUncompressedBytes must be positive");
+        }
+        Path rootPath = outDir.toPath().toAbsolutePath().normalize();
+        if (!outDir.exists() && !outDir.mkdirs()) {
+            throw new DeviceAccessException("Failed creating tar staging directory: " + outDir);
+        }
+        List<String> includedPaths = new ArrayList<>();
+        Set<String> seenPaths = new HashSet<>();
+        long remaining = maxUncompressedBytes;
+        int entryCount = 0;
+        byte[] buf = new byte[32 * 1024];
+
+        try (TarArchiveInputStream tis = new TarArchiveInputStream(tarIn)) {
+            TarArchiveEntry entry;
+            while ((entry = tis.getNextEntry()) != null) {
+                entryCount++;
+                if (entryCount > MAX_ENTRIES) {
+                    throw new UnsafeArchiveException("ADB tar stream exceeds entry limit: " + MAX_ENTRIES);
+                }
+                if (entry.isDirectory()) {
+                    String stripped = entry.getName().replaceAll("/+$", "");
+                    if (!stripped.isEmpty() && !".".equals(stripped)) {
+                        WorldFileFilter.validateSafeRelativePath(stripped);
+                    }
+                    continue;
+                }
+                if (entry.isSymbolicLink() || entry.isLink()) {
+                    throw new UnsafeArchiveException(
+                            "Disallowed link entry in ADB tar stream: " + entry.getName());
+                }
+                if (!entry.isFile()) {
+                    throw new UnsafeArchiveException(
+                            "Disallowed special entry in ADB tar stream: " + entry.getName());
+                }
+                String safeRel = WorldFileFilter.validateSafeRelativePath(entry.getName());
+                if (!seenPaths.add(safeRel)) {
+                    throw new UnsafeArchiveException("Duplicate tar entry path: " + safeRel);
+                }
+                boolean include = WorldFileFilter.classifyComMojangPath(safeRel, includeMedia).included();
+                if (!include) {
+                    remaining -= drainBounded(tis, remaining, buf, safeRel);
+                    continue;
+                }
+                String canonicalRel = canonicalizeWorldPrefix(safeRel);
+                Path targetPath = rootPath.resolve(canonicalRel).normalize();
+                if (!targetPath.startsWith(rootPath)) {
+                    throw new UnsafeArchiveException("Tar entry escapes staging directory: " + safeRel);
+                }
+                File targetFile = targetPath.toFile();
+                File parent = targetFile.getParentFile();
+                if (parent != null && !parent.exists() && !parent.mkdirs()) {
+                    throw new DeviceAccessException("Failed creating staged parent dir: " + parent);
+                }
+                long written = 0L;
+                try (FileOutputStream fos = new FileOutputStream(targetFile)) {
+                    int n;
+                    while ((n = tis.read(buf)) >= 0) {
+                        written += n;
+                        if (written > remaining) {
+                            throw new UnsafeArchiveException("Tar member exceeds max size limit: " + safeRel);
+                        }
+                        fos.write(buf, 0, n);
+                    }
+                }
+                remaining -= written;
+                includedPaths.add(canonicalRel);
+            }
+        } catch (IOException exc) {
+            throw new UnsafeArchiveException("Invalid tar stream from ADB: " + exc.getMessage(), exc);
+        }
+        checkPrefixCollisions(seenPaths);
+        Collections.sort(includedPaths);
+        return includedPaths;
+    }
+
+    public static String canonicalizeWorldPrefix(String safeRel) {
+        return WorldFileFilter.canonicalizeWorldPrefix(safeRel);
+    }
+
+    private static long drainBounded(InputStream in, long remaining, byte[] buf, String name)
+            throws IOException {
+        long total = 0L;
+        int n;
+        while ((n = in.read(buf)) >= 0) {
+            total += n;
+            if (total > remaining) {
+                throw new UnsafeArchiveException("Tar member exceeds max size limit: " + name);
+            }
+        }
+        return total;
     }
 
     public static Map<String, byte[]> extractTarStream(
@@ -326,7 +434,7 @@ public final class AdbScripts {
             if (validated.put(safeRel, entry.getValue()) != null) {
                 throw new UnsafeArchiveException("Duplicate normalized restore path: " + safeRel);
             }
-            if ("minecraftWorlds".equals(parts[0])) {
+            if ("minecraftworlds".equals(parts[0].toLowerCase(Locale.ROOT))) {
                 worldIds.add(parts[1]);
                 if (parts.length == 3 && "level.dat".equals(parts[2])) {
                     worldLevelDats.add(parts[1]);

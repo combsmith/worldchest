@@ -196,6 +196,15 @@ public final class WorldFileFilter {
         return totals;
     }
 
+    /** Canonicalizes a case-variant minecraftWorlds/ prefix to "minecraftWorlds/" like Python. */
+    public static String canonicalizeWorldPrefix(String safeRel) {
+        String[] parts = safeRel.split("/", 3);
+        if (parts.length >= 3 && "minecraftworlds".equals(parts[0].toLowerCase(Locale.ROOT))) {
+            return "minecraftWorlds/" + parts[1] + "/" + parts[2];
+        }
+        return safeRel;
+    }
+
     public static String safeWorldCliArg(String worldId) {
         if (worldId == null
                 || worldId.isEmpty()

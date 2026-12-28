@@ -39,6 +39,13 @@ public final class SafTreeStorageTarget implements StorageTarget {
     }
 
     @Override
+    public synchronized void invalidateCache() {
+        dirChildrenCache.clear();
+        dirRefCache.clear();
+        dirRefCache.put("", ops.root());
+    }
+
+    @Override
     public String getDisplayLabel() {
         return displayLabel;
     }
@@ -216,13 +223,29 @@ public final class SafTreeStorageTarget implements StorageTarget {
         String name = leafName(safe);
         DocumentNodeOps.DocRef dirRef = ensureDir(dirPath);
         Map<String, DocumentNodeOps.DocRef> children = listDirCached(dirPath, dirRef);
-        if (children.containsKey(name)) {
+        DocumentNodeOps.DocRef existing = children.get(name);
+        if (existing != null) {
+            try {
+                if (Arrays.equals(ops.readDoc(existing), data)) {
+                    return;
+                }
+            } catch (WorldChestException ignored) {
+                // Repair damaged/unreadable existing document in-place via "wt".
+            }
+            writeAndVerifyExact(existing, data, safe);
             return;
         }
         String mime = safe.endsWith(".json") ? MIME_JSON : MIME_OCTET;
         DocumentNodeOps.DocRef fileRef = ops.createFile(dirRef, mime, name);
-        children.put(name, fileRef);
-        writeAndVerifyExact(fileRef, data, safe);
+        try {
+            writeAndVerifyExact(fileRef, data, safe);
+            children.put(name, fileRef);
+        } catch (RuntimeException exc) {
+            ops.deleteDoc(fileRef);
+            children.remove(name);
+            dirChildrenCache.remove(dirPath);
+            throw exc;
+        }
     }
 
     @Override

@@ -85,6 +85,8 @@ consult them before implementing changes, per the org `AGENTS.md` BMAD rules.
 - **Frameworks are vendored, not installed.** BMAD and other agent frameworks
   come from `combsmith/.github-private` or `software-factory` as `git subtree`;
   never run `npx bmad-method install` here.
-- **Stubs are org-managed.** The `.github/workflows/*.yml` thin-caller stubs,
-  `CODEOWNERS`, `CLAUDE.md`, `.gitleaks.toml` and the `.gitignore` secrets
-  baseline are synced by org automation; do not hand-edit them.
+- **Stubs are org-managed.** The `.github/workflows/*.yml` thin-caller stubs
+  (excluding `ci.yml`, which is explicitly designated a `CUSTOMIZE-PER-STACK`
+  workflow per its header), `CODEOWNERS`, `CLAUDE.md`, `.gitleaks.toml` and
+  the `.gitignore` secrets baseline are synced by org automation; do not
+  hand-edit them.

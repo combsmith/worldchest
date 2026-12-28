@@ -9,6 +9,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -225,5 +226,43 @@ public class SafTreeStorageTargetTest {
         } catch (WorldChestException expected) {
             assertTrue(expected.getMessage().toLowerCase().contains("corrupt"));
         }
+    }
+
+    @Test
+    public void interruptedImmutableWriteIsRepairedOnRetryWithoutDuplicateSuffix() {
+        FakeSafDocOps ops = new FakeSafDocOps();
+        SafTreeStorageTarget target = new SafTreeStorageTarget("saf://test", ops);
+        String hash = "ab" + "0".repeat(62);
+        byte[] data = "blob-payload".getBytes(StandardCharsets.UTF_8);
+
+        ops.failTruncateTargetName = hash;
+        ops.partialBytesOnFailure = "blob".getBytes(StandardCharsets.UTF_8);
+        try {
+            target.writeImmutableBytes("blobs/ab/" + hash, data);
+            fail("Expected interrupted immutable write");
+        } catch (WorldChestException expected) {
+            assertTrue(expected.getMessage().contains("interrupted"));
+        }
+
+        target.writeImmutableBytes("blobs/ab/" + hash, data);
+        assertArrayEquals(data, target.readBytes("blobs/ab/" + hash));
+        List<String> names = target.listChildren("blobs/ab");
+        assertEquals(List.of(hash), names);
+    }
+
+    @Test
+    public void invalidateCacheSurfacesExternallySyncedFiles() {
+        FakeSafDocOps ops = new FakeSafDocOps();
+        SafTreeStorageTarget target = new SafTreeStorageTarget("saf://test", ops);
+        target.writeImmutableBytes("snapshots/snap-a.json", "{\"schema_version\":1}".getBytes(StandardCharsets.UTF_8));
+        assertEquals(List.of("snap-a.json"), target.listChildren("snapshots"));
+
+        // Simulate another device syncing a new snapshot into the same folder.
+        SafTreeStorageTarget other = new SafTreeStorageTarget("saf://other", ops);
+        other.writeImmutableBytes("snapshots/snap-b.json", "{\"schema_version\":1}".getBytes(StandardCharsets.UTF_8));
+
+        assertEquals(List.of("snap-a.json"), target.listChildren("snapshots"));
+        target.invalidateCache();
+        assertEquals(List.of("snap-a.json", "snap-b.json"), target.listChildren("snapshots"));
     }
 }

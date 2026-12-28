@@ -10,9 +10,12 @@ import org.junit.Test;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -123,6 +126,35 @@ public class AdbScriptsTest {
         byte[] actual = AdbScripts.readFramedTarBytes(guardStream, 1024);
         assertEquals("0123456789abcdef", new String(actual, StandardCharsets.UTF_8));
         assertTrue(AdbScripts.buildFramedPullTarCommand().contains("WC_TAR_LEN:"));
+    }
+
+    @Test
+    public void streamsFramedTarToDiskAndCanonicalizesWorldPrefix() throws Exception {
+        ByteArrayOutputStream tarOut = new ByteArrayOutputStream();
+        try (TarArchiveOutputStream tos = new TarArchiveOutputStream(tarOut)) {
+            addTarFile(tos, "./MinecraftWorlds/w1/level.dat", new byte[]{1, 2, 3});
+            addTarFile(tos, "./minecraftpe/options.txt", new byte[]{9});
+        }
+        byte[] tar = tarOut.toByteArray();
+        byte[] header = ("WC_TAR_LEN:" + tar.length + "\n").getBytes(StandardCharsets.UTF_8);
+        byte[] framed = new byte[header.length + tar.length];
+        System.arraycopy(header, 0, framed, 0, header.length);
+        System.arraycopy(tar, 0, framed, header.length, tar.length);
+
+        ByteArrayOutputStream copied = new ByteArrayOutputStream();
+        long n = AdbScripts.copyFramedTarToStream(new ByteArrayInputStream(framed), copied, 1L << 20);
+        assertEquals(tar.length, n);
+
+        File outDir = java.nio.file.Files.createTempDirectory("wc-extract").toFile();
+        List<String> paths = AdbScripts.extractTarStreamToDirectory(
+                new ByteArrayInputStream(copied.toByteArray()), outDir, false, 1L << 20);
+        assertEquals(List.of("minecraftWorlds/w1/level.dat"), paths);
+        assertTrue(new File(outDir, "minecraftWorlds/w1/level.dat").isFile());
+        assertFalse(new File(outDir, "minecraftpe/options.txt").exists());
+        assertTrue(AdbScripts.buildFramedPullTarCommand().contains("umask 077"));
+        assertTrue(AdbScripts.buildFramedPullTarCommand().contains("2>/dev/null"));
+        Files.walk(outDir.toPath()).sorted(java.util.Comparator.reverseOrder())
+                .forEach(p -> p.toFile().delete());
     }
 
     private static void addTarFile(TarArchiveOutputStream tos, String name, byte[] data) throws Exception {

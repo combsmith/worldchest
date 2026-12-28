@@ -15,7 +15,9 @@ import java.nio.file.Files;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -105,5 +107,64 @@ public class VaultEngineTest {
         engine.exportWorldToMcworld(snap1.snapshotId(), "-HMER0M9SSU=", mcworldOut);
         assertTrue(mcworldOut.isFile() && mcworldOut.length() > 0);
         assertFalse(engine.listSnapshots().isEmpty());
+    }
+
+    @Test
+    public void rfc1321ChecksumMatchesStandardTestVectors() {
+        assertEquals("d41d8cd98f00b204e9800998ecf8427e", Rfc1321Checksum.computeHex(new byte[0]));
+        assertEquals("900150983cd24fb0d6963f7d28e17f72",
+                Rfc1321Checksum.computeHex("abc".getBytes(StandardCharsets.UTF_8)));
+        assertEquals("f96b697d7cb7938d525a2f31aaf161d0",
+                Rfc1321Checksum.computeHex("message digest".getBytes(StandardCharsets.UTF_8)));
+        assertEquals("57edf4a22be3c955ac49da2e2107b67a", Rfc1321Checksum.computeHex(
+                "12345678901234567890123456789012345678901234567890123456789012345678901234567890"
+                        .getBytes(StandardCharsets.UTF_8)));
+    }
+
+    @Test
+    public void streamsSnapshotFromDirectoryHealsCorruptDedupBlobAndBuildsRestoreArchive() throws Exception {
+        File vaultDir = tmp.newFolder("vault2");
+        VaultEngine engine = new VaultEngine(new FileStorageTarget(vaultDir));
+        engine.recordConsent(true, true, "Parent");
+
+        File staged = tmp.newFolder("staged");
+        byte[] levelDat = BedrockNbtParser.buildBedrockLevelDat(
+                "Castle", new int[]{1, 26, 70, 0, 0}, null, 1L, 0, 7L, null, 10);
+        byte[] ldb = "ldb-chunk".getBytes(StandardCharsets.UTF_8);
+        File worldDir = new File(staged, "MinecraftWorlds/w1/db");
+        assertTrue(worldDir.mkdirs());
+        Files.write(new File(staged, "MinecraftWorlds/w1/level.dat").toPath(), levelDat);
+        Files.write(new File(worldDir, "000001.ldb").toPath(), ldb);
+
+        // Pre-plant a corrupt (truncated) blob under the ldb's content hash.
+        String sha = sha256Hex(ldb);
+        File corrupt = new File(vaultDir, "blobs/" + sha.substring(0, 2) + "/" + sha);
+        assertTrue(corrupt.getParentFile().mkdirs());
+        Files.write(corrupt.toPath(), new byte[0]);
+
+        VaultEngine.SnapshotManifest snap = engine.createSnapshotFromDirectory(
+                staged,
+                List.of("MinecraftWorlds/w1/level.dat", "MinecraftWorlds/w1/db/000001.ldb"),
+                "adb", "Test", BedrockVersion.parse("1.26.71"), "dir", false);
+        assertEquals(2, snap.files().size());
+        assertEquals(0L, snap.deduplicatedBytes());
+        assertTrue(snap.files().get(0).relativePath().startsWith("minecraftWorlds/w1/"));
+        assertEquals(1, snap.worlds().get(0).ldbFileCount());
+        assertArrayEquals(ldb, Files.readAllBytes(corrupt.toPath()));
+        assertTrue(engine.verifyAll().ok());
+
+        File tarGz = new File(tmp.getRoot(), "restore.tar.gz");
+        Set<String> ids = engine.streamSnapshotToRestoreTarGz(snap.snapshotId(), tarGz);
+        assertEquals(Set.of("w1"), ids);
+        assertTrue(tarGz.length() > 0);
+    }
+
+    private static String sha256Hex(byte[] data) throws Exception {
+        byte[] d = java.security.MessageDigest.getInstance("SHA-256").digest(data);
+        StringBuilder sb = new StringBuilder();
+        for (byte b : d) {
+            sb.append(String.format("%02x", b & 0xFF));
+        }
+        return sb.toString();
     }
 }

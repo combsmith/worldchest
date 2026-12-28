@@ -18,4 +18,8 @@ public interface DocumentNodeOps {
     byte[] readDoc(DocRef file);
 
     void writeDocTruncate(DocRef file, byte[] bytes);
+
+    default boolean deleteDoc(DocRef file) {
+        return false;
+    }
 }

@@ -2,7 +2,7 @@
 artifact: epics
 project: worldchest
 version: 0.3.0
-status: in-progress
+status: done
 last_updated: 2026-12-27
 ---
 
@@ -17,7 +17,7 @@ last_updated: 2026-12-27
 
 ## Epic & Story Overview
 
-9 Epics · 27 Stories (`1.1`–`6.2` shipped in `v0.1.0`; `7.1`–`8.3` `done` in `v0.2.0`; `9.1`–`9.4` `in-progress` for `v0.3.0`) traced to `FR-01`..`FR-22` and `NFR-01`..`NFR-10`. Every story requires TDD (failing test first); Python stories (`1.1`–`8.3`) require zero runtime third-party dependencies (`src/worldchest/`), and Android stories (`9.1`–`9.4`) follow `ADR-008` licensing rules. `v0.2.0` adds zero cloud/telemetry/billing code, and `v0.3.0` keeps zero CombSmith cloud custody and lifts no `CL-13` commercial gate.
+9 Epics · 27 Stories (`1.1`–`6.2` shipped in `v0.1.0`; `7.1`–`8.3` `done` in `v0.2.0`; `9.1`–`9.4` `done` for `v0.3.0`) traced to `FR-01`..`FR-22` and `NFR-01`..`NFR-10`. Every story requires TDD (failing test first); Python stories (`1.1`–`8.3`) require zero runtime third-party dependencies (`src/worldchest/`), and Android stories (`9.1`–`9.4`) follow `ADR-008` licensing rules. `v0.2.0` adds zero cloud/telemetry/billing code, and `v0.3.0` keeps zero CombSmith cloud custody and lifts no `CL-13` commercial gate.
 
 | Epic | Story | Title | FR(s) | NFR(s) | ADR(s) | Target Module(s) |
 |---|---|---|---|---|---|---|

@@ -78,7 +78,18 @@ public final class AndroidSafDocumentNodeOps implements DocumentNodeOps {
             if (created == null) {
                 throw new WorldChestException("SAF failed to create document: " + name);
             }
-            return new DocRef(created.toString(), name, isDir);
+            String actualName = queryDisplayName(created, name);
+            if (!name.equals(actualName)) {
+                try {
+                    DocumentsContract.deleteDocument(resolver, created);
+                } catch (IOException | RuntimeException ignored) {
+                    // Best-effort cleanup of duplicate-suffixed SAF document.
+                }
+                throw new WorldChestException(
+                        "SAF provider created suffixed document '" + actualName
+                                + "' instead of '" + name + "'");
+            }
+            return new DocRef(created.toString(), actualName, isDir);
         } catch (IOException | RuntimeException exc) {
             throw new WorldChestException("Failed to create SAF document " + name, exc);
         }
@@ -99,6 +110,34 @@ public final class AndroidSafDocumentNodeOps implements DocumentNodeOps {
             return out.toByteArray();
         } catch (IOException | RuntimeException exc) {
             throw new WorldChestException("Failed to read SAF document " + file.name(), exc);
+        }
+    }
+
+    private String queryDisplayName(Uri docUri, String fallback) {
+        try (Cursor cursor = resolver.query(
+                docUri,
+                new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME},
+                null,
+                null,
+                null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                String val = cursor.getString(0);
+                if (val != null && !val.isEmpty()) {
+                    return val;
+                }
+            }
+        } catch (RuntimeException ignored) {
+            return fallback;
+        }
+        return fallback;
+    }
+
+    @Override
+    public boolean deleteDoc(DocRef file) {
+        try {
+            return DocumentsContract.deleteDocument(resolver, Uri.parse(file.uri()));
+        } catch (IOException | RuntimeException ignored) {
+            return false;
         }
     }
 

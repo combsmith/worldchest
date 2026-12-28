@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.stream.Stream;
@@ -56,8 +57,14 @@ public final class FileStorageTarget implements StorageTarget {
     @Override
     public void writeImmutableBytes(String relativeVaultPath, byte[] data) {
         Path target = resolveSafe(relativeVaultPath);
-        if (Files.exists(target)) {
-            return;
+        if (Files.isRegularFile(target)) {
+            try {
+                if (Arrays.equals(Files.readAllBytes(target), data)) {
+                    return;
+                }
+            } catch (IOException ignored) {
+                // Heal unreadable/corrupt file via atomicWrite below.
+            }
         }
         atomicWrite(target, data);
     }

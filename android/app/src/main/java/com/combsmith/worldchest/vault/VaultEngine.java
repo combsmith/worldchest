@@ -12,6 +12,9 @@ import com.combsmith.worldchest.domain.WorldChestException;
 import com.combsmith.worldchest.domain.WorldFileFilter;
 import com.combsmith.worldchest.domain.WorldMetadata;
 
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
+import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
+import org.apache.commons.compress.compressors.gzip.GzipCompressorOutputStream;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -20,6 +23,8 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
@@ -37,6 +42,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -50,6 +56,9 @@ public final class VaultEngine {
     private static final int MAX_LABEL_LEN = 200;
     private static final int MAX_NOTE_LEN = 500;
     private static final Pattern SHA256_RE = Pattern.compile("^[0-9a-f]{64}$");
+    private static final Pattern MD5_HEX_RE = Pattern.compile("^[0-9a-f]{32}$");
+    private static final Set<String> SOURCE_KINDS = Set.of("folder", "adb", "mcworld");
+    private static final Set<String> TARGET_KINDS = Set.of("folder", "adb");
     private static final Pattern SHARD_RE = Pattern.compile("^[0-9a-f]{2}$");
     private static final Pattern ID_RE = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._-]{2,80}$");
     private static final DateTimeFormatter ID_TS =
@@ -146,6 +155,7 @@ public final class VaultEngine {
     }
 
     public ConsentRecord getConsent() {
+        storage.invalidateCache();
         if (!storage.exists("vault.json")) {
             return null;
         }
@@ -189,6 +199,7 @@ public final class VaultEngine {
             throw new ConsentRequiredException(
                     "A non-empty parent or guardian label is required to record consent.");
         }
+        storage.invalidateCache();
         JSONObject meta = readOrCreateVaultJson();
         ConsentRecord record = new ConsentRecord(true, label, Instant.now().toString(), POLICY_VERSION);
         try {
@@ -221,15 +232,17 @@ public final class VaultEngine {
         Map<String, byte[]> keptAll = new TreeMap<>();
 
         for (Map.Entry<String, byte[]> entry : files.entrySet()) {
-            String safePath = WorldFileFilter.validateSafeRelativePath(entry.getKey());
+            String safePath = WorldFileFilter.canonicalizeWorldPrefix(WorldFileFilter.validateSafeRelativePath(entry.getKey()));
             WorldFileFilter.FilterDecision decision =
                     WorldFileFilter.classifyComMojangPath(safePath, includeMedia);
             if (!decision.included()) {
                 continue;
             }
-            keptAll.put(safePath, entry.getValue());
+            if (keptAll.put(safePath, entry.getValue()) != null) {
+                throw new UnsafeArchiveException("Colliding normalized path: " + safePath);
+            }
             String[] parts = safePath.split("/", 3);
-            if (parts.length >= 3 && "minecraftworlds".equals(parts[0].toLowerCase(Locale.ROOT))) {
+            if (parts.length >= 3 && "minecraftWorlds".equals(parts[0])) {
                 worldInner.computeIfAbsent(parts[1], k -> new TreeMap<>()).put(parts[2], entry.getValue());
             }
         }
@@ -261,20 +274,58 @@ public final class VaultEngine {
                 continue;
             }
             byte[] payload = entry.getValue();
-            String sha256 = digestHex("SHA-256", payload);
-            String md5 = digestHex("MD5", payload);
-            String blobPath = "blobs/" + sha256.substring(0, 2) + "/" + sha256;
-            if (storage.exists(blobPath)) {
-                deduplicated += payload.length;
-            } else {
-                storage.writeImmutableBytes(blobPath, payload);
+            BlobStoreResult stored = storeBlob(payload);
+            if (stored.isNew()) {
                 newlyStored += payload.length;
+            } else {
+                deduplicated += payload.length;
             }
             String lowered = relPath.toLowerCase(Locale.ROOT);
             boolean isLdb = lowered.endsWith(".ldb") && lowered.contains("/db/");
-            manifestEntries.add(new SnapshotFileEntry(relPath, sha256, md5, payload.length, isLdb));
+            manifestEntries.add(new SnapshotFileEntry(
+                    relPath, stored.sha256(), stored.rfc1321(), payload.length, isLdb));
         }
 
+        return writeManifest(sourceKind, safeLabel, sourceGameVersion, safeNote, worlds,
+                manifestEntries, newlyStored, deduplicated);
+    }
+
+    private record BlobStoreResult(String sha256, String rfc1321, boolean isNew) {
+    }
+
+    /** Stores a blob, counting it as deduplicated only if the existing copy is intact. */
+    private BlobStoreResult storeBlob(byte[] payload) {
+        String sha256 = digestHex("SHA-256", payload);
+        String rfc1321 = Rfc1321Checksum.computeHex(payload);
+        String blobPath = "blobs/" + sha256.substring(0, 2) + "/" + sha256;
+        if (storage.exists(blobPath) && isBlobIntact(blobPath, sha256, payload.length)) {
+            return new BlobStoreResult(sha256, rfc1321, false);
+        }
+        storage.writeImmutableBytes(blobPath, payload);
+        return new BlobStoreResult(sha256, rfc1321, true);
+    }
+
+    private boolean isBlobIntact(String blobPath, String sha256, long expectedSize) {
+        try {
+            byte[] existing = storage.readBytes(blobPath);
+            return existing.length == expectedSize && digestHex("SHA-256", existing).equals(sha256);
+        } catch (WorldChestException exc) {
+            return false;
+        }
+    }
+
+    private SnapshotManifest writeManifest(
+            String sourceKind,
+            String safeLabel,
+            BedrockVersion sourceGameVersion,
+            String safeNote,
+            List<WorldMetadata> worlds,
+            List<SnapshotFileEntry> manifestEntries,
+            long newlyStored,
+            long deduplicated) {
+        if (!SOURCE_KINDS.contains(sourceKind)) {
+            throw new IllegalArgumentException("Invalid source_kind: " + sourceKind);
+        }
         String snapshotId = generateUniqueId("snap", "snapshots");
         SnapshotManifest manifest = new SnapshotManifest(
                 snapshotId,
@@ -293,12 +344,121 @@ public final class VaultEngine {
         return manifest;
     }
 
+    /**
+     * Creates a snapshot by streaming staged files from disk one at a time, reading only
+     * level.dat / levelname.txt into memory for world metadata.
+     */
+    public SnapshotManifest createSnapshotFromDirectory(
+            File stagedRoot,
+            List<String> relativePaths,
+            String sourceKind,
+            String sourceLabel,
+            BedrockVersion sourceGameVersion,
+            String note,
+            boolean includeMedia) {
+        requireConsent();
+        readOrCreateVaultJson();
+        Path rootPath = stagedRoot.toPath().toAbsolutePath().normalize();
+        String safeLabel = truncate(sourceLabel == null ? "android" : sourceLabel, MAX_LABEL_LEN);
+        String safeNote = truncate(note == null ? "" : note, MAX_NOTE_LEN);
+
+        Map<String, Path> kept = new TreeMap<>();
+        Map<String, Map<String, Path>> worldInner = new TreeMap<>();
+        for (String raw : relativePaths) {
+            String safePath = WorldFileFilter.canonicalizeWorldPrefix(WorldFileFilter.validateSafeRelativePath(raw));
+            if (!WorldFileFilter.classifyComMojangPath(safePath, includeMedia).included()) {
+                continue;
+            }
+            Path p = rootPath.resolve(safePath).normalize();
+            if (!p.startsWith(rootPath) || !Files.isRegularFile(p) || Files.isSymbolicLink(p)) {
+                throw new UnsafeArchiveException("Invalid staged file: " + safePath);
+            }
+            if (kept.put(safePath, p) != null) {
+                throw new UnsafeArchiveException("Colliding normalized path: " + safePath);
+            }
+            String[] parts = safePath.split("/", 3);
+            if (parts.length >= 3 && "minecraftWorlds".equals(parts[0])) {
+                worldInner.computeIfAbsent(parts[1], k -> new TreeMap<>()).put(parts[2], p);
+            }
+        }
+
+        List<WorldMetadata> worlds = new ArrayList<>();
+        for (Map.Entry<String, Map<String, Path>> entry : worldInner.entrySet()) {
+            Map<String, Path> inner = entry.getValue();
+            if (!inner.containsKey("level.dat")) {
+                continue;
+            }
+            Map<String, byte[]> metaFiles = new TreeMap<>();
+            long total = 0L;
+            int ldb = 0;
+            try {
+                for (Map.Entry<String, Path> f : inner.entrySet()) {
+                    total += Files.size(f.getValue());
+                    if (f.getKey().toLowerCase(Locale.ROOT).endsWith(".ldb")) {
+                        ldb++;
+                    }
+                    if ("level.dat".equals(f.getKey()) || "levelname.txt".equals(f.getKey())) {
+                        metaFiles.put(f.getKey(), Files.readAllBytes(f.getValue()));
+                    }
+                }
+            } catch (IOException exc) {
+                throw new WorldChestException("Failed reading staged world " + entry.getKey(), exc);
+            }
+            WorldMetadata base = BedrockNbtParser.extractWorldMetadata(entry.getKey(), metaFiles);
+            worlds.add(new WorldMetadata(
+                    base.worldId(), base.levelName(), base.minCompatibleVersion(),
+                    base.lastOpenedVersion(), base.lastPlayedEpoch(), base.gameMode(),
+                    total, inner.size(), ldb, base.isDefaultMyWorld(), base.hasExperimentalFlags()));
+        }
+        if (worlds.isEmpty()) {
+            throw new WorldChestException("No valid Minecraft worlds (missing level.dat) found to snapshot.");
+        }
+        Set<String> validWorldIds = new HashSet<>();
+        for (WorldMetadata w : worlds) {
+            validWorldIds.add(w.worldId());
+        }
+
+        List<SnapshotFileEntry> manifestEntries = new ArrayList<>();
+        long newlyStored = 0L;
+        long deduplicated = 0L;
+        for (Map.Entry<String, Path> entry : kept.entrySet()) {
+            String relPath = entry.getKey();
+            String[] parts = relPath.split("/", 3);
+            if (parts.length >= 3 && "minecraftWorlds".equals(parts[0]) && !validWorldIds.contains(parts[1])) {
+                continue;
+            }
+            byte[] payload;
+            try {
+                payload = Files.readAllBytes(entry.getValue());
+            } catch (IOException exc) {
+                throw new WorldChestException("Failed reading staged file " + relPath, exc);
+            }
+            BlobStoreResult stored = storeBlob(payload);
+            if (stored.isNew()) {
+                newlyStored += payload.length;
+            } else {
+                deduplicated += payload.length;
+            }
+            String lowered = relPath.toLowerCase(Locale.ROOT);
+            boolean isLdb = lowered.endsWith(".ldb") && lowered.contains("/db/");
+            manifestEntries.add(new SnapshotFileEntry(
+                    relPath, stored.sha256(), stored.rfc1321(), payload.length, isLdb));
+        }
+        return writeManifest(sourceKind, safeLabel, sourceGameVersion, safeNote, worlds,
+                manifestEntries, newlyStored, deduplicated);
+    }
+
     public List<SnapshotManifest> listSnapshots() {
         requireConsent();
         List<SnapshotManifest> list = new ArrayList<>();
         for (String name : storage.listChildren("snapshots")) {
             if (!name.startsWith(".") && name.endsWith(".json")) {
-                list.add(readSnapshotFile(name));
+                try {
+                    list.add(readSnapshotFile(name));
+                } catch (WorldChestException ignored) {
+                    // Unreadable manifests are reported by verifyAll() and skipped here so
+                    // intact snapshots remain restorable.
+                }
             }
         }
         list.sort(Comparator.comparing(SnapshotManifest::createdAt)
@@ -323,17 +483,117 @@ public final class VaultEngine {
         Map<String, byte[]> out = new LinkedHashMap<>();
         for (SnapshotFileEntry entry : manifest.files()) {
             String safePath = WorldFileFilter.validateSafeRelativePath(entry.relativePath());
-            String blobPath = "blobs/" + entry.contentHash().substring(0, 2) + "/" + entry.contentHash();
-            if (!storage.exists(blobPath)) {
-                throw new IntegrityMismatchException("Missing blob for " + safePath + ": " + entry.contentHash());
+            if (out.containsKey(safePath)) {
+                throw new UnsafeArchiveException("Colliding normalized path in snapshot: " + safePath);
             }
-            byte[] data = storage.readBytes(blobPath);
-            if (data.length != entry.sizeBytes() || !digestHex("SHA-256", data).equals(entry.contentHash())) {
-                throw new IntegrityMismatchException("Corrupt blob during materialize: " + safePath);
-            }
-            out.put(safePath, data);
+            out.put(safePath, readVerifiedBlob(entry));
         }
         return out;
+    }
+
+    private byte[] readVerifiedBlob(SnapshotFileEntry entry) {
+        if (!SHA256_RE.matcher(entry.contentHash()).matches()) {
+            throw new IntegrityMismatchException("Invalid SHA-256 for " + entry.relativePath());
+        }
+        String blobPath = "blobs/" + entry.contentHash().substring(0, 2) + "/" + entry.contentHash();
+        if (!storage.exists(blobPath)) {
+            throw new IntegrityMismatchException(
+                    "Missing blob for " + entry.relativePath() + ": " + entry.contentHash());
+        }
+        byte[] data = storage.readBytes(blobPath);
+        if (data.length != entry.sizeBytes()
+                || !digestHex("SHA-256", data).equals(entry.contentHash())
+                || !Rfc1321Checksum.computeHex(data).equals(entry.md5Digest())) {
+            throw new IntegrityMismatchException("Corrupt blob for " + entry.relativePath());
+        }
+        return data;
+    }
+
+    /**
+     * Streams a verified restore tar.gz for the snapshot to outTarGzFile one blob at a time.
+     * Returns the set of world IDs included in the archive.
+     */
+    public Set<String> streamSnapshotToRestoreTarGz(String snapshotId, File outTarGzFile) {
+        requireConsent();
+        SnapshotManifest manifest = getSnapshot(snapshotId);
+        Map<String, SnapshotFileEntry> validated = new TreeMap<>();
+        Set<String> worldIds = new TreeSet<>();
+        Set<String> worldsWithLevel = new HashSet<>();
+        for (SnapshotFileEntry entry : manifest.files()) {
+            String safeRel = WorldFileFilter.canonicalizeWorldPrefix(
+                    WorldFileFilter.validateSafeRelativePath(entry.relativePath()));
+            String[] parts = safeRel.split("/");
+            if ("minecraftWorlds".equals(parts[0]) && parts.length < 3) {
+                throw new UnsafeArchiveException("Invalid world file path: " + safeRel);
+            }
+            if (!WorldFileFilter.classifyComMojangPath(safeRel, true).included()) {
+                throw new UnsafeArchiveException("Disallowed restore path: " + safeRel);
+            }
+            if (validated.put(safeRel, entry) != null) {
+                throw new UnsafeArchiveException("Duplicate normalized restore path: " + safeRel);
+            }
+            if ("minecraftWorlds".equals(parts[0])) {
+                worldIds.add(parts[1]);
+                if (parts.length == 3 && "level.dat".equals(parts[2])) {
+                    worldsWithLevel.add(parts[1]);
+                }
+            }
+        }
+        if (worldIds.isEmpty()) {
+            throw new WorldChestException("Snapshot contains no minecraftWorlds entries");
+        }
+        for (String wid : worldIds) {
+            if (!worldsWithLevel.contains(wid)) {
+                throw new WorldChestException("Snapshot missing level.dat for world: " + wid);
+            }
+        }
+        checkPrefixCollisions(validated.keySet());
+        File parent = outTarGzFile.getParentFile();
+        if (parent != null && !parent.exists() && !parent.mkdirs()) {
+            throw new WorldChestException("Failed creating restore staging dir: " + parent);
+        }
+        try (FileOutputStream fos = new FileOutputStream(outTarGzFile);
+             GzipCompressorOutputStream gz = new GzipCompressorOutputStream(fos);
+             TarArchiveOutputStream tos = new TarArchiveOutputStream(gz)) {
+            tos.setLongFileMode(TarArchiveOutputStream.LONGFILE_POSIX);
+            for (Map.Entry<String, SnapshotFileEntry> e : validated.entrySet()) {
+                byte[] data = readVerifiedBlob(e.getValue());
+                TarArchiveEntry te = new TarArchiveEntry("./" + e.getKey());
+                te.setMode(0664);
+                te.setSize(data.length);
+                tos.putArchiveEntry(te);
+                tos.write(data);
+                tos.closeArchiveEntry();
+            }
+            tos.finish();
+        } catch (IOException exc) {
+            throw new WorldChestException("Failed building restore archive", exc);
+        }
+        return Collections.unmodifiableSet(worldIds);
+    }
+
+    private static void checkPrefixCollisions(Set<String> paths) {
+        Set<String> dirPrefixes = new HashSet<>();
+        for (String rel : paths) {
+            String[] parts = rel.split("/");
+            StringBuilder prefix = new StringBuilder();
+            for (int i = 0; i < parts.length - 1; i++) {
+                if (i > 0) {
+                    prefix.append('/');
+                }
+                prefix.append(parts[i]);
+                String p = prefix.toString();
+                if (paths.contains(p)) {
+                    throw new UnsafeArchiveException("Archive path collision: " + p + " vs " + rel);
+                }
+                dirPrefixes.add(p);
+            }
+        }
+        for (String file : paths) {
+            if (dirPrefixes.contains(file)) {
+                throw new UnsafeArchiveException("Archive path collision involving " + file);
+            }
+        }
     }
 
     public RestoreReceipt recordRestoreReceipt(
@@ -344,6 +604,9 @@ public final class VaultEngine {
             List<String> worldIds,
             String stagedBackupPath) {
         requireConsent();
+        if (!TARGET_KINDS.contains(targetKind)) {
+            throw new IllegalArgumentException("Invalid target_kind: " + targetKind);
+        }
         String receiptId = generateUniqueId("rcpt", "receipts");
         RestoreReceipt receipt = new RestoreReceipt(
                 receiptId,
@@ -468,11 +731,17 @@ public final class VaultEngine {
                 blobCount++;
                 String path = "blobs/" + shard + "/" + entryName;
                 if (!blobCheckCache.containsKey(entryName)) {
-                    byte[] raw = storage.readBytes(path);
-                    String actualSha = digestHex("SHA-256", raw);
-                    blobCheckCache.put(entryName, actualSha.equals(entryName) ? "OK" : "CORRUPT");
+                    try {
+                        byte[] raw = storage.readBytes(path);
+                        String actualSha = digestHex("SHA-256", raw);
+                        blobCheckCache.put(entryName, actualSha.equals(entryName)
+                                ? "OK|" + raw.length + "|" + Rfc1321Checksum.computeHex(raw)
+                                : "CORRUPT");
+                    } catch (WorldChestException exc) {
+                        blobCheckCache.put(entryName, "CORRUPT");
+                    }
                 }
-                if (!"OK".equals(blobCheckCache.get(entryName))) {
+                if (!blobCheckCache.get(entryName).startsWith("OK")) {
                     corrupt.add(entryName);
                 } else if (!referenced.contains(entryName)) {
                     orphaned.add(entryName);
@@ -500,18 +769,29 @@ public final class VaultEngine {
             }
             referenced.add(entry.contentHash());
             String path = "blobs/" + entry.contentHash().substring(0, 2) + "/" + entry.contentHash();
-            if (!storage.exists(path)) {
+            String cached = blobCheckCache.get(entry.contentHash());
+            if (cached == null) {
+                if (!storage.exists(path)) {
+                    cached = "MISSING";
+                } else {
+                    try {
+                        byte[] data = storage.readBytes(path);
+                        String sha = digestHex("SHA-256", data);
+                        cached = sha.equals(entry.contentHash())
+                                ? "OK|" + data.length + "|" + Rfc1321Checksum.computeHex(data)
+                                : "CORRUPT";
+                    } catch (WorldChestException exc) {
+                        cached = "CORRUPT";
+                    }
+                }
+                blobCheckCache.put(entry.contentHash(), cached);
+            }
+            if ("MISSING".equals(cached)) {
                 errors.add(entry.relativePath() + ": missing blob " + entry.contentHash());
                 continue;
             }
-            byte[] data = storage.readBytes(path);
-            String sha = digestHex("SHA-256", data);
-            String md5 = digestHex("MD5", data);
-            boolean match = data.length == entry.sizeBytes()
-                    && sha.equals(entry.contentHash())
-                    && md5.equals(entry.md5Digest());
-            blobCheckCache.put(entry.contentHash(), sha.equals(entry.contentHash()) ? "OK" : "CORRUPT");
-            if (!match) {
+            String expected = "OK|" + entry.sizeBytes() + "|" + entry.md5Digest();
+            if (!expected.equals(cached)) {
                 errors.add(entry.relativePath() + ": size/hash mismatch");
             }
         }
@@ -519,29 +799,37 @@ public final class VaultEngine {
     }
 
     public File exportWorldToMcworld(String snapshotId, String worldId, File outputFile) {
-        Map<String, byte[]> snapFiles = materializeSnapshot(snapshotId);
+        requireConsent();
+        SnapshotManifest manifest = getSnapshot(snapshotId);
         String safeId = WorldFileFilter.safeWorldCliArg(worldId).substring(2);
         String prefix = "minecraftWorlds/" + safeId + "/";
-        Map<String, byte[]> inner = new TreeMap<>();
-        for (Map.Entry<String, byte[]> entry : snapFiles.entrySet()) {
-            if (entry.getKey().startsWith(prefix)) {
-                inner.put(entry.getKey().substring(prefix.length()), entry.getValue());
+        Map<String, SnapshotFileEntry> inner = new TreeMap<>();
+        for (SnapshotFileEntry entry : manifest.files()) {
+            String safeRel = WorldFileFilter.canonicalizeWorldPrefix(
+                    WorldFileFilter.validateSafeRelativePath(entry.relativePath()));
+            if (safeRel.startsWith(prefix)) {
+                String innerPath = WorldFileFilter.validateSafeRelativePath(safeRel.substring(prefix.length()));
+                if (inner.put(innerPath, entry) != null) {
+                    throw new UnsafeArchiveException("Duplicate export path: " + innerPath);
+                }
             }
         }
         if (inner.isEmpty() || !inner.containsKey("level.dat")) {
             throw new WorldChestException("World '" + safeId + "' missing or lacks level.dat");
         }
+        checkPrefixCollisions(inner.keySet());
         File parent = outputFile.getParentFile();
         if (parent != null && !parent.exists() && !parent.mkdirs()) {
             throw new WorldChestException("Failed to create export directory: " + parent);
         }
         try (FileOutputStream fos = new FileOutputStream(outputFile);
              ZipOutputStream zos = new ZipOutputStream(fos)) {
-            for (Map.Entry<String, byte[]> entry : inner.entrySet()) {
+            for (Map.Entry<String, SnapshotFileEntry> entry : inner.entrySet()) {
+                byte[] data = readVerifiedBlob(entry.getValue());
                 ZipEntry ze = new ZipEntry(entry.getKey());
                 ze.setTime(DETERMINISTIC_ZIP_EPOCH_MS);
                 zos.putNextEntry(ze);
-                zos.write(entry.getValue());
+                zos.write(data);
                 zos.closeEntry();
             }
         } catch (IOException exc) {
@@ -582,17 +870,27 @@ public final class VaultEngine {
             JSONArray fArr = obj.getJSONArray("files");
             for (int i = 0; i < fArr.length(); i++) {
                 JSONObject f = fArr.getJSONObject(i);
+                String hash = f.getString("content_hash");
+                String rfc = f.getString("md5_digest");
+                long size = f.getLong("size_bytes");
+                if (!SHA256_RE.matcher(hash).matches() || !MD5_HEX_RE.matcher(rfc).matches() || size < 0) {
+                    throw new WorldChestException("Invalid file entry in " + filename);
+                }
                 entries.add(new SnapshotFileEntry(
                         f.getString("relative_path"),
-                        f.getString("content_hash"),
-                        f.getString("md5_digest"),
-                        f.getLong("size_bytes"),
+                        hash,
+                        rfc,
+                        size,
                         f.getBoolean("is_immutable_ldb")));
+            }
+            String sourceKind = obj.getString("source_kind");
+            if (!SOURCE_KINDS.contains(sourceKind)) {
+                throw new WorldChestException("Invalid source_kind in " + filename);
             }
             return new SnapshotManifest(
                     snapId,
                     obj.getString("created_at"),
-                    obj.getString("source_kind"),
+                    sourceKind,
                     obj.getString("source_label"),
                     parseOptionalVersion(obj, "source_game_version"),
                     obj.getString("note"),

@@ -15,4 +15,7 @@ public interface StorageTarget {
     void writeMutableBytes(String relativeVaultPath, byte[] data);
 
     List<String> listChildren(String relativeDirPath);
+
+    default void invalidateCache() {
+    }
 }
