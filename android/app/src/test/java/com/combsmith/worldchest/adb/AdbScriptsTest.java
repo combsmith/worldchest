@@ -178,12 +178,19 @@ public class AdbScriptsTest {
     /** Runs the generated restore script with device paths mapped into a temporary directory. */
     private static String runRestoreScript(java.nio.file.Path root, byte[] tarGz, String tag, int expectedExit)
             throws Exception {
+        return runRestoreScript(root, tarGz, tag, expectedExit, "");
+    }
+
+    private static String runRestoreScript(
+            java.nio.file.Path root, byte[] tarGz, String tag, int expectedExit, String redirect)
+            throws Exception {
         java.nio.file.Path tmp = Files.createDirectories(root.resolve("tmp"));
         Files.write(tmp.resolve("worldchest-restore-" + tag + ".tar.gz"), tarGz);
         String script = AdbScripts.buildStageAndRestoreScript(tag, Set.of("w1"), false)
                 .replace(AdbScripts.REMOTE_FILES_DIR, root.resolve("files").toString())
                 .replace(AdbScripts.REMOTE_TMP_DIR, tmp.toString());
-        Process process = new ProcessBuilder("/bin/sh", "-c", script).redirectErrorStream(true).start();
+        Process process = new ProcessBuilder("/bin/sh", "-c", "(\n" + script + "\n)" + redirect)
+                .redirectErrorStream(true).start();
         String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         assertEquals(output, expectedExit, process.waitFor());
         return output;
@@ -212,6 +219,25 @@ public class AdbScriptsTest {
 
         assertTrue(output, AdbScripts.parseRolledBackMarker(output));
         assertFalse(Files.exists(root.resolve("files/games")));
+    }
+
+    @Test
+    public void restoreAndRollbackStillRunWhenOutputIsLostAfterStaging() throws Exception {
+        // A dropped ADB connection makes every write to stdout and stderr fail.
+        String lostOutput = " >&- 2>&-";
+        java.nio.file.Path root = Files.createTempDirectory("wc-restore");
+        java.nio.file.Path old = root.resolve("files/games/com.mojang/minecraftWorlds/old/level.dat");
+        Files.createDirectories(old.getParent());
+        Files.write(old, "original".getBytes(StandardCharsets.UTF_8));
+
+        runRestoreScript(root, "not a tar".getBytes(StandardCharsets.UTF_8), "lost1", 1, lostOutput);
+        assertTrue("failed restore must put the library back", Files.exists(old));
+
+        byte[] tarGz = AdbScripts.buildRestoreTarGz(
+                Map.of("minecraftWorlds/w1/level.dat", "new".getBytes(StandardCharsets.UTF_8))).tarGzBytes();
+        runRestoreScript(root, tarGz, "lost2", 0, lostOutput);
+        assertTrue("good restore must finish",
+                Files.exists(root.resolve("files/games/com.mojang/minecraftWorlds/w1/level.dat")));
     }
 
     @Test

@@ -534,6 +534,8 @@ public final class AdbScripts {
         // Until the restored worlds are verified, any failure moves the original library back. The
         // partial copy is set aside, never deleted. HUP/PIPE are ignored so that losing the ADB
         // connection cannot stop the script between those steps.
+        // The staged marker is written with "|| :" because a failed write would otherwise skip
+        // both the restore and the rollback.
         String qFailed = posixQuote(REMOTE_FILES_DIR + "/games_failed_worldchest_" + validTag);
         String rollback = "if { [ ! -e " + qGames + " ] || mv " + qGames + " " + qFailed + "; }"
                 + " && { [ ! -e " + qStaged + " ] || mv " + qStaged + " " + qGames + "; };"
@@ -541,7 +543,7 @@ public final class AdbScripts {
                 + " else echo " + ROLLED_BACK_MARKER_PREFIX + "0; fi";
         return "trap '' HUP PIPE; if [ -e " + qStaged + " ]; then echo \"Staged backup already exists\" >&2; exit 1; fi"
                 + " && if [ -d " + qGames + " ]; then mv " + qGames + " " + qStaged + " || exit 1;"
-                + " echo " + STAGED_MARKER_PREFIX + "1; else echo " + STAGED_MARKER_PREFIX + "0; fi"
+                + " echo " + STAGED_MARKER_PREFIX + "1 || :; else echo " + STAGED_MARKER_PREFIX + "0 || :; fi"
                 + " && { ( mkdir -p " + qWorlds
                 + " && tar -xzf " + qTar + " -C " + qComMojang
                 + preserve
