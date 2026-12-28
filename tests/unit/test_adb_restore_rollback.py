@@ -293,6 +293,37 @@ def test_rollback_undoes_the_move_when_games_reappears_after_the_check(tmp_path:
     assert list(games.iterdir()) == []
 
 
+def test_rollback_reports_the_nested_folder_when_moving_out_again_fails(tmp_path: Path) -> None:
+    games = Path(adb.REMOTE_GAMES_DIR)
+    staged = games.parent / "games_pre"
+    (staged / _OLD_WORLD).parent.mkdir(parents=True)
+    (staged / _OLD_WORLD).write_bytes(b"original")
+    # Stand-in mv that recreates games before the move back, then refuses to move it out again.
+    shim = tmp_path / "bin" / "mv"
+    shim.parent.mkdir()
+    shim.write_text(
+        f'#!/bin/sh\n[ "$1" = "{games}/games_pre" ] && exit 1\n'
+        f'[ "$2" = "{games}" ] && mkdir "{games}"\nexec /bin/mv "$@"\n'
+    )
+    shim.chmod(0o755)
+    step = adb._build_rollback_step(
+        staged_path=str(staged), failed_path=str(tmp_path / "games_failed")
+    )
+
+    done = subprocess.run(
+        ["/bin/sh", "-c", step],
+        capture_output=True,
+        check=False,
+        env={"PATH": f"{shim.parent}:/usr/bin:/bin"},
+    )
+
+    nested = games / "games_pre"
+    assert (nested / _OLD_WORLD).read_bytes() == b"original"
+    stdout = f"{adb._STAGED_MARKER_PREFIX}1\n".encode() + done.stdout
+    described = adb._describe_failed_restore(stdout, str(staged))
+    assert described == f"the previous worlds are in {nested}"
+
+
 def test_stage_call_timeout_names_the_possible_backup_folder() -> None:
     class _TimingOut:
         def run(

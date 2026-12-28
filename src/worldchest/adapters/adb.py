@@ -53,6 +53,7 @@ _ALLOW_BACKUP_RE = re.compile(r"\bALLOW_BACKUP\b")
 _DATA_EXTRACTION_RULES_RE = re.compile(r"\bdataExtractionRules\s*=\s*([^\s,\]]+)")
 _STAGED_MARKER_PREFIX = "WORLDCHEST_STAGED="
 _ROLLED_BACK_MARKER_PREFIX = "WORLDCHEST_ROLLED_BACK="
+_NESTED = "nested"
 _IGNORE_HANGUP = "trap '' HUP PIPE; "
 _RESTORE_GROUP_OPEN = " && { ( "
 _ROLLBACK_GROUP_OPEN = " ) || { "
@@ -625,10 +626,17 @@ def _has_marker_line(stdout: bytes, marker: str) -> bool:
     return any(line.strip() == marker for line in lines)
 
 
+def _nested_library_path(staged_path: str) -> str:
+    """Where mv puts the staged library if games already exists at that moment."""
+    return f"{REMOTE_GAMES_DIR}/{PurePosixPath(staged_path).name}"
+
+
 def _describe_failed_restore(stdout: bytes, staged_path: str) -> str:
     """Say where the previous worlds are after the restore script failed."""
     if _has_marker_line(stdout, f"{_ROLLED_BACK_MARKER_PREFIX}1"):
         return "the previous worlds were put back"
+    if _has_marker_line(stdout, f"{_ROLLED_BACK_MARKER_PREFIX}{_NESTED}"):
+        return f"the previous worlds are in {_nested_library_path(staged_path)}"
     if _has_marker_line(stdout, f"{_STAGED_MARKER_PREFIX}1") and _has_marker_line(
         stdout, f"{_ROLLED_BACK_MARKER_PREFIX}0"
     ):
@@ -729,13 +737,14 @@ def _build_rollback_step(*, staged_path: str, failed_path: str) -> str:
     q_staged = shlex.quote(staged_path)
     q_failed = shlex.quote(failed_path)
     # If Minecraft recreates games after the check, mv nests the library inside it and succeeds.
-    # Moving it out again keeps the library where the error message says it is.
-    q_nested = shlex.quote(f"{REMOTE_GAMES_DIR}/{PurePosixPath(staged_path).name}")
+    # The library is then moved out again; if even that fails, the marker says it is nested.
+    q_nested = shlex.quote(_nested_library_path(staged_path))
     return (
         f"if {{ [ ! -e {q_games} ] || mv {q_games} {q_failed}; }}"
         f" && {{ [ ! -e {q_staged} ] || {{ [ ! -e {q_games} ] && mv {q_staged} {q_games}"
         f" && {{ [ ! -e {q_nested} ] || {{ mv {q_nested} {q_staged}; false; }}; }}; }}; }};"
         f" then echo {_ROLLED_BACK_MARKER_PREFIX}1;"
+        f" elif [ -e {q_nested} ]; then echo {_ROLLED_BACK_MARKER_PREFIX}{_NESTED};"
         f" else echo {_ROLLED_BACK_MARKER_PREFIX}0; fi"
     )
 
