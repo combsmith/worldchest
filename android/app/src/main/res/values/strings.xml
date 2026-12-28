@@ -6,4 +6,12 @@
     <string name="log_idle">Ready. Complete steps 1 through 3 to back up or restore worlds.</string>
     <string name="saf_provider_note">Local folders, SD/USB drives, and folder-tree apps (Nextcloud, Syncthing) work directly. Google Drive and OneDrive Android apps omit SAF directory-tree picking (planned direct OAuth adapter).</string>
     <string name="storage_mode_note">Warning: switching Minecraft Settings > Storage > File Storage Location to External does not move pre-existing Application worlds.</string>
+    <string name="close_minecraft_title">Close Minecraft first?</string>
+    <string name="close_minecraft_message">Minecraft is open. Worlds copied while the game is running can be damaged. Choose Save &amp; Quit in the game first so no recent building is lost. WorldChest will then close Minecraft and start the backup.</string>
+    <string name="close_minecraft_confirm">Close &amp; back up</string>
+    <string name="export_pick_snapshot">Export from which backup?</string>
+    <string name="export_pick_world">Export which world?</string>
+    <string name="restore_fallback_title">Some backups are damaged</string>
+    <string name="restore_fallback_message">These backups could not be read and may be newer:\n%1$s\n\nThe newest readable backup is from %2$s. Restore that one instead?</string>
+    <string name="restore_fallback_confirm">Restore older backup</string>
 </resources>

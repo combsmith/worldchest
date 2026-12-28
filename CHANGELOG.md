@@ -31,6 +31,11 @@ custody (`CL-13`).
   - Verified on-device inline `RemoteInput` loopback Wireless Debugging pairing, `Doctor` (`EXTERNAL`, 3 worlds), backup to a user-selected SAF folder, Python `worldchest verify --all` (`ok: true`, 21 blobs, 0 errors) and `audit --snapshot` (3 worlds, 0 unreadable), on-device `fuse-bpf` restore, playable in-game world load, and Criterion `(c)` receipt confirmation updated via `.next`/`.bak` recovery journals.
 
 ### Fixed
+- **Consistent Android backups:** Back Up Worlds asks the parent to Save & Quit, closes Minecraft, waits for its process to exit, and discards the copy if the game was reopened meanwhile.
+- **No silent restore fallback:** unreadable snapshot manifests are named, and restoring an older readable backup needs explicit confirmation. Java `listSnapshots()` now fails on unreadable manifests, matching Python.
+- **`.mcworld` export selection:** the parent picks the snapshot and world (`FR-22`) instead of always exporting the first world of the newest snapshot.
+- **Bounded ADB reads:** `IdleTimeoutInputStream` closes a stalled `AdbStream`, so a truncated transfer fails instead of waiting forever.
+- **SAF name check:** `SafDocumentNameGuard` now reports when a provider-renamed duplicate could not be removed.
 - **Framed `AdbStream` Reads (`libadb-android:3.1.1` `mPendingClose` deadlock):** Added `WC_TAR_LEN:<bytes>` length-prefixed tar pull (`AdbScripts.buildFramedPullTarCommand` / `readFramedTarBytes`) and marker-terminated reads for `runShell` and `pushBytes` so `WorldChestAdbManager` never calls `read()` past EOF on multi-packet streams.
 
 ### Security & Reliability

@@ -1,6 +1,7 @@
 package com.combsmith.worldchest.adb;
 
 import com.combsmith.worldchest.domain.BedrockVersion;
+import com.combsmith.worldchest.domain.DeviceAccessException;
 import com.combsmith.worldchest.domain.StorageLocation;
 import com.combsmith.worldchest.domain.UnsafeArchiveException;
 
@@ -155,6 +156,23 @@ public class AdbScriptsTest {
         assertTrue(AdbScripts.buildFramedPullTarCommand().contains("2>/dev/null"));
         Files.walk(outDir.toPath()).sorted(java.util.Comparator.reverseOrder())
                 .forEach(p -> p.toFile().delete());
+    }
+
+    @Test
+    public void classifiesMinecraftProcessProbe() {
+        assertTrue(AdbScripts.isMinecraftRunning(0, "12345\n"));
+        assertTrue(AdbScripts.isMinecraftRunning(0, "12345 23456"));
+        assertFalse(AdbScripts.isMinecraftRunning(1, ""));
+        assertTrue(AdbScripts.buildMinecraftPidCommand().contains("pidof 'com.mojang.minecraftpe'"));
+        for (int code : new int[]{0, 1, 127}) {
+            String output = code == 0 ? "" : "pidof: not found";
+            try {
+                AdbScripts.isMinecraftRunning(code, output);
+                fail("Expected an unreadable process probe to be rejected, exit " + code);
+            } catch (DeviceAccessException expected) {
+                assertTrue(expected.getMessage().contains("Minecraft"));
+            }
+        }
     }
 
     private static void addTarFile(TarArchiveOutputStream tos, String name, byte[] data) throws Exception {

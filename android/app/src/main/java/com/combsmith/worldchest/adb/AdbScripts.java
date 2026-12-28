@@ -225,6 +225,23 @@ public final class AdbScripts {
         }
     }
 
+    public static String buildMinecraftPidCommand() {
+        return "pidof " + posixQuote(MINECRAFT_PACKAGE);
+    }
+
+    /** Interprets pidof: 0 with PIDs is running, 1 with no output is stopped, anything else fails. */
+    public static boolean isMinecraftRunning(int exitCode, String output) {
+        String trimmed = output == null ? "" : output.trim();
+        if (exitCode == 0 && trimmed.matches("[0-9]+(\\s+[0-9]+)*")) {
+            return true;
+        }
+        if (exitCode == 1 && trimmed.isEmpty()) {
+            return false;
+        }
+        throw new DeviceAccessException(
+                "Could not tell whether Minecraft is running (exit " + exitCode + "): " + trimmed);
+    }
+
     public static String buildListWorldsCommand() {
         return "ls -1 " + posixQuote(REMOTE_WORLDS_DIR);
     }

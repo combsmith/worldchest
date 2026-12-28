@@ -79,18 +79,12 @@ public final class AndroidSafDocumentNodeOps implements DocumentNodeOps {
             if (created == null) {
                 throw new WorldChestException("SAF failed to create document: " + name);
             }
-            String actualName = queryDisplayName(created, name);
-            if (!name.equals(actualName)) {
-                try {
-                    DocumentsContract.deleteDocument(resolver, created);
-                } catch (IOException | RuntimeException ignored) {
-                    // Best-effort cleanup of duplicate-suffixed SAF document.
-                }
-                throw new WorldChestException(
-                        "SAF provider created suffixed document '" + actualName
-                                + "' instead of '" + name + "'");
-            }
-            return new DocRef(created.toString(), actualName, isDir);
+            String trackedName = SafDocumentNameGuard.requireExactName(
+                    name, queryDisplayName(created),
+                    () -> DocumentsContract.deleteDocument(resolver, created));
+            return new DocRef(created.toString(), trackedName, isDir);
+        } catch (WorldChestException exc) {
+            throw exc;
         } catch (IOException | RuntimeException exc) {
             throw new WorldChestException("Failed to create SAF document " + name, exc);
         }
@@ -114,7 +108,7 @@ public final class AndroidSafDocumentNodeOps implements DocumentNodeOps {
         }
     }
 
-    private String queryDisplayName(Uri docUri, String fallback) {
+    private String queryDisplayName(Uri docUri) {
         try (Cursor cursor = resolver.query(
                 docUri,
                 new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME},
@@ -122,15 +116,13 @@ public final class AndroidSafDocumentNodeOps implements DocumentNodeOps {
                 null,
                 null)) {
             if (cursor != null && cursor.moveToFirst()) {
-                String val = cursor.getString(0);
-                if (val != null && !val.isEmpty()) {
-                    return val;
-                }
+                return cursor.getString(0);
             }
         } catch (RuntimeException ignored) {
-            return fallback;
+            // Name unavailable; SafDocumentNameGuard falls back to the requested name.
+            return null;
         }
-        return fallback;
+        return null;
     }
 
     @Override

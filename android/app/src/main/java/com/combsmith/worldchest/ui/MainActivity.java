@@ -17,6 +17,7 @@ import android.widget.TextView;
 
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
@@ -38,10 +39,14 @@ import com.combsmith.worldchest.vault.VaultEngine;
 import java.io.File;
 import java.security.SecureRandom;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.time.format.FormatStyle;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -53,6 +58,9 @@ public class MainActivity extends AppCompatActivity {
     private static final String KEY_TREE_URI = "vault_tree_uri";
     private static final DateTimeFormatter TAG_TS =
             DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmssSSSSSS'Z'").withZone(ZoneOffset.UTC);
+    private static final DateTimeFormatter DISPLAY_TS =
+            DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
+                    .withZone(ZoneId.systemDefault());
     private static final SecureRandom TAG_RNG = new SecureRandom();
 
     // Process-wide single worker so configuration changes never interrupt in-flight
@@ -392,35 +400,62 @@ public class MainActivity extends AppCompatActivity {
 
     private void handleBackupWorlds() {
         executor.execute(() -> {
-            File staging = null;
             try {
-                VaultEngine engine = requireVault();
-                engine.requireConsent();
-                WorldChestAdbManager.DeviceDoctorResult doc = requireLiveDoctor();
-                staging = newStagingDir("backup");
-                List<String> files = WorldChestAdbManager.getInstance(this)
-                        .pullComMojangToDirectory(staging, false);
-                VaultEngine.SnapshotManifest snap = engine.createSnapshotFromDirectory(
-                        staging, files, "adb", lastModel, doc.minecraftVersion(),
-                        "On-device Android backup", false);
-                StringBuilder names = new StringBuilder();
-                for (WorldMetadata w : snap.worlds()) {
-                    if (names.length() > 0) {
-                        names.append(", ");
-                    }
-                    names.append(w.levelName());
+                requireVault().requireConsent();
+                requireLiveDoctor();
+                if (!WorldChestAdbManager.getInstance(this).isMinecraftRunning()) {
+                    backupClosedWorlds();
+                    return;
                 }
-                appendLogAsync("Backup complete: " + snap.snapshotId()
-                        + " (" + snap.worlds().size() + " worlds: " + names
-                        + ", " + snap.files().size() + " files, "
-                        + snap.newlyStoredBytes() + " new B, "
-                        + snap.deduplicatedBytes() + " dedup B).");
+                showDialogAsync(new AlertDialog.Builder(this)
+                        .setTitle(R.string.close_minecraft_title)
+                        .setMessage(R.string.close_minecraft_message)
+                        .setPositiveButton(R.string.close_minecraft_confirm,
+                                (dialog, which) -> executor.execute(this::backupClosedWorlds))
+                        .setNegativeButton(android.R.string.cancel,
+                                (dialog, which) -> appendLog("Backup canceled.")));
             } catch (RuntimeException exc) {
                 appendLogAsync("Backup failed: " + exc.getMessage());
-            } finally {
-                deleteRecursively(staging);
             }
         });
+    }
+
+    /** Runs on the worker. Stops Minecraft first so a world is never copied while it is changing. */
+    private void backupClosedWorlds() {
+        File staging = null;
+        try {
+            VaultEngine engine = requireVault();
+            engine.requireConsent();
+            WorldChestAdbManager.DeviceDoctorResult doc = requireLiveDoctor();
+            staging = newStagingDir("backup");
+            WorldChestAdbManager manager = WorldChestAdbManager.getInstance(this);
+            manager.stopMinecraft();
+            List<String> files = manager.pullComMojangToDirectory(staging, false);
+            if (manager.isMinecraftRunning()) {
+                throw new DeviceAccessException(
+                        "Minecraft was opened during the backup, so nothing was saved. "
+                                + "Keep it closed and try again.");
+            }
+            VaultEngine.SnapshotManifest snap = engine.createSnapshotFromDirectory(
+                    staging, files, "adb", lastModel, doc.minecraftVersion(),
+                    "On-device Android backup", false);
+            StringBuilder names = new StringBuilder();
+            for (WorldMetadata w : snap.worlds()) {
+                if (names.length() > 0) {
+                    names.append(", ");
+                }
+                names.append(w.levelName());
+            }
+            appendLogAsync("Backup complete: " + snap.snapshotId()
+                    + " (" + snap.worlds().size() + " worlds: " + names
+                    + ", " + snap.files().size() + " files, "
+                    + snap.newlyStoredBytes() + " new B, "
+                    + snap.deduplicatedBytes() + " dedup B).");
+        } catch (RuntimeException exc) {
+            appendLogAsync("Backup failed: " + exc.getMessage());
+        } finally {
+            deleteRecursively(staging);
+        }
     }
 
     private void handleVerifyVault() {
@@ -443,83 +478,161 @@ public class MainActivity extends AppCompatActivity {
         executor.execute(() -> {
             try {
                 VaultEngine engine = requireVault();
-                List<VaultEngine.SnapshotManifest> snaps = engine.listSnapshots();
-                if (snaps.isEmpty() || snaps.get(0).worlds().isEmpty()) {
-                    appendLogAsync("No snapshot available to export.");
+                VaultEngine.SnapshotListing listing = engine.scanSnapshots();
+                logUnreadableSnapshots(listing);
+                List<VaultEngine.SnapshotManifest> snaps = listing.snapshots();
+                if (snaps.isEmpty()) {
+                    appendLogAsync("No readable snapshot available to export.");
                     return;
                 }
-                VaultEngine.SnapshotManifest latest = snaps.get(0);
-                WorldMetadata firstWorld = latest.worlds().get(0);
-                File exportDir = new File(getCacheDir(), "exports");
-                File outFile = new File(exportDir, "worldchest-export.mcworld");
-                engine.exportWorldToMcworld(latest.snapshotId(), firstWorld.worldId(), outFile);
-                Uri contentUri = FileProvider.getUriForFile(
-                        this, "com.combsmith.worldchest.fileprovider", outFile);
-                Intent sendIntent = new Intent(Intent.ACTION_SEND);
-                sendIntent.setType("application/octet-stream");
-                sendIntent.putExtra(Intent.EXTRA_STREAM, contentUri);
-                sendIntent.setClipData(ClipData.newRawUri("WorldChest export", contentUri));
-                sendIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                appendLogAsync("Exported " + firstWorld.levelName() + " to " + contentUri);
-                runOnUiThread(() -> {
-                    try {
-                        startActivity(Intent.createChooser(sendIntent, "Export .mcworld"));
-                    } catch (ActivityNotFoundException exc) {
-                        appendLog("No app installed to handle .mcworld export.");
-                    }
-                });
+                String[] labels = new String[snaps.size()];
+                for (int i = 0; i < labels.length; i++) {
+                    labels[i] = describeSnapshot(snaps.get(i));
+                }
+                showDialogAsync(new AlertDialog.Builder(this)
+                        .setTitle(R.string.export_pick_snapshot)
+                        .setItems(labels, (dialog, which) -> pickExportWorld(engine, snaps.get(which)))
+                        .setNegativeButton(android.R.string.cancel, null));
             } catch (RuntimeException exc) {
                 appendLogAsync("Export failed: " + exc.getMessage());
             }
         });
     }
 
+    private void pickExportWorld(VaultEngine engine, VaultEngine.SnapshotManifest snapshot) {
+        List<WorldMetadata> worlds = snapshot.worlds();
+        String[] labels = new String[worlds.size()];
+        for (int i = 0; i < labels.length; i++) {
+            // World names are often duplicated ("My World"), so the ID keeps choices distinct.
+            labels[i] = worlds.get(i).levelName() + " (" + worlds.get(i).worldId() + ")";
+        }
+        showDialog(new AlertDialog.Builder(this)
+                .setTitle(R.string.export_pick_world)
+                .setItems(labels, (dialog, which) -> executor.execute(
+                        () -> exportWorld(engine, snapshot.snapshotId(), worlds.get(which))))
+                .setNegativeButton(android.R.string.cancel, null));
+    }
+
+    private void exportWorld(VaultEngine engine, String snapshotId, WorldMetadata world) {
+        try {
+            File outFile = new File(new File(getCacheDir(), "exports"), "worldchest-export.mcworld");
+            engine.exportWorldToMcworld(snapshotId, world.worldId(), outFile);
+            Uri contentUri = FileProvider.getUriForFile(
+                    this, "com.combsmith.worldchest.fileprovider", outFile);
+            Intent sendIntent = new Intent(Intent.ACTION_SEND);
+            sendIntent.setType("application/octet-stream");
+            sendIntent.putExtra(Intent.EXTRA_STREAM, contentUri);
+            sendIntent.setClipData(ClipData.newRawUri("WorldChest export", contentUri));
+            sendIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            appendLogAsync("Exported " + world.levelName() + " from " + snapshotId + " to " + contentUri);
+            runOnUiThread(() -> {
+                try {
+                    startActivity(Intent.createChooser(sendIntent, "Export .mcworld"));
+                } catch (ActivityNotFoundException exc) {
+                    appendLog("No app installed to handle .mcworld export.");
+                }
+            });
+        } catch (RuntimeException exc) {
+            appendLogAsync("Export failed: " + exc.getMessage());
+        }
+    }
+
     private void handleRestoreLatest() {
         executor.execute(() -> {
-            File staging = null;
             try {
                 VaultEngine engine = requireVault();
-                List<VaultEngine.SnapshotManifest> snaps = engine.listSnapshots();
-                if (snaps.isEmpty()) {
-                    appendLogAsync("No snapshot available to restore.");
+                VaultEngine.SnapshotListing listing = engine.scanSnapshots();
+                logUnreadableSnapshots(listing);
+                if (listing.snapshots().isEmpty()) {
+                    appendLogAsync("No readable snapshot available to restore.");
                     return;
                 }
-                VaultEngine.SnapshotManifest latest = snaps.get(0);
-                WorldChestAdbManager.DeviceDoctorResult doc = requireLiveDoctor();
-                BedrockVersion liveVersion = doc.minecraftVersion();
-                CompatibilityChecker.CompatibilityReport compat =
-                        CompatibilityChecker.checkRestoreCompatibility(latest.worlds(), liveVersion);
-                if (!compat.compatible()) {
-                    throw new VersionIncompatibleException(compat.issues().get(0).message());
+                VaultEngine.SnapshotManifest latest = listing.snapshots().get(0);
+                if (listing.unreadable().isEmpty()) {
+                    restoreSnapshot(engine, latest);
+                    return;
                 }
-                if (!compat.fullyVerified()) {
-                    appendLogAsync("Advisory: compatibility could not be fully verified (missing version info for "
-                            + compat.unverifiedWorldIds().size() + " world(s)); restoring anyway.");
-                }
-                staging = newStagingDir("restore");
-                File tarGz = new File(staging, "restore.tar.gz");
-                Set<String> archiveWorldIds = engine.streamSnapshotToRestoreTarGz(latest.snapshotId(), tarGz);
-                String tag = newTimestampTag();
-                String stagedPath = WorldChestAdbManager.getInstance(this)
-                        .restoreWorldsFromTarGzFile(tarGz, archiveWorldIds, tag, false);
-                List<String> worldIds = new ArrayList<>();
-                for (WorldMetadata w : latest.worlds()) {
-                    worldIds.add(w.worldId());
-                }
-                VaultEngine.RestoreReceipt receipt = engine.recordRestoreReceipt(
-                        latest.snapshotId(), "adb", lastModel, liveVersion, worldIds, stagedPath);
-                lastReceiptId = receipt.receiptId();
-                lastRestoredWorldIds = worldIds;
-                appendLogAsync("Restore complete: " + receipt.receiptId()
-                        + " snapshot=" + latest.snapshotId()
-                        + " worlds=" + worldIds.size()
-                        + " staged=" + stagedPath);
+                showDialogAsync(new AlertDialog.Builder(this)
+                        .setTitle(R.string.restore_fallback_title)
+                        .setMessage(getString(R.string.restore_fallback_message,
+                                String.join("\n", listing.unreadable().keySet()),
+                                describeSnapshot(latest)))
+                        .setPositiveButton(R.string.restore_fallback_confirm,
+                                (dialog, which) -> executor.execute(() -> restoreSnapshot(engine, latest)))
+                        .setNegativeButton(android.R.string.cancel,
+                                (dialog, which) -> appendLog("Restore canceled.")));
             } catch (RuntimeException exc) {
                 appendLogAsync("Restore failed: " + exc.getMessage());
-            } finally {
-                deleteRecursively(staging);
             }
         });
+    }
+
+    /** Runs on the worker. */
+    private void restoreSnapshot(VaultEngine engine, VaultEngine.SnapshotManifest latest) {
+        File staging = null;
+        try {
+            WorldChestAdbManager.DeviceDoctorResult doc = requireLiveDoctor();
+            BedrockVersion liveVersion = doc.minecraftVersion();
+            CompatibilityChecker.CompatibilityReport compat =
+                    CompatibilityChecker.checkRestoreCompatibility(latest.worlds(), liveVersion);
+            if (!compat.compatible()) {
+                throw new VersionIncompatibleException(compat.issues().get(0).message());
+            }
+            if (!compat.fullyVerified()) {
+                appendLogAsync("Advisory: compatibility could not be fully verified (missing version info for "
+                        + compat.unverifiedWorldIds().size() + " world(s)); restoring anyway.");
+            }
+            staging = newStagingDir("restore");
+            File tarGz = new File(staging, "restore.tar.gz");
+            Set<String> archiveWorldIds = engine.streamSnapshotToRestoreTarGz(latest.snapshotId(), tarGz);
+            String tag = newTimestampTag();
+            String stagedPath = WorldChestAdbManager.getInstance(this)
+                    .restoreWorldsFromTarGzFile(tarGz, archiveWorldIds, tag, false);
+            List<String> worldIds = new ArrayList<>();
+            for (WorldMetadata w : latest.worlds()) {
+                worldIds.add(w.worldId());
+            }
+            VaultEngine.RestoreReceipt receipt = engine.recordRestoreReceipt(
+                    latest.snapshotId(), "adb", lastModel, liveVersion, worldIds, stagedPath);
+            lastReceiptId = receipt.receiptId();
+            lastRestoredWorldIds = worldIds;
+            appendLogAsync("Restore complete: " + receipt.receiptId()
+                    + " snapshot=" + latest.snapshotId()
+                    + " worlds=" + worldIds.size()
+                    + " staged=" + stagedPath);
+        } catch (RuntimeException exc) {
+            appendLogAsync("Restore failed: " + exc.getMessage());
+        } finally {
+            deleteRecursively(staging);
+        }
+    }
+
+    private static String describeSnapshot(VaultEngine.SnapshotManifest snapshot) {
+        String when = snapshot.createdAt();
+        try {
+            when = DISPLAY_TS.format(Instant.parse(when));
+        } catch (DateTimeParseException exc) {
+            // Show the stored timestamp as written when it is not ISO-8601.
+            when = snapshot.createdAt();
+        }
+        return when + " (" + snapshot.worlds().size() + " worlds)";
+    }
+
+    private void logUnreadableSnapshots(VaultEngine.SnapshotListing listing) {
+        for (Map.Entry<String, String> entry : listing.unreadable().entrySet()) {
+            appendLogAsync("Damaged backup skipped: " + entry.getKey() + " (" + entry.getValue() + ")");
+        }
+    }
+
+    private void showDialogAsync(AlertDialog.Builder builder) {
+        runOnUiThread(() -> showDialog(builder));
+    }
+
+    private void showDialog(AlertDialog.Builder builder) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        builder.show();
     }
 
     private void handleConfirmLoad() {

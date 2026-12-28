@@ -3,6 +3,7 @@ package com.combsmith.worldchest.vault;
 import com.combsmith.worldchest.domain.BedrockNbtParser;
 import com.combsmith.worldchest.domain.BedrockVersion;
 import com.combsmith.worldchest.domain.ConsentRequiredException;
+import com.combsmith.worldchest.domain.WorldChestException;
 
 import org.json.JSONObject;
 import org.junit.Rule;
@@ -157,6 +158,38 @@ public class VaultEngineTest {
         Set<String> ids = engine.streamSnapshotToRestoreTarGz(snap.snapshotId(), tarGz);
         assertEquals(Set.of("w1"), ids);
         assertTrue(tarGz.length() > 0);
+    }
+
+    @Test
+    public void reportsUnreadableSnapshotsInsteadOfSilentlyFallingBack() throws Exception {
+        File vaultDir = tmp.newFolder("vault3");
+        VaultEngine engine = new VaultEngine(new FileStorageTarget(vaultDir));
+        engine.recordConsent(true, true, "Parent");
+        Map<String, byte[]> files = Map.of("minecraftWorlds/w1/level.dat",
+                BedrockNbtParser.buildBedrockLevelDat(
+                        "Castle", new int[]{1, 26, 70, 0, 0}, null, 1L, 0, 7L, null, 10));
+        VaultEngine.SnapshotManifest intact = engine.createSnapshot(
+                files, "adb", "Test", BedrockVersion.parse("1.26.71"), "old", false);
+        VaultEngine.SnapshotManifest newest = engine.createSnapshot(
+                files, "adb", "Test", BedrockVersion.parse("1.26.71"), "new", false);
+
+        VaultEngine.SnapshotListing clean = engine.scanSnapshots();
+        assertEquals(2, clean.snapshots().size());
+        assertTrue(clean.unreadable().isEmpty());
+
+        File manifest = new File(vaultDir, "snapshots/" + newest.snapshotId() + ".json");
+        Files.write(manifest.toPath(), "{\"schema_version\": 1, \"snap".getBytes(StandardCharsets.UTF_8));
+
+        VaultEngine.SnapshotListing damaged = engine.scanSnapshots();
+        assertEquals(1, damaged.snapshots().size());
+        assertEquals(intact.snapshotId(), damaged.snapshots().get(0).snapshotId());
+        assertEquals(Set.of(newest.snapshotId()), damaged.unreadable().keySet());
+        try {
+            engine.listSnapshots();
+            fail("Expected listSnapshots to reject an unreadable manifest, matching Python");
+        } catch (WorldChestException expected) {
+            assertTrue(expected.getMessage().contains(newest.snapshotId()));
+        }
     }
 
     private static String sha256Hex(byte[] data) throws Exception {

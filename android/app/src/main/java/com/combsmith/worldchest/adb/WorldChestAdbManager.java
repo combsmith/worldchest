@@ -51,6 +51,11 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager {
     private static final String LOOPBACK_HOST = "127.0.0.1";
     private static final String RC_MARKER = "__WC_RC__";
     private static final String PUSH_RC_MARKER = "WORLDCHEST_PUSH_RC:";
+    private static final long COMMAND_TIMEOUT_MS = 60_000L;
+    // Archive building and restore run silently on the device, so large libraries need longer.
+    private static final long ARCHIVE_TIMEOUT_MS = 30L * 60_000L;
+    private static final int STOP_POLL_ATTEMPTS = 20;
+    private static final long STOP_POLL_INTERVAL_MS = 250L;
     private static final BouncyCastleProvider BC_PROVIDER = new BouncyCastleProvider();
 
     private static volatile WorldChestAdbManager instance;
@@ -160,11 +165,16 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager {
     }
 
     public ShellResult runShell(String command) {
+        return runShell(command, COMMAND_TIMEOUT_MS);
+    }
+
+    private ShellResult runShell(String command, long timeoutMillis) {
         // Wrap command in a subshell so internal `exit 1` still emits __WC_RC__ and avoids
         // libadb-android 3.1.1's AdbStream.mPendingClose read() deadlock.
         String wrapped = "(\n" + command + "\n)\n__wc_ec=$?\nprintf '\\n" + RC_MARKER + "%d\\n' \"$__wc_ec\"\n";
         try (AdbStream stream = openStream("exec:sh -c " + AdbScripts.posixQuote(wrapped))) {
-            String raw = readUntilMarkerLine(stream.openInputStream(), RC_MARKER);
+            String raw = readUntilMarkerLine(
+                    new IdleTimeoutInputStream(stream.openInputStream(), stream, timeoutMillis), RC_MARKER);
             int idx = raw.lastIndexOf(RC_MARKER);
             if (idx < 0) {
                 return new ShellResult(-1, raw.trim());
@@ -178,6 +188,31 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager {
         } catch (Exception exc) {
             throw new DeviceAccessException("ADB shell command failed: " + exc.getMessage(), exc);
         }
+    }
+
+    public boolean isMinecraftRunning() {
+        ShellResult res = runShell(AdbScripts.buildMinecraftPidCommand());
+        return AdbScripts.isMinecraftRunning(res.exitCode(), res.output());
+    }
+
+    /** Stops Minecraft and returns only once its process is gone, so world files stop changing. */
+    public void stopMinecraft() {
+        ShellResult stopRes = runShell("am force-stop " + AdbScripts.MINECRAFT_PACKAGE);
+        if (stopRes.exitCode() != 0) {
+            throw new DeviceAccessException("Failed stopping Minecraft: " + stopRes.output());
+        }
+        for (int attempt = 0; attempt < STOP_POLL_ATTEMPTS; attempt++) {
+            if (!isMinecraftRunning()) {
+                return;
+            }
+            try {
+                Thread.sleep(STOP_POLL_INTERVAL_MS);
+            } catch (InterruptedException exc) {
+                Thread.currentThread().interrupt();
+                throw new DeviceAccessException("Interrupted while closing Minecraft", exc);
+            }
+        }
+        throw new DeviceAccessException("Minecraft is still running. Close it and try again.");
     }
 
     public DeviceDoctorResult diagnose() {
@@ -219,7 +254,8 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager {
             try (AdbStream stream = openStream("exec:sh -c " + AdbScripts.posixQuote(cmd));
                  FileOutputStream fos = new FileOutputStream(tmpTar)) {
                 AdbScripts.copyFramedTarToStream(
-                        stream.openInputStream(),
+                        new IdleTimeoutInputStream(
+                                stream.openInputStream(), stream, ARCHIVE_TIMEOUT_MS, COMMAND_TIMEOUT_MS),
                         fos,
                         AdbScripts.DEFAULT_MAX_TAR_BYTES + 16L * 1024L * 1024L);
             }
@@ -240,7 +276,8 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager {
         String cmd = AdbScripts.buildFramedPullTarCommand();
         try (AdbStream stream = openStream("exec:sh -c " + AdbScripts.posixQuote(cmd))) {
             byte[] tarBytes = AdbScripts.readFramedTarBytes(
-                    stream.openInputStream(),
+                    new IdleTimeoutInputStream(
+                            stream.openInputStream(), stream, ARCHIVE_TIMEOUT_MS, COMMAND_TIMEOUT_MS),
                     AdbScripts.DEFAULT_MAX_TAR_BYTES + 16L * 1024L * 1024L);
             return AdbScripts.extractTarStream(
                     new ByteArrayInputStream(tarBytes), includeMedia, AdbScripts.DEFAULT_MAX_TAR_BYTES);
@@ -258,13 +295,10 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager {
         String stagedPath = AdbScripts.REMOTE_FILES_DIR + "/games_pre_worldchest_" + validTag;
         try {
             pushFile(tarGzFile, remoteTar);
-            ShellResult stopRes = runShell("am force-stop " + AdbScripts.MINECRAFT_PACKAGE);
-            if (stopRes.exitCode() != 0) {
-                throw new DeviceAccessException("Failed stopping Minecraft: " + stopRes.output());
-            }
+            stopMinecraft();
             String script = AdbScripts.buildStageAndRestoreScript(
                     validTag, expectedWorldIds, preserveUnselected);
-            ShellResult stageRes = runShell(script);
+            ShellResult stageRes = runShell(script, ARCHIVE_TIMEOUT_MS);
             if (stageRes.exitCode() != 0) {
                 throw new DeviceAccessException(
                         "Restore failed (backup at " + stagedPath + "): " + stageRes.output());
@@ -319,7 +353,9 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager {
                 out.write(buf, 0, n);
             }
             out.flush();
-            String reply = readUntilMarkerLine(stream.openInputStream(), PUSH_RC_MARKER);
+            String reply = readUntilMarkerLine(
+                    new IdleTimeoutInputStream(stream.openInputStream(), stream, ARCHIVE_TIMEOUT_MS),
+                    PUSH_RC_MARKER);
             int idx = reply.lastIndexOf(PUSH_RC_MARKER);
             if (idx < 0) {
                 throw new DeviceAccessException("Remote push missing exit-code marker: " + reply);

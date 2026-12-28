@@ -97,6 +97,10 @@ public final class VaultEngine {
             long deduplicatedBytes) {
     }
 
+    /** Readable snapshots newest-first, plus unreadable snapshot IDs mapped to their error. */
+    public record SnapshotListing(List<SnapshotManifest> snapshots, Map<String, String> unreadable) {
+    }
+
     public record RestoreReceipt(
             String receiptId,
             String restoredAt,
@@ -465,23 +469,38 @@ public final class VaultEngine {
         }
     }
 
+    /** Returns all snapshots newest-first, or fails when any manifest is unreadable. */
     public List<SnapshotManifest> listSnapshots() {
+        SnapshotListing listing = scanSnapshots();
+        if (!listing.unreadable().isEmpty()) {
+            Map.Entry<String, String> first = listing.unreadable().entrySet().iterator().next();
+            throw new WorldChestException(
+                    "Unreadable snapshot " + first.getKey() + ": " + first.getValue());
+        }
+        return listing.snapshots();
+    }
+
+    /**
+     * Returns readable snapshots newest-first together with every unreadable one, so callers can
+     * offer an older backup without hiding that a newer one was skipped.
+     */
+    public SnapshotListing scanSnapshots() {
         requireConsent();
         List<SnapshotManifest> list = new ArrayList<>();
+        Map<String, String> unreadable = new TreeMap<>();
         for (String name : storage.listChildren("snapshots")) {
             if (!name.startsWith(".") && name.endsWith(".json")) {
                 try {
                     list.add(readSnapshotFile(name));
-                } catch (WorldChestException ignored) {
-                    // Unreadable manifests are reported by verifyAll() and skipped here so
-                    // intact snapshots remain restorable.
+                } catch (WorldChestException exc) {
+                    unreadable.put(name.substring(0, name.length() - 5), exc.getMessage());
                 }
             }
         }
         list.sort(Comparator.comparing((SnapshotManifest m) -> parseInstantOrMin(m.createdAt()))
                 .thenComparing(SnapshotManifest::snapshotId)
                 .reversed());
-        return list;
+        return new SnapshotListing(list, unreadable);
     }
 
     public SnapshotManifest getSnapshot(String snapshotId) {
