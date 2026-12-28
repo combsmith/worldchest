@@ -41,6 +41,8 @@ custody (`CL-13`).
 - **Framed `AdbStream` Reads (`libadb-android:3.1.1` `mPendingClose` deadlock):** Added `WC_TAR_LEN:<bytes>` length-prefixed tar pull (`AdbScripts.buildFramedPullTarCommand` / `readFramedTarBytes`) and marker-terminated reads for `runShell` and `pushBytes` so `WorldChestAdbManager` never calls `read()` past EOF on multi-packet streams.
 
 ### Security & Reliability
+- The ADB private key and app settings are excluded from cloud backup and device-to-device transfer (`data_extraction_rules.xml`).
+- Temporary world copies left by a crash or dropped connection are removed: from the app cache at the next start, and from the device's temporary folder when the restore script ends or, after an hour, at the next connection.
 - Recoverable commit protocol on `SafTreeStorageTarget` (`<name>.next` verified write -> `<name>.bak` of last valid primary -> primary `"wt"` rewrite -> read-back verify; automatic recovery and repair on read without silent reinitialization).
 - Per-directory SAF child-URI caching avoiding $O(N^2)$ `findFile()` scans and duplicate `"vault (1).json"` suffixes.
 - Edge-to-edge inset handling (`android:fitsSystemWindows="true"`) on `targetSdk 36`.

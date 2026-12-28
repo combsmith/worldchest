@@ -541,7 +541,8 @@ public final class AdbScripts {
                 + " && { [ ! -e " + qStaged + " ] || mv " + qStaged + " " + qGames + "; };"
                 + " then echo " + ROLLED_BACK_MARKER_PREFIX + "1;"
                 + " else echo " + ROLLED_BACK_MARKER_PREFIX + "0; fi";
-        return "trap '' HUP PIPE; if [ -e " + qStaged + " ]; then echo \"Staged backup already exists\" >&2; exit 1; fi"
+        // The EXIT trap removes the pushed archive even when the connection is gone by then.
+        return "trap '' HUP PIPE; trap " + posixQuote("rm -f " + qTar) + " EXIT; if [ -e " + qStaged + " ]; then echo \"Staged backup already exists\" >&2; exit 1; fi"
                 + " && if [ -d " + qGames + " ]; then mv " + qGames + " " + qStaged + " || exit 1;"
                 + " echo " + STAGED_MARKER_PREFIX + "1 || :; else echo " + STAGED_MARKER_PREFIX + "0 || :; fi"
                 + " && { ( mkdir -p " + qWorlds
@@ -549,6 +550,15 @@ public final class AdbScripts {
                 + preserve
                 + " && for wid in " + quotedIds + "; do [ -f " + qWorlds + "/\"$wid\"/level.dat ] || exit 1; done"
                 + " && chmod -R g+rwX " + qGames + " ) || { " + rollback + "; exit 1; }; }";
+    }
+
+    /**
+     * Removes restore archives an interrupted push left on the device. Only archives older than an
+     * hour go, so one that a running restore still needs is kept.
+     */
+    public static String buildSweepStaleArchivesCommand() {
+        return "find " + posixQuote(REMOTE_TMP_DIR)
+                + " -maxdepth 1 -type f -name 'worldchest-restore-*.tar.gz' -mmin +60 -delete";
     }
 
     /** True when a failed restore put the original library back. */

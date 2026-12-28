@@ -193,6 +193,8 @@ public class AdbScriptsTest {
                 .redirectErrorStream(true).start();
         String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         assertEquals(output, expectedExit, process.waitFor());
+        assertFalse("the pushed world archive must not be left behind",
+                Files.exists(tmp.resolve("worldchest-restore-" + tag + ".tar.gz")));
         return output;
     }
 
@@ -256,6 +258,26 @@ public class AdbScriptsTest {
         assertTrue(Files.exists(root.resolve("files/games/com.mojang/minecraftWorlds/w1/level.dat")));
         assertTrue(Files.exists(root.resolve(
                 "files/games_pre_worldchest_good/com.mojang/minecraftWorlds/old/level.dat")));
+    }
+
+    @Test
+    public void staleArchiveSweepRemovesOnlyOldRestoreArchives() throws Exception {
+        java.nio.file.Path tmp = Files.createTempDirectory("wc-sweep");
+        java.nio.file.Path stale = Files.write(tmp.resolve("worldchest-restore-a.tar.gz"), new byte[]{1});
+        java.nio.file.Path active = Files.write(tmp.resolve("worldchest-restore-b.tar.gz"), new byte[]{1});
+        java.nio.file.Path other = Files.write(tmp.resolve("other.tar.gz"), new byte[]{1});
+        java.nio.file.attribute.FileTime old =
+                java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() - 7_200_000L);
+        Files.setLastModifiedTime(stale, old);
+        Files.setLastModifiedTime(other, old);
+        String command = AdbScripts.buildSweepStaleArchivesCommand()
+                .replace(AdbScripts.REMOTE_TMP_DIR, tmp.toRealPath().toString());
+
+        assertEquals(0, new ProcessBuilder("/bin/sh", "-c", command).inheritIO().start().waitFor());
+
+        assertFalse(Files.exists(stale));
+        assertTrue(Files.exists(active));
+        assertTrue(Files.exists(other));
     }
 
     private static void addTarFile(TarArchiveOutputStream tos, String name, byte[] data) throws Exception {

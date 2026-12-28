@@ -221,6 +221,10 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager {
         ShellResult dumpsysRes = runShell("dumpsys package " + AdbScripts.MINECRAFT_PACKAGE);
         AdbScripts.DumpsysInfo dumpsys = AdbScripts.parseDumpsysPackage(dumpsysRes.output());
         List<String> warnings = new ArrayList<>();
+        ShellResult sweepRes = runShell(AdbScripts.buildSweepStaleArchivesCommand());
+        if (sweepRes.exitCode() != 0) {
+            warnings.add("Could not remove old temporary restore files: " + sweepRes.output());
+        }
         if (!dumpsys.installed()) {
             warnings.add("Package '" + AdbScripts.MINECRAFT_PACKAGE + "' is not installed.");
             return new DeviceDoctorResult(

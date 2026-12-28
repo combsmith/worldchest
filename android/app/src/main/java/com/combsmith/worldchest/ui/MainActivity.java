@@ -10,7 +10,6 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
-import android.util.Log;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
@@ -26,6 +25,7 @@ import androidx.core.content.FileProvider;
 import com.combsmith.worldchest.R;
 import com.combsmith.worldchest.adb.AdbScripts;
 import com.combsmith.worldchest.adb.PairingNotificationHelper;
+import com.combsmith.worldchest.adb.TemporaryWorldCopies;
 import com.combsmith.worldchest.adb.WorldChestAdbManager;
 import com.combsmith.worldchest.domain.BedrockVersion;
 import com.combsmith.worldchest.domain.BrandCompliance;
@@ -51,6 +51,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /** Four-step parent UI for consent, SAF vault selection, Wireless Debugging, and backup/restore. */
@@ -68,6 +69,8 @@ public class MainActivity extends AppCompatActivity {
     // backup/restore operations (onDestroy no longer shuts it down).
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
     private final ExecutorService executor = EXECUTOR;
+    // Once per process and first in the worker queue, so no copy still in use can be removed.
+    private static final AtomicBoolean LEFTOVERS_PURGED = new AtomicBoolean();
 
     private EditText inputGuardianLabel;
     private CheckBox checkboxAdult18;
@@ -169,6 +172,10 @@ public class MainActivity extends AppCompatActivity {
         btnRestoreLatest.setOnClickListener(v -> handleRestoreLatest());
         btnConfirmLoad.setOnClickListener(v -> handleConfirmLoad());
 
+        if (LEFTOVERS_PURGED.compareAndSet(false, true)) {
+            executor.execute(this::purgeLeftoverWorldCopies);
+        }
+
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         String savedUri = prefs.getString(KEY_TREE_URI, null);
         if (savedUri != null) {
@@ -203,17 +210,10 @@ public class MainActivity extends AppCompatActivity {
         return dir;
     }
 
-    private static void deleteRecursively(File file) {
-        if (file == null || !file.exists()) {
-            return;
+    private void discardStagingDir(File staging) {
+        if (staging != null && !TemporaryWorldCopies.delete(staging)) {
+            appendLogAsync("Could not remove temporary world copy " + staging.getName());
         }
-        File[] children = file.listFiles();
-        if (children != null) {
-            for (File child : children) {
-                deleteRecursively(child);
-            }
-        }
-        file.delete();
     }
 
     private WorldChestAdbManager.DeviceDoctorResult requireLiveDoctor() {
@@ -394,7 +394,7 @@ public class MainActivity extends AppCompatActivity {
             } catch (RuntimeException exc) {
                 appendLogAsync("Scan failed: " + exc.getMessage());
             } finally {
-                deleteRecursively(staging);
+                discardStagingDir(staging);
             }
         });
     }
@@ -455,7 +455,7 @@ public class MainActivity extends AppCompatActivity {
         } catch (RuntimeException exc) {
             appendLogAsync("Backup failed: " + exc.getMessage());
         } finally {
-            deleteRecursively(staging);
+            discardStagingDir(staging);
         }
     }
 
@@ -517,7 +517,10 @@ public class MainActivity extends AppCompatActivity {
     private void exportWorld(VaultEngine engine, String snapshotId, WorldMetadata world) {
         try {
             File exportDir = new File(getCacheDir(), "exports");
-            pruneStaleExports(exportDir);
+            for (String name : TemporaryWorldCopies.pruneStaleExports(
+                    exportDir, System.currentTimeMillis())) {
+                appendLogAsync("Could not delete stale export " + name);
+            }
             // Unique backing file per export so an earlier share recipient still reading its
             // granted URI never sees a truncated or different world.
             File outFile = new File(exportDir,
@@ -543,17 +546,11 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    /** Deletes exports older than a day, leaving recent ones for recipients still reading them. */
-    private static void pruneStaleExports(File exportDir) {
-        File[] files = exportDir.listFiles();
-        if (files == null) {
-            return;
-        }
-        long cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L;
-        for (File file : files) {
-            if (file.isFile() && file.lastModified() < cutoff && !file.delete()) {
-                Log.w("WorldChest", "Could not delete stale export " + file.getName());
-            }
+    /** Removes world copies an earlier, interrupted run of the app left in its cache. */
+    private void purgeLeftoverWorldCopies() {
+        List<String> failed = TemporaryWorldCopies.purge(getCacheDir(), System.currentTimeMillis());
+        if (!failed.isEmpty()) {
+            appendLogAsync("Could not remove temporary world copies: " + String.join(", ", failed));
         }
     }
 
@@ -632,7 +629,7 @@ public class MainActivity extends AppCompatActivity {
         } catch (RuntimeException exc) {
             appendLogAsync("Restore failed: " + exc.getMessage());
         } finally {
-            deleteRecursively(staging);
+            discardStagingDir(staging);
         }
     }
 
