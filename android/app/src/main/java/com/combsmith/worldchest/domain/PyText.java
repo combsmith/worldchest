@@ -30,6 +30,10 @@ public final class PyText {
 
     /** Approximates Python str.casefold() (full folding: sharp s becomes "ss"). */
     public static String casefold(String value) {
-        return value.toUpperCase(Locale.ROOT).toLowerCase(Locale.ROOT);
+        // Lowercase keeps dotless i (U+0131) distinct from I like Python; then apply the
+        // full-folding expansions that lowercasing alone misses (sharp s, capital sharp s, long s).
+        return value.toLowerCase(Locale.ROOT)
+                .replace("\u00DF", "ss")
+                .replace("\u017F", "s");
     }
 }

@@ -72,6 +72,7 @@ public class MainActivity extends AppCompatActivity {
     private TextView tvOperationLog;
 
     private final AtomicInteger vaultGeneration = new AtomicInteger();
+    private final Object vaultLock = new Object();
 
     private volatile VaultEngine vaultEngine;
     private volatile BedrockVersion lastGameVersion;
@@ -218,8 +219,11 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void initVaultFromUri(Uri treeUri, boolean persist) {
-        final int generation = vaultGeneration.incrementAndGet();
-        vaultEngine = null;
+        final int generation;
+        synchronized (vaultLock) {
+            generation = vaultGeneration.incrementAndGet();
+            vaultEngine = null;
+        }
         lastReceiptId = null;
         lastRestoredWorldIds = List.of();
         executor.execute(() -> {
@@ -229,13 +233,19 @@ public class MainActivity extends AppCompatActivity {
                 SafTreeStorageTarget target = new SafTreeStorageTarget(treeUri.toString(), ops);
                 VaultEngine engine = new VaultEngine(target);
                 VaultEngine.ConsentRecord consent = engine.getConsent();
-                runOnUiThread(() -> {
-                    // Generation check and publish happen on the UI thread, which also
-                    // bumps the generation, so a stale load can never reactivate an engine.
+                // Publish on the worker under the same lock that bumps the generation, so
+                // a queued vault action always sees the engine and a stale load can never
+                // reactivate one.
+                synchronized (vaultLock) {
                     if (generation != vaultGeneration.get()) {
                         return;
                     }
                     vaultEngine = engine;
+                }
+                runOnUiThread(() -> {
+                    if (generation != vaultGeneration.get()) {
+                        return;
+                    }
                     if (persist) {
                         getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
                                 .putString(KEY_TREE_URI, treeUri.toString())

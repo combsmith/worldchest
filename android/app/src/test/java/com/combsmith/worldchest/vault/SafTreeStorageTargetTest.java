@@ -122,6 +122,18 @@ public class SafTreeStorageTargetTest {
             files.put(file.uri(), bytes.clone());
         }
 
+        @Override
+        public boolean deleteDoc(DocRef file) {
+            String parent = parentOf.remove(file.uri());
+            if (parent == null) {
+                return false;
+            }
+            dirs.get(parent).remove(file.uri());
+            files.remove(file.uri());
+            nameOf.remove(file.uri());
+            return true;
+        }
+
         byte[] rawFileBytes(String name) {
             for (Map.Entry<String, String> entry : nameOf.entrySet()) {
                 if (name.equals(entry.getValue())) {
@@ -274,10 +286,27 @@ public class SafTreeStorageTargetTest {
         target.writeMutableBytes("receipts/r1.json", doc);
         target.writeMutableBytes("receipts/r2.json", doc);
         DocumentNodeOps.DocRef dir = ops.listDir(ops.root()).get("receipts");
-        ops.deleteDoc(ops.listDir(dir).get("r1.json"));
+        assertTrue(ops.deleteDoc(ops.listDir(dir).get("r1.json")));
+        assertFalse(ops.listDir(dir).containsKey("r1.json"));
 
         SafTreeStorageTarget restarted = new SafTreeStorageTarget("saf://test", ops);
         assertEquals(List.of("r1.json", "r2.json"), restarted.listChildren("receipts"));
         assertArrayEquals(doc, restarted.readBytes("receipts/r1.json"));
+    }
+
+    @Test
+    public void listChildrenHidesJournalOnlyReceiptsWithoutRecoverableJournal() {
+        FakeSafDocOps ops = new FakeSafDocOps();
+        SafTreeStorageTarget target = new SafTreeStorageTarget("saf://test", ops);
+        byte[] doc = "{\"schema_version\":1,\"rev\":1}\n".getBytes(StandardCharsets.UTF_8);
+        target.writeMutableBytes("receipts/r1.json", doc);
+        target.writeMutableBytes("receipts/r2.json", doc);
+        DocumentNodeOps.DocRef dir = ops.listDir(ops.root()).get("receipts");
+        Map<String, DocumentNodeOps.DocRef> kids = ops.listDir(dir);
+        ops.files.put(kids.get("r1.json.next").uri(), "{\"partial".getBytes(StandardCharsets.UTF_8));
+        assertTrue(ops.deleteDoc(kids.get("r1.json")));
+
+        SafTreeStorageTarget restarted = new SafTreeStorageTarget("saf://test", ops);
+        assertEquals(List.of("r2.json"), restarted.listChildren("receipts"));
     }
 }

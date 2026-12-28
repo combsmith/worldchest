@@ -303,11 +303,14 @@ public final class SafTreeStorageTarget implements StorageTarget {
         }
         java.util.Set<String> names = new java.util.TreeSet<>();
         boolean receiptsDir = "receipts".equals(safeDir);
-        for (String name : listDirCached(safeDir, dirRef).keySet()) {
+        Map<String, DocumentNodeOps.DocRef> listing = listDirCached(safeDir, dirRef);
+        for (String name : listing.keySet()) {
             if (name.endsWith(".next") || name.endsWith(".bak")) {
-                // Surface journal-only receipts by their logical name so read-time recovery runs.
+                // Surface journal-only receipts by their logical name so read-time recovery runs,
+                // but only when this journal is actually recoverable.
                 String logical = name.substring(0, name.lastIndexOf('.'));
-                if (receiptsDir && logical.endsWith(".json")) {
+                if (receiptsDir && logical.endsWith(".json")
+                        && tryReadJournal(listing.get(name)) != null) {
                     names.add(logical);
                 }
                 continue;

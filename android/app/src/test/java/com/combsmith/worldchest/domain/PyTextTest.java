@@ -17,4 +17,11 @@ public class PyTextTest {
         assertEquals(PyText.casefold("STRASSE"), PyText.casefold("Stra\u00dfe"));
         assertTrue(PyText.casefold("Stra\u00dfe").equals("strasse"));
     }
+
+    @Test
+    public void casefoldKeepsDotlessIDistinctAndFoldsCapitalSharpS() {
+        assertTrue(!PyText.casefold("I").equals(PyText.casefold("\u0131")));
+        assertEquals("ss", PyText.casefold("\u1e9e"));
+        assertEquals(PyText.casefold("\u1e9e"), PyText.casefold("\u00df"));
+    }
 }
