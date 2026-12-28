@@ -390,6 +390,10 @@ All CLI banners/help/version output, Parent Web UI pages, generated reports/rece
 - Detects `Application` vs `External` storage mode via `doctor()` and warns parents explicitly
   before changing the setting that Bedrock `1.26.71.1` does **not** move pre-existing `Application`
   worlds (`/data/user/0/com.mojang.minecraftpe/games/...`) into `External` storage.
+- Copies worlds only while Minecraft is stopped: if it is running, the app asks the parent to
+  Save & Quit and confirm before closing it, waits for the process to exit, and discards the copy
+  if the game was reopened during the backup. Every ADB read has a deadline, so a dropped
+  connection fails with an error instead of hanging.
 
 ### `FR-20` — User-Selected Cloud / Storage Target Configuration (`v0.3.0`; `CL-13`, `CL-14`)
 - Lets the parent pick the backup vault destination during setup via a pluggable `StorageTarget`
@@ -415,7 +419,10 @@ All CLI banners/help/version output, Parent Web UI pages, generated reports/rece
   world from any vault snapshot as a sanitized `.mcworld` archive served through
   `androidx.core.content.FileProvider` (`content://com.combsmith.worldchest.fileprovider/exports/<name>.mcworld`)
   with `FLAG_GRANT_READ_URI_PERMISSION`, satisfying Minecraft Bedrock's `PatternMatcher{GLOB: .*\.mcworld}`
-  intent filter.
+  intent filter. The parent picks the snapshot and then the world.
+- "Restore Latest Snapshot" never falls back silently: when any snapshot manifest is unreadable, the
+  app names the damaged backups. Every restore requires confirmation, and a restore that fails moves
+  the original library back.
 
 ---
 
