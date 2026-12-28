@@ -374,6 +374,14 @@ public final class VaultEngine {
             if (!p.startsWith(rootPath) || !Files.isRegularFile(p) || Files.isSymbolicLink(p)) {
                 throw new UnsafeArchiveException("Invalid staged file: " + safePath);
             }
+            try {
+                // Real-path check rejects symlinked parent directories escaping the staging root.
+                if (!p.toRealPath().startsWith(rootPath.toRealPath())) {
+                    throw new UnsafeArchiveException("Staged file escapes staging root: " + safePath);
+                }
+            } catch (java.io.IOException exc) {
+                throw new UnsafeArchiveException("Cannot resolve staged file: " + safePath, exc);
+            }
             if (kept.put(safePath, p) != null) {
                 throw new UnsafeArchiveException("Colliding normalized path: " + safePath);
             }
