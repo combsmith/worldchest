@@ -1,0 +1,201 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:fitsSystemWindows="true"
+    android:padding="16dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/tv_brand_banner"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:textSize="12sp"
+            android:paddingBottom="12dp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Step 1: Parent Consent"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+
+        <EditText
+            android:id="@+id/input_guardian_label"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="Parent / Guardian label"
+            android:inputType="textPersonName" />
+
+        <CheckBox
+            android:id="@+id/checkbox_adult_18"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="I confirm I am an adult parent or guardian (18+)." />
+
+        <CheckBox
+            android:id="@+id/checkbox_local_custody"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="I understand backups stay in my chosen storage folder with zero CombSmith cloud custody." />
+
+        <Button
+            android:id="@+id/btn_save_consent"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Save Parent Consent" />
+
+        <TextView
+            android:id="@+id/tv_consent_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingBottom="14dp"
+            android:text="Consent not saved yet." />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Step 2: Choose Backup Folder"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/saf_provider_note"
+            android:textSize="12sp" />
+
+        <Button
+            android:id="@+id/btn_choose_folder"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Choose Backup Folder" />
+
+        <TextView
+            android:id="@+id/tv_folder_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingBottom="14dp"
+            android:text="No backup folder selected." />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Step 3: Wireless Debugging Setup"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/storage_mode_note"
+            android:textSize="12sp" />
+
+        <Button
+            android:id="@+id/btn_open_wireless_settings"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Open Developer Options" />
+
+        <Button
+            android:id="@+id/btn_post_pairing_notification"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Post Pairing Notification" />
+
+        <EditText
+            android:id="@+id/input_pairing_port"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="Pairing port (from Wireless debugging)"
+            android:inputType="number" />
+
+        <EditText
+            android:id="@+id/input_pairing_code"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="6-digit pairing code"
+            android:inputType="number" />
+
+        <EditText
+            android:id="@+id/input_connect_port"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="Connect port (optional, auto-detected if blank)"
+            android:inputType="number" />
+
+        <Button
+            android:id="@+id/btn_pair_and_connect"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Pair &amp; Run Doctor" />
+
+        <Button
+            android:id="@+id/btn_connect_doctor"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Connect &amp; Run Doctor" />
+
+        <TextView
+            android:id="@+id/tv_adb_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingBottom="14dp"
+            android:text="Not paired yet." />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Step 4: Worlds Backup &amp; Restore"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/btn_scan_worlds"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Scan Worlds" />
+
+        <Button
+            android:id="@+id/btn_backup_worlds"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Back Up Worlds" />
+
+        <Button
+            android:id="@+id/btn_verify_vault"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Verify Vault" />
+
+        <Button
+            android:id="@+id/btn_export_mcworld"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Export .mcworld" />
+
+        <Button
+            android:id="@+id/btn_restore_latest"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Restore Latest Snapshot" />
+
+        <Button
+            android:id="@+id/btn_confirm_load"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Confirm Restored Worlds Loaded" />
+
+        <TextView
+            android:id="@+id/tv_operation_log"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingTop="12dp"
+            android:text="@string/log_idle"
+            android:textSize="12sp" />
+    </LinearLayout>
+</ScrollView>

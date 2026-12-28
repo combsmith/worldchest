@@ -8,7 +8,7 @@ be rewound to an earlier save on parent-owned storage.
 > OR MICROSOFT. "Minecraft" is used only as a secondary title, never in the
 > brand, domain, handles, or package names, per the Minecraft Usage Guidelines.
 
-**Status:** `v0.2.0` (`STACK=backend-python`, Python 3.12+, zero external runtime dependencies).
+**Status:** `v0.3.0` (`STACK=backend-python`, Python 3.12+ zero runtime dependencies, plus standalone pure Java 17 Android companion under `android/`).
 Published by **CombSmith LLC** (`support@combsmith.com`) at
 [worldchest.combsmith.com](https://worldchest.combsmith.com/).
 Planning artifacts (brainstorm, market research, decision brief, OST, and PRD) live in
@@ -28,6 +28,7 @@ validation evidence lives in [`_bmad-output/evidence/`](./_bmad-output/evidence/
 - **Snapshot diff (`worldchest diff`):** side-by-side comparison of two snapshots showing added, removed, modified, and unchanged worlds, byte/file/LDB deltas, hash-changed file counts, renames, and `MinimumCompatibleClientVersion` shifts.
 - **Whole-vault integrity audit & selective backup:** `verify --all`, streaming `backup --world-id`, `skipped_by_category` telemetry, Android `dataExtractionRules` diagnostics, and optional `export-mcworld --target-version` downgrade guard.
 - **Parent Web Companion UI:** localhost (`127.0.0.1`) dashboard served by `worldchest serve` with CSRF protection for reviewing worlds, readiness audits, snapshot diffs, snapshots, and restores.
+- **On-Device Android Companion (`android/`):** standalone Java 17 app (`minSdk 30`, `targetSdk 36`) embedding loopback Wireless Debugging (`libadb-android:3.1.1` under `Apache-2.0`; transitive `LGPL-3.0` `spake2-android:2.2.1` tracked under `#57` before Play Store distribution) and user-selected SAF `StorageTarget` vaults with recoverable `.next`/`.bak` commit protection and byte-compatible `v1` schemas. Note: Google Drive and OneDrive Android apps omit SAF directory-tree picking (direct OAuth adapter tracked under `#52`).
 
 ## Installation
 
@@ -87,7 +88,7 @@ The server binds exclusively to `127.0.0.1` so world data stays on the parent's 
 
 ## Privacy (COPPA / GDPR-K)
 
-WorldChest `v0.2.0` is strictly local-first and parent-owned: no cloud backend, no telemetry, and no transmission of player worlds or minor personal data off the parent's device. Any future cloud-storage tier requires parent-consent flows and minor-data handling safeguards before storing user content. See [`CHANGELOG.md`](./CHANGELOG.md) for release history.
+WorldChest `v0.3.0` is strictly local-first and parent-owned: no CombSmith cloud backend, no telemetry, and no transmission of player worlds or minor personal data to CombSmith servers. Parents choose their own backup folder during setup. Any future hosted cloud-storage tier requires parent-consent flows and minor-data handling safeguards before storing user content. See [`CHANGELOG.md`](./CHANGELOG.md) for release history.
 
 ## Working here
 

@@ -1,0 +1,290 @@
+package com.combsmith.worldchest.adb;
+
+import com.combsmith.worldchest.domain.BedrockVersion;
+import com.combsmith.worldchest.domain.DeviceAccessException;
+import com.combsmith.worldchest.domain.StorageLocation;
+import com.combsmith.worldchest.domain.UnsafeArchiveException;
+
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
+import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
+import org.junit.Test;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Set;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
+
+public class AdbScriptsTest {
+
+    @Test
+    public void parsesDumpsysAndClassifiesStorageLocation() {
+        String dumpsys = "Package [com.mojang.minecraftpe] (deadbeef):\n"
+                + "  versionName=1.26.71.1\n"
+                + "  flags=[ HAS_CODE ALLOW_CLEAR_USER_DATA ALLOW_BACKUP ]\n"
+                + "  dataExtractionRules=null\n";
+        AdbScripts.DumpsysInfo info = AdbScripts.parseDumpsysPackage(dumpsys);
+        assertTrue(info.installed());
+        assertEquals(BedrockVersion.parse("1.26.71.1"), info.version());
+        assertTrue(Boolean.TRUE.equals(info.allowBackup()));
+
+        AdbScripts.WorldsProbe ext = AdbScripts.classifyWorldsProbe(0, "-HMER0M9SSU=\nrqci3DSTAGU=\n", "");
+        assertEquals(StorageLocation.EXTERNAL, ext.storageLocation());
+        assertEquals(2, ext.worldIds().size());
+
+        AdbScripts.WorldsProbe app = AdbScripts.classifyWorldsProbe(
+                1, "", "ls: /sdcard/.../minecraftWorlds: No such file or directory");
+        assertEquals(StorageLocation.APPLICATION, app.storageLocation());
+        assertTrue(app.warning().contains("does not move"));
+    }
+
+    @Test
+    public void extractTarStreamFiltersUnsafeFilesAndRejectsSymlinksAndTraversal() throws Exception {
+        ByteArrayOutputStream tarOut = new ByteArrayOutputStream();
+        try (TarArchiveOutputStream tos = new TarArchiveOutputStream(tarOut)) {
+            addTarFile(tos, "./minecraftWorlds/-HMER0M9SSU=/level.dat", new byte[]{1, 2, 3});
+            addTarFile(tos, "./minecraftpe/options.txt", new byte[]{9});
+            addTarFile(tos, "./minecraftWorlds/-HMER0M9SSU=/db/LOCK", new byte[]{8});
+        }
+        Map<String, byte[]> files = AdbScripts.extractTarStream(
+                new ByteArrayInputStream(tarOut.toByteArray()), false, 1024 * 1024);
+        assertEquals(Set.of("minecraftWorlds/-HMER0M9SSU=/level.dat"), files.keySet());
+
+        ByteArrayOutputStream badTar = new ByteArrayOutputStream();
+        try (TarArchiveOutputStream tos = new TarArchiveOutputStream(badTar)) {
+            TarArchiveEntry symlink = new TarArchiveEntry("./minecraftWorlds/w1/evil", TarArchiveEntry.LF_SYMLINK);
+            symlink.setLinkName("/etc/passwd");
+            tos.putArchiveEntry(symlink);
+            tos.closeArchiveEntry();
+        }
+        try {
+            AdbScripts.extractTarStream(new ByteArrayInputStream(badTar.toByteArray()), false, 1024 * 1024);
+            fail("Expected UnsafeArchiveException on symlink entry");
+        } catch (UnsafeArchiveException expected) {
+            assertTrue(expected.getMessage().toLowerCase().contains("link"));
+        }
+    }
+
+    @Test
+    public void buildsRestoreTarGzAndStageScriptWithLeadingHyphenSafety() throws Exception {
+        Map<String, byte[]> payload = new LinkedHashMap<>();
+        payload.put("minecraftWorlds/-HMER0M9SSU=/level.dat", "lvl".getBytes(StandardCharsets.UTF_8));
+        AdbScripts.RestoreBundle bundle = AdbScripts.buildRestoreTarGz(payload);
+        assertTrue(bundle.tarGzBytes().length > 0);
+        assertEquals(Set.of("-HMER0M9SSU="), bundle.worldIds());
+
+        String script = AdbScripts.buildStageAndRestoreScript(
+                "20261227T150000Z-abc123", bundle.worldIds(), true);
+        assertTrue(script.contains("games_pre_worldchest_20261227T150000Z-abc123"));
+        assertTrue(script.contains("WORLDCHEST_STAGED=1"));
+        assertTrue(script.contains("cp -R --"));
+        assertTrue(script.contains("'-HMER0M9SSU='"));
+        assertTrue(script.contains("chmod -R g+rwX"));
+        assertFalse(script.contains("rm -rf"));
+    }
+
+    @Test
+    public void readsExactFramedTarBytesWithoutCallingReadPastPayloadEnd() throws Exception {
+        byte[] payload = "0123456789abcdef".getBytes(StandardCharsets.UTF_8);
+        String header = "WC_TAR_LEN:" + payload.length + "\n";
+        byte[] framed = new byte[header.length() + payload.length];
+        System.arraycopy(header.getBytes(StandardCharsets.UTF_8), 0, framed, 0, header.length());
+        System.arraycopy(payload, 0, framed, header.length(), payload.length);
+
+        InputStream guardStream = new InputStream() {
+            int pos = 0;
+
+            @Override
+            public int read() throws IOException {
+                if (pos >= framed.length) {
+                    throw new AssertionError("read() called past exact framed payload end");
+                }
+                return framed[pos++] & 0xFF;
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len) throws IOException {
+                if (pos >= framed.length) {
+                    throw new AssertionError("read() called past exact framed payload end");
+                }
+                int count = Math.min(len, framed.length - pos);
+                System.arraycopy(framed, pos, b, off, count);
+                pos += count;
+                return count;
+            }
+        };
+        byte[] actual = AdbScripts.readFramedTarBytes(guardStream, 1024);
+        assertEquals("0123456789abcdef", new String(actual, StandardCharsets.UTF_8));
+        assertTrue(AdbScripts.buildFramedPullTarCommand().contains("WC_TAR_LEN:"));
+    }
+
+    @Test
+    public void streamsFramedTarToDiskAndCanonicalizesWorldPrefix() throws Exception {
+        ByteArrayOutputStream tarOut = new ByteArrayOutputStream();
+        try (TarArchiveOutputStream tos = new TarArchiveOutputStream(tarOut)) {
+            addTarFile(tos, "./MinecraftWorlds/w1/level.dat", new byte[]{1, 2, 3});
+            addTarFile(tos, "./minecraftpe/options.txt", new byte[]{9});
+        }
+        byte[] tar = tarOut.toByteArray();
+        byte[] header = ("WC_TAR_LEN:" + tar.length + "\n").getBytes(StandardCharsets.UTF_8);
+        byte[] framed = new byte[header.length + tar.length];
+        System.arraycopy(header, 0, framed, 0, header.length);
+        System.arraycopy(tar, 0, framed, header.length, tar.length);
+
+        ByteArrayOutputStream copied = new ByteArrayOutputStream();
+        long n = AdbScripts.copyFramedTarToStream(new ByteArrayInputStream(framed), copied, 1L << 20);
+        assertEquals(tar.length, n);
+
+        File outDir = java.nio.file.Files.createTempDirectory("wc-extract").toFile();
+        List<String> paths = AdbScripts.extractTarStreamToDirectory(
+                new ByteArrayInputStream(copied.toByteArray()), outDir, false, 1L << 20);
+        assertEquals(List.of("minecraftWorlds/w1/level.dat"), paths);
+        assertTrue(new File(outDir, "minecraftWorlds/w1/level.dat").isFile());
+        assertFalse(new File(outDir, "minecraftpe/options.txt").exists());
+        assertTrue(AdbScripts.buildFramedPullTarCommand().contains("umask 077"));
+        assertTrue(AdbScripts.buildFramedPullTarCommand().contains("2>/dev/null"));
+        Files.walk(outDir.toPath()).sorted(java.util.Comparator.reverseOrder())
+                .forEach(p -> p.toFile().delete());
+    }
+
+    @Test
+    public void classifiesMinecraftProcessProbe() {
+        assertTrue(AdbScripts.isMinecraftRunning(0, "12345\n"));
+        assertTrue(AdbScripts.isMinecraftRunning(0, "12345 23456"));
+        assertFalse(AdbScripts.isMinecraftRunning(1, ""));
+        assertTrue(AdbScripts.buildMinecraftPidCommand().contains("pidof 'com.mojang.minecraftpe'"));
+        for (int code : new int[]{0, 1, 127}) {
+            String output = code == 0 ? "" : "pidof: not found";
+            try {
+                AdbScripts.isMinecraftRunning(code, output);
+                fail("Expected an unreadable process probe to be rejected, exit " + code);
+            } catch (DeviceAccessException expected) {
+                assertTrue(expected.getMessage().contains("Minecraft"));
+            }
+        }
+    }
+
+    /** Runs the generated restore script with device paths mapped into a temporary directory. */
+    private static String runRestoreScript(java.nio.file.Path root, byte[] tarGz, String tag, int expectedExit)
+            throws Exception {
+        return runRestoreScript(root, tarGz, tag, expectedExit, "");
+    }
+
+    private static String runRestoreScript(
+            java.nio.file.Path root, byte[] tarGz, String tag, int expectedExit, String redirect)
+            throws Exception {
+        java.nio.file.Path tmp = Files.createDirectories(root.resolve("tmp"));
+        Files.write(tmp.resolve("worldchest-restore-" + tag + ".tar.gz"), tarGz);
+        String script = AdbScripts.buildStageAndRestoreScript(tag, Set.of("w1"), false)
+                .replace(AdbScripts.REMOTE_FILES_DIR, root.resolve("files").toString())
+                .replace(AdbScripts.REMOTE_TMP_DIR, tmp.toString());
+        Process process = new ProcessBuilder("/bin/sh", "-c", "(\n" + script + "\n)" + redirect)
+                .redirectErrorStream(true).start();
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(output, expectedExit, process.waitFor());
+        assertFalse("the pushed world archive must not be left behind",
+                Files.exists(tmp.resolve("worldchest-restore-" + tag + ".tar.gz")));
+        return output;
+    }
+
+    @Test
+    public void failedRestorePutsOriginalLibraryBack() throws Exception {
+        java.nio.file.Path root = Files.createTempDirectory("wc-restore");
+        java.nio.file.Path world = root.resolve("files/games/com.mojang/minecraftWorlds/old/level.dat");
+        Files.createDirectories(world.getParent());
+        Files.write(world, "original".getBytes(StandardCharsets.UTF_8));
+
+        String output = runRestoreScript(root, "not a tar".getBytes(StandardCharsets.UTF_8), "bad1", 1);
+
+        assertTrue(output, AdbScripts.parseRolledBackMarker(output));
+        assertEquals("original", new String(Files.readAllBytes(world), StandardCharsets.UTF_8));
+        assertFalse(Files.exists(root.resolve("files/games_pre_worldchest_bad1")));
+    }
+
+    @Test
+    public void failedRestoreWithoutPriorLibraryLeavesNoPartialLibrary() throws Exception {
+        java.nio.file.Path root = Files.createTempDirectory("wc-restore");
+        Files.createDirectories(root.resolve("files"));
+
+        String output = runRestoreScript(root, "not a tar".getBytes(StandardCharsets.UTF_8), "bad2", 1);
+
+        assertTrue(output, AdbScripts.parseRolledBackMarker(output));
+        assertFalse(Files.exists(root.resolve("files/games")));
+    }
+
+    @Test
+    public void restoreAndRollbackStillRunWhenOutputIsLostAfterStaging() throws Exception {
+        // A dropped ADB connection makes every write to stdout and stderr fail.
+        String lostOutput = " >&- 2>&-";
+        java.nio.file.Path root = Files.createTempDirectory("wc-restore");
+        java.nio.file.Path old = root.resolve("files/games/com.mojang/minecraftWorlds/old/level.dat");
+        Files.createDirectories(old.getParent());
+        Files.write(old, "original".getBytes(StandardCharsets.UTF_8));
+
+        runRestoreScript(root, "not a tar".getBytes(StandardCharsets.UTF_8), "lost1", 1, lostOutput);
+        assertTrue("failed restore must put the library back", Files.exists(old));
+
+        byte[] tarGz = AdbScripts.buildRestoreTarGz(
+                Map.of("minecraftWorlds/w1/level.dat", "new".getBytes(StandardCharsets.UTF_8))).tarGzBytes();
+        runRestoreScript(root, tarGz, "lost2", 0, lostOutput);
+        assertTrue("good restore must finish",
+                Files.exists(root.resolve("files/games/com.mojang/minecraftWorlds/w1/level.dat")));
+    }
+
+    @Test
+    public void successfulRestoreKeepsOriginalLibraryInStagedFolder() throws Exception {
+        java.nio.file.Path root = Files.createTempDirectory("wc-restore");
+        java.nio.file.Path old = root.resolve("files/games/com.mojang/minecraftWorlds/old/level.dat");
+        Files.createDirectories(old.getParent());
+        Files.write(old, "original".getBytes(StandardCharsets.UTF_8));
+        byte[] tarGz = AdbScripts.buildRestoreTarGz(
+                Map.of("minecraftWorlds/w1/level.dat", "new".getBytes(StandardCharsets.UTF_8))).tarGzBytes();
+
+        String output = runRestoreScript(root, tarGz, "good", 0);
+
+        assertTrue(output, AdbScripts.parseStagedMarker(output));
+        assertFalse(output, AdbScripts.parseRolledBackMarker(output));
+        assertTrue(Files.exists(root.resolve("files/games/com.mojang/minecraftWorlds/w1/level.dat")));
+        assertTrue(Files.exists(root.resolve(
+                "files/games_pre_worldchest_good/com.mojang/minecraftWorlds/old/level.dat")));
+    }
+
+    @Test
+    public void staleArchiveSweepRemovesOnlyOldRestoreArchives() throws Exception {
+        java.nio.file.Path tmp = Files.createTempDirectory("wc-sweep");
+        java.nio.file.Path stale = Files.write(tmp.resolve("worldchest-restore-a.tar.gz"), new byte[]{1});
+        java.nio.file.Path active = Files.write(tmp.resolve("worldchest-restore-b.tar.gz"), new byte[]{1});
+        java.nio.file.Path other = Files.write(tmp.resolve("other.tar.gz"), new byte[]{1});
+        java.nio.file.attribute.FileTime old =
+                java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() - 7_200_000L);
+        Files.setLastModifiedTime(stale, old);
+        Files.setLastModifiedTime(other, old);
+        String command = AdbScripts.buildSweepStaleArchivesCommand()
+                .replace(AdbScripts.REMOTE_TMP_DIR, tmp.toRealPath().toString());
+
+        assertEquals(0, new ProcessBuilder("/bin/sh", "-c", command).inheritIO().start().waitFor());
+
+        assertFalse(Files.exists(stale));
+        assertTrue(Files.exists(active));
+        assertTrue(Files.exists(other));
+    }
+
+    private static void addTarFile(TarArchiveOutputStream tos, String name, byte[] data) throws Exception {
+        TarArchiveEntry entry = new TarArchiveEntry(name);
+        entry.setSize(data.length);
+        tos.putArchiveEntry(entry);
+        tos.write(data);
+        tos.closeArchiveEntry();
+    }
+}

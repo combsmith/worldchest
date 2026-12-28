@@ -2,7 +2,7 @@
 artifact: epics
 project: worldchest
 version: 0.3.0
-status: in-progress
+status: done
 last_updated: 2026-12-27
 ---
 
@@ -17,7 +17,7 @@ last_updated: 2026-12-27
 
 ## Epic & Story Overview
 
-9 Epics · 27 Stories (`1.1`–`6.2` shipped in `v0.1.0`; `7.1`–`8.3` `done` in `v0.2.0`; `9.1`–`9.4` `in-progress` for `v0.3.0`) traced to `FR-01`..`FR-22` and `NFR-01`..`NFR-10`. Every story requires TDD (failing test first); Python stories (`1.1`–`8.3`) require zero runtime third-party dependencies (`src/worldchest/`), and Android stories (`9.1`–`9.4`) follow `ADR-008` licensing rules. `v0.2.0` adds zero cloud/telemetry/billing code, and `v0.3.0` keeps zero CombSmith cloud custody and lifts no `CL-13` commercial gate.
+9 Epics · 27 Stories (`1.1`–`6.2` shipped in `v0.1.0`; `7.1`–`8.3` `done` in `v0.2.0`; `9.1`–`9.4` `done` for `v0.3.0`) traced to `FR-01`..`FR-22` and `NFR-01`..`NFR-10`. Every story requires TDD (failing test first); Python stories (`1.1`–`8.3`) require zero runtime third-party dependencies (`src/worldchest/`), and Android stories (`9.1`–`9.4`) follow `ADR-008` licensing rules. `v0.2.0` adds zero cloud/telemetry/billing code, and `v0.3.0` keeps zero CombSmith cloud custody and lifts no `CL-13` commercial gate.
 
 | Epic | Story | Title | FR(s) | NFR(s) | ADR(s) | Target Module(s) |
 |---|---|---|---|---|---|---|
@@ -391,13 +391,13 @@ As a maintainer, I want full offline verification (unit + E2E tests, `>= 90%` br
 
 ---
 
-## Epic 9: On-Device Android Mobile App & User-Selected Cloud Storage (`v0.3.0`, `in-progress`)
+## Epic 9: On-Device Android Mobile App & User-Selected Cloud Storage (`v0.3.0`, `done`)
 
 Delivers the standalone Java 17 Android companion (`com.combsmith.worldchest`) embedding guided `127.0.0.1` Wireless Debugging pairing (`libadb-android:3.1.1`, `Apache-2.0`; transitive `LGPL-3.0` `spake2-android:2.2.1` tracked under `#57`) and user-selected SAF `StorageTarget` vaults with byte-compatible `v1` schemas.
 
 ### Story 9.1: Android Domain Parity — Brand, Filter, NBT, Clutter & Compatibility (`FR-21`, `ADR-008`)
 
-**Status:** `pending`
+**Status:** `done`
 
 As a parent using the Android app, I want the exact same brand compliance, user-content-only filter, bounded `level.dat` NBT parser, 6-flag clutter analysis, and downgrade guard as the Python core so backups are safe, crash-free, and EULA-compliant on-device.
 
@@ -408,7 +408,7 @@ As a parent using the Android app, I want the exact same brand compliance, user-
 
 ### Story 9.2: Pluggable User-Selected `StorageTarget` & `v1` Cross-Platform Vault Engine (`FR-20`, `FR-21`)
 
-**Status:** `pending`
+**Status:** `done`
 
 As a parent, I want to pick my own backup folder (device, SD card, USB, or synced cloud folder) during setup via Android `ACTION_OPEN_DOCUMENT_TREE` and have the vault match Python `WorldChest`'s `v1` format so I keep custody of my family's worlds and can verify/restore across devices.
 
@@ -416,11 +416,11 @@ As a parent, I want to pick my own backup folder (device, SD card, USB, or synce
 
 **Acceptance Criteria:**
 - **Given** a vault written by Java `VaultEngine` into a `FileStorageTarget` or Android `SafTreeStorageTarget`, **When** inspected by Python `.venv/bin/worldchest verify --all` and `audit --snapshot`, **Then** `vault.json`, `blobs/<2>/<sha256>`, `snapshots/<id>.json`, and `receipts/<id>.json` validate with zero errors.
-- **Given** `SafTreeStorageTarget` updates mutable files (`vault.json`, `receipts/<id>.json`) or stores many blobs, **When** operating over Android SAF, **Then** it caches directory child URIs per shard (avoiding $O(N^2)$ `findFile()` scans) and updates existing document URIs through a recoverable commit protocol (verified `<name>.next` write, `<name>.bak` of the last valid copy, then primary rewrite via `openOutputStream(uri, "wt")`) instead of producing `"vault (1).json"` duplicates, **And** when the write is interrupted at any step (process kill, full destination, disconnected removable storage) leaving the primary empty or partial, the next read recovers the last valid `vault.json` / receipt from `.next` or `.bak`, repairs the primary, and verification and restore of intact snapshots still succeed.
+- **Given** `SafTreeStorageTarget` updates mutable files (`vault.json`, `receipts/<id>.json`) or stores many blobs, **When** operating over Android SAF, **Then** it caches directory child URIs per shard (avoiding $O(N^2)$ `findFile()` scans) and updates existing document URIs through a recoverable commit protocol (verified `<name>.next` write, `<name>.bak` of the last valid copy, then primary rewrite via `openOutputStream(uri, "wt")`) instead of producing `"vault (1).json"` duplicates, **And** when the write is interrupted at any step (process kill, full destination, disconnected removable storage) leaving the primary empty or partial, the next read recovers the last valid `vault.json` / receipt from `.next` or `.bak`, repairs the primary (a recovered `vault.json` never carries consent, so the parent consents again), and verification and restore of intact snapshots still succeed.
 
 ### Story 9.3: Embedded `libadb-android` Wireless Pairing, Doctor, Streaming Pull & `fuse-bpf` Restore (`FR-19`, `ADR-008`)
 
-**Status:** `pending`
+**Status:** `done`
 
 As a parent without a PC or external Shizuku APK, I want guided on-device `127.0.0.1` Wireless Debugging pairing (`AdbMdns` + notification `RemoteInput`), storage-mode diagnostics warning about `Application` worlds, streaming backup, and non-destructive Android 14–16 `fuse-bpf` restore directly from my phone.
 
@@ -432,7 +432,7 @@ As a parent without a PC or external Shizuku APK, I want guided on-device `127.0
 
 ### Story 9.4: Parent UI, `FileProvider` `.mcworld` Export, CI Integration & `v0.3.0` Release (`FR-22`)
 
-**Status:** `pending`
+**Status:** `done`
 
 As a maintainer, I want a clean parent-facing Android `MainActivity`, `FileProvider`-backed `.mcworld` export, CI compilation/lint/unit-test checks (`ci.yml`), Carbon PR review, and honest `v0.3.0` release verification.
 
