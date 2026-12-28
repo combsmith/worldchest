@@ -58,7 +58,8 @@ final class WirelessDebuggingShortcut {
 
     private static boolean start(Context context, Intent intent) {
         try {
-            context.startActivity(intent);
+            // A separate task, so opening WorldChest again shows WorldChest and not this page.
+            context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             return true;
         } catch (ActivityNotFoundException | SecurityException exc) {
             return false;

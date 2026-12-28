@@ -111,7 +111,7 @@
             android:id="@+id/input_pairing_port"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:hint="Pairing port (from Wireless debugging)"
+            android:hint="Pairing port (optional, auto-detected if blank)"
             android:inputType="number" />
 
         <EditText

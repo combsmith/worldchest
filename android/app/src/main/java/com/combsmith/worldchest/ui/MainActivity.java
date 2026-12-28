@@ -25,6 +25,7 @@ import androidx.core.content.FileProvider;
 
 import com.combsmith.worldchest.R;
 import com.combsmith.worldchest.adb.AdbScripts;
+import com.combsmith.worldchest.adb.PairingAttempt;
 import com.combsmith.worldchest.adb.PairingNotificationHelper;
 import com.combsmith.worldchest.adb.TemporaryWorldCopies;
 import com.combsmith.worldchest.adb.WorldChestAdbManager;
@@ -77,6 +78,7 @@ public class MainActivity extends AppCompatActivity {
     private CheckBox checkboxAdult18;
     private CheckBox checkboxLocalCustody;
     private TextView tvConsentStatus;
+    private boolean consentFormShowsSaved;
     private TextView tvFolderStatus;
     private EditText inputPairingPort;
     private EditText inputPairingCode;
@@ -253,7 +255,18 @@ public class MainActivity extends AppCompatActivity {
                     tvFolderStatus.setText("Vault folder selected: " + treeUri.getLastPathSegment());
                     if (consent != null && consent.guardianConfirmedAdult()) {
                         tvConsentStatus.setText("Consent active for " + consent.guardianLabel());
+                        inputGuardianLabel.setText(consent.guardianLabel());
+                        checkboxAdult18.setChecked(true);
+                        checkboxLocalCustody.setChecked(true);
+                        consentFormShowsSaved = true;
                     } else {
+                        // Consent belongs to one folder, so never carry another folder's answers over.
+                        if (consentFormShowsSaved) {
+                            inputGuardianLabel.setText("");
+                            checkboxAdult18.setChecked(false);
+                            checkboxLocalCustody.setChecked(false);
+                            consentFormShowsSaved = false;
+                        }
                         tvConsentStatus.setText("Folder ready. Save Step 1 parent consent.");
                     }
                     appendLog("Loaded SAF vault target.");
@@ -264,6 +277,7 @@ public class MainActivity extends AppCompatActivity {
                         return;
                     }
                     tvFolderStatus.setText("Folder error: " + exc.getMessage());
+                    tvConsentStatus.setText("Saved consent can't be read. Choose the Step 2 folder again.");
                     appendLog("Folder error: " + exc.getMessage());
                 });
             }
@@ -284,6 +298,7 @@ public class MainActivity extends AppCompatActivity {
                 VaultEngine.ConsentRecord record = engine.recordConsent(adult, localOnly, label);
                 runOnUiThread(() -> {
                     tvConsentStatus.setText("Consent saved for " + record.guardianLabel());
+                    consentFormShowsSaved = true;
                     appendLog("Consent recorded (policy v" + record.policyVersion() + ").");
                 });
             } catch (RuntimeException exc) {
@@ -377,12 +392,11 @@ public class MainActivity extends AppCompatActivity {
         String connectText = inputConnectPort.getText().toString().trim();
         executor.execute(() -> {
             try {
-                int pairingPort = Integer.parseInt(portText);
                 Integer connectPort = connectText.isEmpty() ? null : Integer.parseInt(connectText);
                 WorldChestAdbManager manager = WorldChestAdbManager.getInstance(this);
-                boolean paired = manager.pairLoopback(pairingPort, codeText);
-                if (!paired) {
-                    runOnUiThread(() -> tvAdbStatus.setText("Pairing returned false. Check port and code."));
+                PairingAttempt.Result pairing = manager.pairFromReply(portText + " " + codeText);
+                if (!pairing.paired()) {
+                    runOnUiThread(() -> tvAdbStatus.setText(pairing.message()));
                     return;
                 }
                 boolean connected = manager.connectLoopback(connectPort);

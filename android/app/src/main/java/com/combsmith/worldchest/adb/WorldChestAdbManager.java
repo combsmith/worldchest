@@ -42,9 +42,16 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.muntashirakon.adb.AbsAdbConnectionManager;
 import io.github.muntashirakon.adb.AdbStream;
+import io.github.muntashirakon.adb.android.AdbMdns;
 
 /** Embedded libadb-android loopback connection manager for on-device Wireless Debugging. */
 public final class WorldChestAdbManager extends AbsAdbConnectionManager {
@@ -54,6 +61,8 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager {
     private static final long COMMAND_TIMEOUT_MS = 60_000L;
     // Archive building and restore run silently on the device, so large libraries need longer.
     private static final long ARCHIVE_TIMEOUT_MS = 30L * 60_000L;
+    private static final long PAIRING_DISCOVERY_SECONDS = 8L;
+    private static final long PAIRING_TIMEOUT_SECONDS = 15L;
     private static final int STOP_POLL_ATTEMPTS = 20;
     private static final long STOP_POLL_INTERVAL_MS = 250L;
     private static final BouncyCastleProvider BC_PROVIDER = new BouncyCastleProvider();
@@ -131,6 +140,62 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager {
     @Override
     protected String getDeviceName() {
         return "WorldChest";
+    }
+
+    /** Pairs from a typed reply: the 6-digit code, optionally with the port. Never throws. */
+    public PairingAttempt.Result pairFromReply(String reply) {
+        return PairingAttempt.run(reply, new PairingAttempt.Phone() {
+            @Override
+            public int findPairingPort() {
+                return discoverPairingPort();
+            }
+
+            @Override
+            public boolean pair(int port, String code) {
+                return pairWithinTimeout(port, code);
+            }
+        });
+    }
+
+    private int discoverPairingPort() {
+        AtomicInteger found = new AtomicInteger(-1);
+        CountDownLatch latch = new CountDownLatch(1);
+        AdbMdns mdns = new AdbMdns(appContext, AdbMdns.SERVICE_TYPE_TLS_PAIRING, (host, port) -> {
+            if (port > 0 && found.compareAndSet(-1, port)) {
+                latch.countDown();
+            }
+        });
+        mdns.start();
+        try {
+            if (!latch.await(PAIRING_DISCOVERY_SECONDS, TimeUnit.SECONDS)) {
+                return -1;
+            }
+            return found.get();
+        } catch (InterruptedException exc) {
+            Thread.currentThread().interrupt();
+            throw new DeviceAccessException("Pairing was interrupted", exc);
+        } finally {
+            mdns.stop();
+        }
+    }
+
+    /** The library's pairing socket has no timeout, so a silent port would otherwise hang forever. */
+    private boolean pairWithinTimeout(int port, String code) {
+        FutureTask<Boolean> task = new FutureTask<>(() -> pairLoopback(port, code));
+        Thread thread = new Thread(task, "worldchest-adb-pairing");
+        thread.setDaemon(true);
+        thread.start();
+        try {
+            return task.get(PAIRING_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } catch (TimeoutException exc) {
+            throw new DeviceAccessException(
+                    "no answer from the phone; if this repeats, force stop WorldChest and reopen it", exc);
+        } catch (ExecutionException exc) {
+            throw new DeviceAccessException(exc.getCause().getMessage(), exc.getCause());
+        } catch (InterruptedException exc) {
+            Thread.currentThread().interrupt();
+            throw new DeviceAccessException("Pairing was interrupted", exc);
+        }
     }
 
     public boolean pairLoopback(int pairingPort, String pairingCode) {
