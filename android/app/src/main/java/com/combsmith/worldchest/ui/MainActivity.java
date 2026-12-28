@@ -9,7 +9,6 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.provider.Settings;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
@@ -155,13 +154,7 @@ public class MainActivity extends AppCompatActivity {
 
         btnSaveConsent.setOnClickListener(v -> handleSaveConsent());
         btnChooseFolder.setOnClickListener(v -> folderPickerLauncher.launch(null));
-        btnOpenWireless.setOnClickListener(v -> {
-            try {
-                startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
-            } catch (ActivityNotFoundException exc) {
-                appendLog("Developer Options screen unavailable; open Settings > Developer options manually.");
-            }
-        });
+        btnOpenWireless.setOnClickListener(v -> handleOpenWirelessDebugging());
         btnPostPairingNotif.setOnClickListener(v -> handlePostPairingNotification());
         btnPairAndConnect.setOnClickListener(v -> handlePairAndDoctor());
         btnConnectDoctor.setOnClickListener(v -> handleConnectAndDoctor());
@@ -303,6 +296,31 @@ public class MainActivity extends AppCompatActivity {
                 });
             }
         });
+    }
+
+    private void handleOpenWirelessDebugging() {
+        if (!WirelessDebuggingShortcut.developerOptionsEnabled(this)) {
+            boolean tablet = getResources().getConfiguration().smallestScreenWidthDp >= 600;
+            String path = WirelessDebuggingShortcut.buildNumberPath(Build.MANUFACTURER, tablet);
+            showDialog(new AlertDialog.Builder(this)
+                    .setTitle(R.string.developer_options_off_title)
+                    .setMessage(getString(R.string.developer_options_off_message, path))
+                    .setPositiveButton(R.string.developer_options_off_open, (dialog, which) -> {
+                        if (!WirelessDebuggingShortcut.openAboutPhone(this)) {
+                            appendLog("Open Settings > " + path + " manually.");
+                        }
+                    })
+                    .setNegativeButton(android.R.string.cancel, null));
+            return;
+        }
+        switch (WirelessDebuggingShortcut.open(this)) {
+            case WIRELESS_DEBUGGING ->
+                    appendLog("Turn on Wireless debugging, then tap Pair device with pairing code.");
+            case DEVELOPER_OPTIONS ->
+                    appendLog("Find Wireless debugging in the Debugging section, below USB debugging.");
+            case NOTHING ->
+                    appendLog("Open Settings > Developer options > Wireless debugging manually.");
+        }
     }
 
     private void handlePostPairingNotification() {

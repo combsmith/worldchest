@@ -17,4 +17,7 @@
     <string name="restore_confirm_message">WorldChest will close Minecraft and replace its worlds with the newest readable backup, from %1$s. Worlds made since that backup will not appear in the game. The current worlds are kept in a separate folder on this device.</string>
     <string name="restore_confirm">Replace worlds</string>
     <string name="restore_fallback_confirm">Restore older backup</string>
+    <string name="developer_options_off_title">Turn on Developer options first</string>
+    <string name="developer_options_off_message">Android hides Wireless debugging until Developer options are on.\n\n1. Open Settings &gt; %1$s.\n2. Tap Build number seven times and enter the screen lock if asked.\n3. Come back here and tap Open Wireless Debugging again.</string>
+    <string name="developer_options_off_open">Open About phone</string>
 </resources>

@@ -99,7 +99,7 @@
             android:id="@+id/btn_open_wireless_settings"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Open Developer Options" />
+            android:text="Open Wireless Debugging" />
 
         <Button
             android:id="@+id/btn_post_pairing_notification"
