@@ -449,6 +449,14 @@ public final class VaultEngine {
                 manifestEntries, newlyStored, deduplicated);
     }
 
+    private static Instant parseInstantOrMin(String ts) {
+        try {
+            return Instant.parse(ts);
+        } catch (RuntimeException exc) {
+            return Instant.MIN;
+        }
+    }
+
     public List<SnapshotManifest> listSnapshots() {
         requireConsent();
         List<SnapshotManifest> list = new ArrayList<>();
@@ -462,7 +470,7 @@ public final class VaultEngine {
                 }
             }
         }
-        list.sort(Comparator.comparing(SnapshotManifest::createdAt)
+        list.sort(Comparator.comparing((SnapshotManifest m) -> parseInstantOrMin(m.createdAt()))
                 .thenComparing(SnapshotManifest::snapshotId)
                 .reversed());
         return list;
@@ -632,7 +640,7 @@ public final class VaultEngine {
                 list.add(readReceiptFile(name));
             }
         }
-        list.sort(Comparator.comparing(RestoreReceipt::restoredAt)
+        list.sort(Comparator.comparing((RestoreReceipt r) -> parseInstantOrMin(r.restoredAt()))
                 .thenComparing(RestoreReceipt::receiptId)
                 .reversed());
         return list;
