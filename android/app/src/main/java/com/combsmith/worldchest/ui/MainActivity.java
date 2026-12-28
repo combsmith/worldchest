@@ -10,6 +10,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.util.Log;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
@@ -515,7 +516,12 @@ public class MainActivity extends AppCompatActivity {
 
     private void exportWorld(VaultEngine engine, String snapshotId, WorldMetadata world) {
         try {
-            File outFile = new File(new File(getCacheDir(), "exports"), "worldchest-export.mcworld");
+            File exportDir = new File(getCacheDir(), "exports");
+            pruneStaleExports(exportDir);
+            // Unique backing file per export so an earlier share recipient still reading its
+            // granted URI never sees a truncated or different world.
+            File outFile = new File(exportDir,
+                    "worldchest-export-" + java.util.UUID.randomUUID() + ".mcworld");
             engine.exportWorldToMcworld(snapshotId, world.worldId(), outFile);
             Uri contentUri = FileProvider.getUriForFile(
                     this, "com.combsmith.worldchest.fileprovider", outFile);
@@ -534,6 +540,20 @@ public class MainActivity extends AppCompatActivity {
             });
         } catch (RuntimeException exc) {
             appendLogAsync("Export failed: " + exc.getMessage());
+        }
+    }
+
+    /** Deletes exports older than a day, leaving recent ones for recipients still reading them. */
+    private static void pruneStaleExports(File exportDir) {
+        File[] files = exportDir.listFiles();
+        if (files == null) {
+            return;
+        }
+        long cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L;
+        for (File file : files) {
+            if (file.isFile() && file.lastModified() < cutoff && !file.delete()) {
+                Log.w("WorldChest", "Could not delete stale export " + file.getName());
+            }
         }
     }
 
