@@ -309,4 +309,24 @@ public class SafTreeStorageTargetTest {
         SafTreeStorageTarget restarted = new SafTreeStorageTarget("saf://test", ops);
         assertEquals(List.of("r2.json"), restarted.listChildren("receipts"));
     }
+
+    @Test
+    public void journalRecoveryNeverReinstatesConsentWithdrawnElsewhere() {
+        FakeSafDocOps ops = new FakeSafDocOps();
+        VaultEngine engine = new VaultEngine(new SafTreeStorageTarget("saf://test", ops));
+        engine.recordConsent(true, true, "Parent");
+        assertTrue(engine.isConsentActive());
+
+        // Desktop withdraws consent by rewriting only vault.json, which is later damaged.
+        DocumentNodeOps.DocRef primary = ops.listDir(ops.root()).get("vault.json");
+        ops.files.put(primary.uri(), "{\"schema_version\":1,\"consent\":null}".getBytes(StandardCharsets.UTF_8));
+        assertFalse(engine.isConsentActive());
+        ops.files.put(primary.uri(), "{\"schema_ver".getBytes(StandardCharsets.UTF_8));
+
+        VaultEngine restarted = new VaultEngine(new SafTreeStorageTarget("saf://test", ops));
+        assertFalse(restarted.isConsentActive());
+        assertTrue(new String(ops.rawFileBytes("vault.json"), StandardCharsets.UTF_8).contains("created_at"));
+        restarted.recordConsent(true, true, "Parent");
+        assertTrue(restarted.isConsentActive());
+    }
 }

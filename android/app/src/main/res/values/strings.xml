@@ -12,6 +12,9 @@
     <string name="export_pick_snapshot">Export from which backup?</string>
     <string name="export_pick_world">Export which world?</string>
     <string name="restore_fallback_title">Some backups are damaged</string>
-    <string name="restore_fallback_message">These backups could not be read and may be newer:\n%1$s\n\nThe newest readable backup is from %2$s. Restore that one instead?</string>
+    <string name="restore_fallback_message">These backups could not be read and may be newer:\n%1$s</string>
+    <string name="restore_confirm_title">Replace the worlds on this device?</string>
+    <string name="restore_confirm_message">WorldChest will close Minecraft and replace its worlds with the newest readable backup, from %1$s. Worlds made since that backup will not appear in the game. The current worlds are kept in a separate folder on this device.</string>
+    <string name="restore_confirm">Replace worlds</string>
     <string name="restore_fallback_confirm">Restore older backup</string>
 </resources>

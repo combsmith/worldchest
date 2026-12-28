@@ -33,6 +33,8 @@ custody (`CL-13`).
 ### Fixed
 - **Consistent Android backups:** Back Up Worlds asks the parent to Save & Quit, closes Minecraft, waits for its process to exit, and discards the copy if the game was reopened meanwhile.
 - **No silent restore fallback:** unreadable snapshot manifests are named, and restoring an older readable backup needs explicit confirmation. Java `listSnapshots()` now fails on unreadable manifests, matching Python.
+- **Restore asks first and rolls back:** Restore Latest Snapshot always asks before replacing worlds. If a restore fails, the original library is moved back and the partial copy is set aside.
+- **Withdrawn consent stays withdrawn:** recovering `vault.json` from a `.next`/`.bak` journal clears consent, so the parent must consent again.
 - **`.mcworld` export selection:** the parent picks the snapshot and world (`FR-22`) instead of always exporting the first world of the newest snapshot.
 - **Bounded ADB reads:** `IdleTimeoutInputStream` closes a stalled `AdbStream`, so a truncated transfer fails instead of waiting forever.
 - **SAF name check:** `SafDocumentNameGuard` now reports when a provider-renamed duplicate could not be removed.

@@ -41,6 +41,7 @@ public final class AdbScripts {
     public static final String REMOTE_WORLDS_DIR = REMOTE_COM_MOJANG + "/minecraftWorlds";
     public static final String REMOTE_TMP_DIR = "/data/local/tmp";
     public static final String STAGED_MARKER_PREFIX = "WORLDCHEST_STAGED=";
+    private static final String ROLLED_BACK_MARKER_PREFIX = "WORLDCHEST_ROLLED_BACK=";
     public static final int MAX_ENTRIES = 10_000;
     public static final long DEFAULT_MAX_TAR_BYTES = 512L * 1024L * 1024L;
 
@@ -530,22 +531,39 @@ public final class AdbScripts {
             }
             quotedIds.append(posixQuote(sortedIds.get(i)));
         }
-        return "if [ -e " + qStaged + " ]; then echo \"Staged backup already exists\" >&2; exit 1; fi"
+        // Until the restored worlds are verified, any failure moves the original library back. The
+        // partial copy is set aside, never deleted. HUP/PIPE are ignored so that losing the ADB
+        // connection cannot stop the script between those steps.
+        String qFailed = posixQuote(REMOTE_FILES_DIR + "/games_failed_worldchest_" + validTag);
+        String rollback = "if { [ ! -e " + qGames + " ] || mv " + qGames + " " + qFailed + "; }"
+                + " && { [ ! -e " + qStaged + " ] || mv " + qStaged + " " + qGames + "; };"
+                + " then echo " + ROLLED_BACK_MARKER_PREFIX + "1;"
+                + " else echo " + ROLLED_BACK_MARKER_PREFIX + "0; fi";
+        return "trap '' HUP PIPE; if [ -e " + qStaged + " ]; then echo \"Staged backup already exists\" >&2; exit 1; fi"
                 + " && if [ -d " + qGames + " ]; then mv " + qGames + " " + qStaged + " || exit 1;"
                 + " echo " + STAGED_MARKER_PREFIX + "1; else echo " + STAGED_MARKER_PREFIX + "0; fi"
-                + " && mkdir -p " + qWorlds
+                + " && { ( mkdir -p " + qWorlds
                 + " && tar -xzf " + qTar + " -C " + qComMojang
                 + preserve
                 + " && for wid in " + quotedIds + "; do [ -f " + qWorlds + "/\"$wid\"/level.dat ] || exit 1; done"
-                + " && chmod -R g+rwX " + qGames;
+                + " && chmod -R g+rwX " + qGames + " ) || { " + rollback + "; exit 1; }; }";
+    }
+
+    /** True when a failed restore put the original library back. */
+    public static boolean parseRolledBackMarker(String stdout) {
+        return hasMarkerLine(stdout, ROLLED_BACK_MARKER_PREFIX + "1");
     }
 
     public static boolean parseStagedMarker(String stdout) {
+        return hasMarkerLine(stdout, STAGED_MARKER_PREFIX + "1");
+    }
+
+    private static boolean hasMarkerLine(String stdout, String marker) {
         if (stdout == null) {
             return false;
         }
         for (String line : stdout.split("\\r?\\n")) {
-            if ((STAGED_MARKER_PREFIX + "1").equals(line.trim())) {
+            if (marker.equals(line.trim())) {
                 return true;
             }
         }

@@ -421,7 +421,8 @@ All CLI banners/help/version output, Parent Web UI pages, generated reports/rece
   with `FLAG_GRANT_READ_URI_PERMISSION`, satisfying Minecraft Bedrock's `PatternMatcher{GLOB: .*\.mcworld}`
   intent filter. The parent picks the snapshot and then the world.
 - "Restore Latest Snapshot" never falls back silently: when any snapshot manifest is unreadable, the
-  app names the damaged backups and requires confirmation before restoring the newest readable one.
+  app names the damaged backups. Every restore requires confirmation, and a restore that fails moves
+  the original library back.
 
 ---
 

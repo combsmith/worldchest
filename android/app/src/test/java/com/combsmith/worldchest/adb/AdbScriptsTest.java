@@ -175,6 +175,63 @@ public class AdbScriptsTest {
         }
     }
 
+    /** Runs the generated restore script with device paths mapped into a temporary directory. */
+    private static String runRestoreScript(java.nio.file.Path root, byte[] tarGz, String tag, int expectedExit)
+            throws Exception {
+        java.nio.file.Path tmp = Files.createDirectories(root.resolve("tmp"));
+        Files.write(tmp.resolve("worldchest-restore-" + tag + ".tar.gz"), tarGz);
+        String script = AdbScripts.buildStageAndRestoreScript(tag, Set.of("w1"), false)
+                .replace(AdbScripts.REMOTE_FILES_DIR, root.resolve("files").toString())
+                .replace(AdbScripts.REMOTE_TMP_DIR, tmp.toString());
+        Process process = new ProcessBuilder("sh", "-c", script).redirectErrorStream(true).start();
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(output, expectedExit, process.waitFor());
+        return output;
+    }
+
+    @Test
+    public void failedRestorePutsOriginalLibraryBack() throws Exception {
+        java.nio.file.Path root = Files.createTempDirectory("wc-restore");
+        java.nio.file.Path world = root.resolve("files/games/com.mojang/minecraftWorlds/old/level.dat");
+        Files.createDirectories(world.getParent());
+        Files.write(world, "original".getBytes(StandardCharsets.UTF_8));
+
+        String output = runRestoreScript(root, "not a tar".getBytes(StandardCharsets.UTF_8), "bad1", 1);
+
+        assertTrue(output, AdbScripts.parseRolledBackMarker(output));
+        assertEquals("original", new String(Files.readAllBytes(world), StandardCharsets.UTF_8));
+        assertFalse(Files.exists(root.resolve("files/games_pre_worldchest_bad1")));
+    }
+
+    @Test
+    public void failedRestoreWithoutPriorLibraryLeavesNoPartialLibrary() throws Exception {
+        java.nio.file.Path root = Files.createTempDirectory("wc-restore");
+        Files.createDirectories(root.resolve("files"));
+
+        String output = runRestoreScript(root, "not a tar".getBytes(StandardCharsets.UTF_8), "bad2", 1);
+
+        assertTrue(output, AdbScripts.parseRolledBackMarker(output));
+        assertFalse(Files.exists(root.resolve("files/games")));
+    }
+
+    @Test
+    public void successfulRestoreKeepsOriginalLibraryInStagedFolder() throws Exception {
+        java.nio.file.Path root = Files.createTempDirectory("wc-restore");
+        java.nio.file.Path old = root.resolve("files/games/com.mojang/minecraftWorlds/old/level.dat");
+        Files.createDirectories(old.getParent());
+        Files.write(old, "original".getBytes(StandardCharsets.UTF_8));
+        byte[] tarGz = AdbScripts.buildRestoreTarGz(
+                Map.of("minecraftWorlds/w1/level.dat", "new".getBytes(StandardCharsets.UTF_8))).tarGzBytes();
+
+        String output = runRestoreScript(root, tarGz, "good", 0);
+
+        assertTrue(output, AdbScripts.parseStagedMarker(output));
+        assertFalse(output, AdbScripts.parseRolledBackMarker(output));
+        assertTrue(Files.exists(root.resolve("files/games/com.mojang/minecraftWorlds/w1/level.dat")));
+        assertTrue(Files.exists(root.resolve(
+                "files/games_pre_worldchest_good/com.mojang/minecraftWorlds/old/level.dat")));
+    }
+
     private static void addTarFile(TarArchiveOutputStream tos, String name, byte[] data) throws Exception {
         TarArchiveEntry entry = new TarArchiveEntry(name);
         entry.setSize(data.length);

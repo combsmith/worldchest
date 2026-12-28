@@ -298,10 +298,23 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager {
             stopMinecraft();
             String script = AdbScripts.buildStageAndRestoreScript(
                     validTag, expectedWorldIds, preserveUnselected);
-            ShellResult stageRes = runShell(script, ARCHIVE_TIMEOUT_MS);
-            if (stageRes.exitCode() != 0) {
+            ShellResult stageRes;
+            try {
+                stageRes = runShell(script, ARCHIVE_TIMEOUT_MS);
+            } catch (DeviceAccessException exc) {
                 throw new DeviceAccessException(
-                        "Restore failed (backup at " + stagedPath + "): " + stageRes.output());
+                        "Lost contact with the device during the restore, so its result is unknown. "
+                                + "The previous worlds are either still in place or kept at "
+                                + stagedPath + ".", exc);
+            }
+            if (stageRes.exitCode() != 0) {
+                if (AdbScripts.parseRolledBackMarker(stageRes.output())) {
+                    throw new DeviceAccessException(
+                            "The previous worlds were put back. Details: " + stageRes.output());
+                }
+                throw new DeviceAccessException(
+                        "The previous worlds may still be at " + stagedPath
+                                + ". Details: " + stageRes.output());
             }
             ShellResult lsRes = runShell(AdbScripts.buildListWorldsCommand());
             if (lsRes.exitCode() != 0) {

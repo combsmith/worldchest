@@ -211,8 +211,28 @@ public final class SafTreeStorageTarget implements StorageTarget {
                     "Corrupt vault document with no valid .next or .bak recovery copy: " + safePath);
         }
         DocumentNodeOps.DocRef repairedRef = ensureChildFile(dirPath, dirRef, name, MIME_JSON);
-        writeAndVerifyExact(repairedRef, chosen.payload(), safePath);
-        return chosen.payload();
+        byte[] recovered = "vault.json".equals(safePath)
+                ? withoutConsent(chosen.payload())
+                : chosen.payload();
+        writeAndVerifyExact(repairedRef, recovered, safePath);
+        return recovered;
+    }
+
+    /**
+     * Clears consent from a recovered vault.json. A journal cannot show whether consent was
+     * withdrawn after it was written, so the parent must consent again.
+     */
+    private static byte[] withoutConsent(byte[] payload) {
+        try {
+            JSONObject obj = new JSONObject(new String(payload, StandardCharsets.UTF_8));
+            if (obj.isNull("consent")) {
+                return payload;
+            }
+            obj.put("consent", JSONObject.NULL);
+            return (obj.toString(2) + "\n").getBytes(StandardCharsets.UTF_8);
+        } catch (JSONException exc) {
+            throw new WorldChestException("Corrupt recovery copy of vault.json", exc);
+        }
     }
 
     @Override

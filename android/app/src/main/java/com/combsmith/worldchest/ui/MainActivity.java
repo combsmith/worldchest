@@ -568,16 +568,17 @@ public class MainActivity extends AppCompatActivity {
                     return;
                 }
                 VaultEngine.SnapshotManifest latest = listing.snapshots().get(0);
-                if (listing.unreadable().isEmpty()) {
-                    restoreSnapshot(engine, latest);
-                    return;
+                boolean damaged = !listing.unreadable().isEmpty();
+                String message = getString(R.string.restore_confirm_message, describeSnapshot(latest));
+                if (damaged) {
+                    message = getString(R.string.restore_fallback_message,
+                            String.join("\n", listing.unreadable().keySet())) + "\n\n" + message;
                 }
                 showDialogAsync(new AlertDialog.Builder(this)
-                        .setTitle(R.string.restore_fallback_title)
-                        .setMessage(getString(R.string.restore_fallback_message,
-                                String.join("\n", listing.unreadable().keySet()),
-                                describeSnapshot(latest)))
-                        .setPositiveButton(R.string.restore_fallback_confirm,
+                        .setTitle(damaged ? R.string.restore_fallback_title : R.string.restore_confirm_title)
+                        .setMessage(message)
+                        .setPositiveButton(
+                                damaged ? R.string.restore_fallback_confirm : R.string.restore_confirm,
                                 (dialog, which) -> executor.execute(() -> restoreSnapshot(engine, latest)))
                         .setNegativeButton(android.R.string.cancel,
                                 (dialog, which) -> appendLog("Restore canceled.")));
@@ -612,8 +613,16 @@ public class MainActivity extends AppCompatActivity {
             for (WorldMetadata w : latest.worlds()) {
                 worldIds.add(w.worldId());
             }
-            VaultEngine.RestoreReceipt receipt = engine.recordRestoreReceipt(
-                    latest.snapshotId(), "adb", lastModel, liveVersion, worldIds, stagedPath);
+            VaultEngine.RestoreReceipt receipt;
+            try {
+                receipt = engine.recordRestoreReceipt(
+                        latest.snapshotId(), "adb", lastModel, liveVersion, worldIds, stagedPath);
+            } catch (RuntimeException exc) {
+                appendLogAsync("Worlds were restored from " + latest.snapshotId()
+                        + ", but the receipt could not be saved: " + exc.getMessage()
+                        + " Previous worlds: " + stagedPath);
+                return;
+            }
             lastReceiptId = receipt.receiptId();
             lastRestoredWorldIds = worldIds;
             appendLogAsync("Restore complete: " + receipt.receiptId()
