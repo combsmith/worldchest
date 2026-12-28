@@ -11,8 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from worldchest.adapters import adb
 from worldchest.adapters.adb import (
-    REMOTE_FILES_DIR,
     AdbCommandResult,
     AdbDeviceAdapter,
     FakeAdbDevice,
@@ -22,9 +22,19 @@ from worldchest.domain.models import DeviceAccessError
 
 _SERIAL = "S24_01"
 _TAG = "rb_01"
-_REMOTE_TMP = "/data/local/tmp"
 _OLD_WORLD = "com.mojang/minecraftWorlds/OLD/level.dat"
 _NEW_WORLD = "com.mojang/minecraftWorlds/NEW/level.dat"
+
+
+@pytest.fixture(autouse=True)
+def _map_device_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Point the adapter's device folders at temporary ones before the script is quoted."""
+    files = str(tmp_path / "files")
+    monkeypatch.setattr(adb, "REMOTE_FILES_DIR", files)
+    monkeypatch.setattr(adb, "REMOTE_GAMES_DIR", f"{files}/games")
+    monkeypatch.setattr(adb, "REMOTE_COM_MOJANG", f"{files}/games/com.mojang")
+    monkeypatch.setattr(adb, "REMOTE_WORLDS_DIR", f"{files}/games/com.mojang/minecraftWorlds")
+    monkeypatch.setattr(adb, "_REMOTE_TMP_DIR", str(tmp_path / "tmp"))
 
 
 def _level_dat() -> bytes:
@@ -60,7 +70,7 @@ class _ShellRunner:
     ) -> AdbCommandResult:
         _ = max_stdout_bytes
         if args[2] == "push":
-            target = Path(args[4].replace(_REMOTE_TMP, str(self.tmp_dir)))
+            target = Path(args[4])
             shutil.copyfile(args[3], target)
             if self._corrupt_archive:
                 target.write_bytes(b"not an archive")
@@ -69,8 +79,7 @@ class _ShellRunner:
             self.drop_cleanup and args[3].startswith("rm -f ")
         ):
             return AdbCommandResult(0, b"", b"")
-        script = args[3].replace(_REMOTE_TMP, str(self.tmp_dir))
-        script = script.replace(REMOTE_FILES_DIR, str(self.files_dir))
+        script = args[3]
         argv = ["/bin/sh", "-c", script]
         if self._lose_output and "tar -xzf" in script:
             read_fd, write_fd = os.pipe()
@@ -101,7 +110,7 @@ def test_successful_restore_keeps_previous_library_staged(tmp_path: Path) -> Non
 
     staged = _restore(runner)
 
-    assert staged == f"{REMOTE_FILES_DIR}/games_pre_worldchest_{_TAG}"
+    assert staged == f"{runner.files_dir}/games_pre_worldchest_{_TAG}"
     assert (runner.files_dir / "games" / _NEW_WORLD).read_bytes() == _level_dat()
     staged_dir = runner.files_dir / f"games_pre_worldchest_{_TAG}"
     assert (staged_dir / _OLD_WORLD).read_bytes() == b"original"
@@ -202,7 +211,7 @@ def test_existing_staged_folder_stops_before_anything_moves(tmp_path: Path) -> N
 
 
 def test_fake_device_puts_previous_library_back_when_the_restore_fails() -> None:
-    staged = f"{REMOTE_FILES_DIR}/games_pre_worldchest_{_TAG}"
+    staged = f"{adb.REMOTE_FILES_DIR}/games_pre_worldchest_{_TAG}"
     device = FakeAdbDevice(
         serial=_SERIAL,
         files={"minecraftWorlds/OLD/level.dat": b"original"},
@@ -219,3 +228,55 @@ def test_fake_device_puts_previous_library_back_when_the_restore_fails() -> None
 
     assert device.files == {"minecraftWorlds/OLD/level.dat": b"original"}
     assert staged not in device.staged_games_dirs
+
+
+def test_staging_marker_alone_does_not_name_the_staged_folder() -> None:
+    described = adb._describe_failed_restore(
+        f"{adb._STAGED_MARKER_PREFIX}1\n".encode(), "/x/staged"
+    )
+
+    assert "could not be confirmed" in described
+    confirmed = adb._describe_failed_restore(
+        f"{adb._STAGED_MARKER_PREFIX}1\n{adb._ROLLED_BACK_MARKER_PREFIX}0\n".encode(), "/x/staged"
+    )
+    assert confirmed == "the previous worlds are in /x/staged"
+
+
+def test_rollback_refuses_to_nest_the_previous_library_in_a_recreated_games_folder(
+    tmp_path: Path,
+) -> None:
+    files = tmp_path / "files"
+    files.mkdir()
+    (files / "games").mkdir()
+    (files / "games_pre").mkdir()
+    step = adb._build_rollback_step(
+        staged_path=str(files / "games_pre"), failed_path=str(files / "games_failed")
+    )
+    # games exists again after the first move would have run: simulate by pre-creating it
+    done = subprocess.run(
+        ["/bin/sh", "-c", step.replace("mv ", "true ", 1)], capture_output=True, check=False
+    )
+
+    assert done.stdout.decode().strip() == f"{adb._ROLLED_BACK_MARKER_PREFIX}0"
+    assert (files / "games_pre").is_dir()
+    assert not (files / "games" / "games_pre").exists()
+
+
+def test_stage_call_timeout_names_the_possible_backup_folder() -> None:
+    class _TimingOut:
+        def run(
+            self,
+            args: Sequence[str],
+            *,
+            timeout_sec: float = 120.0,
+            max_stdout_bytes: int | None = None,
+        ) -> AdbCommandResult:
+            _ = (timeout_sec, max_stdout_bytes)
+            if args[2] == "shell" and "tar -xzf" in args[3]:
+                raise DeviceAccessError("ADB command timed out")
+            return AdbCommandResult(0, b"", b"")
+
+    with pytest.raises(DeviceAccessError, match=f"games_pre_worldchest_{_TAG}.*"):
+        AdbDeviceAdapter(_TimingOut()).restore_worlds_android15_safe(
+            _SERIAL, {"minecraftWorlds/NEW/level.dat": _level_dat()}, timestamp_tag=_TAG
+        )

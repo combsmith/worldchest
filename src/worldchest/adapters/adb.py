@@ -628,7 +628,9 @@ def _describe_failed_restore(stdout: bytes, staged_path: str) -> str:
     """Say where the previous worlds are after the restore script failed."""
     if _has_marker_line(stdout, f"{_ROLLED_BACK_MARKER_PREFIX}1"):
         return "the previous worlds were put back"
-    if _has_marker_line(stdout, f"{_STAGED_MARKER_PREFIX}1"):
+    if _has_marker_line(stdout, f"{_STAGED_MARKER_PREFIX}1") and _has_marker_line(
+        stdout, f"{_ROLLED_BACK_MARKER_PREFIX}0"
+    ):
         return f"the previous worlds are in {staged_path}"
     return (
         "the state of the library could not be confirmed; before trying again, "
@@ -727,7 +729,7 @@ def _build_rollback_step(*, staged_path: str, failed_path: str) -> str:
     q_failed = shlex.quote(failed_path)
     return (
         f"if {{ [ ! -e {q_games} ] || mv {q_games} {q_failed}; }}"
-        f" && {{ [ ! -e {q_staged} ] || mv {q_staged} {q_games}; }};"
+        f" && {{ [ ! -e {q_staged} ] || {{ [ ! -e {q_games} ] && mv {q_staged} {q_games}; }}; }};"
         f" then echo {_ROLLED_BACK_MARKER_PREFIX}1;"
         f" else echo {_ROLLED_BACK_MARKER_PREFIX}0; fi"
     )
@@ -1142,7 +1144,14 @@ class AdbDeviceAdapter:
                 expected_world_ids=expected_world_ids,
                 preserve_unselected=preserve_unselected,
             )
-            stage_res = self._runner.run(["-s", valid_serial, "shell", stage_script])
+            try:
+                stage_res = self._runner.run(["-s", valid_serial, "shell", stage_script])
+            except DeviceAccessError as exc:
+                raise DeviceAccessError(
+                    f"Restoring worlds on {valid_serial} was interrupted: {exc}. The state of "
+                    "the library could not be confirmed; before trying again, look for the "
+                    f"previous worlds in {staged_path} or {REMOTE_GAMES_DIR}"
+                ) from exc
             if stage_res.returncode != 0:
                 stderr = stage_res.stderr.decode("utf-8", errors="replace").strip()
                 raise DeviceAccessError(
