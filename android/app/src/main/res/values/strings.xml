@@ -22,6 +22,7 @@
     <string name="developer_options_off_open">Open About phone</string>
     <string name="pairing_notification_hint">To enter the pairing code, swipe down from the top left and reply to the WorldChest notification.</string>
     <string name="notifications_off_title">Notifications are off</string>
-    <string name="notifications_off_message">WorldChest takes the pairing code through a notification, because the code disappears when you leave the Wireless debugging page. Turn on notifications for WorldChest, including Wireless Debugging Pairing, then try again.</string>
+    <string name="notifications_off_message">WorldChest takes the pairing code through a notification, because the code disappears when you leave the Wireless debugging page. Turn on notifications for WorldChest, including Wireless Debugging Pairing, then try again. Or continue without it, and use split screen to type the code into WorldChest.</string>
+    <string name="notifications_off_continue">Continue without</string>
     <string name="notifications_off_open">Open notification settings</string>
 </resources>

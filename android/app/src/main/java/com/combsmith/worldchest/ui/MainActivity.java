@@ -112,15 +112,10 @@ public class MainActivity extends AppCompatActivity {
                 initVaultFromUri(uri, true);
             });
 
-    private Runnable afterNotificationPermission;
+    private final PairingSetupFlow pairingSetup = new PairingSetupFlow(new PairingScreens());
     private final ActivityResultLauncher<String> notificationPermissionLauncher =
-            registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {
-                Runnable next = afterNotificationPermission;
-                afterNotificationPermission = null;
-                if (next != null) {
-                    next.run();
-                }
-            });
+            registerForActivityResult(new ActivityResultContracts.RequestPermission(),
+                    granted -> pairingSetup.onNotificationPermissionResult());
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -156,8 +151,8 @@ public class MainActivity extends AppCompatActivity {
 
         btnSaveConsent.setOnClickListener(v -> handleSaveConsent());
         btnChooseFolder.setOnClickListener(v -> folderPickerLauncher.launch(null));
-        btnOpenWireless.setOnClickListener(v -> handleOpenWirelessDebugging());
-        btnPostPairingNotif.setOnClickListener(v -> handlePostPairingNotification());
+        btnOpenWireless.setOnClickListener(v -> pairingSetup.openWirelessDebugging());
+        btnPostPairingNotif.setOnClickListener(v -> pairingSetup.postNotificationOnly());
         btnPairAndConnect.setOnClickListener(v -> handlePairAndDoctor());
         btnConnectDoctor.setOnClickListener(v -> handleConnectAndDoctor());
         btnScanWorlds.setOnClickListener(v -> handleScanWorlds());
@@ -300,67 +295,80 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
-    private void handleOpenWirelessDebugging() {
-        if (!WirelessDebuggingShortcut.developerOptionsEnabled(this)) {
+    /** Shows the steps {@link PairingSetupFlow} decides on. */
+    private final class PairingScreens implements PairingSetupFlow.Host {
+        @Override
+        public boolean developerOptionsEnabled() {
+            return WirelessDebuggingShortcut.developerOptionsEnabled(MainActivity.this);
+        }
+
+        @Override
+        public boolean needsNotificationPermission() {
+            return Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                    && ContextCompat.checkSelfPermission(
+                            MainActivity.this, Manifest.permission.POST_NOTIFICATIONS)
+                    != PackageManager.PERMISSION_GRANTED;
+        }
+
+        @Override
+        public boolean canShowNotification() {
+            return PairingNotificationHelper.canShow(MainActivity.this);
+        }
+
+        @Override
+        public void explainDeveloperOptions() {
             boolean tablet = getResources().getConfiguration().smallestScreenWidthDp >= 600;
             String path = WirelessDebuggingShortcut.buildNumberPath(Build.MANUFACTURER, tablet);
-            showDialog(new AlertDialog.Builder(this)
+            showDialog(new AlertDialog.Builder(MainActivity.this)
                     .setTitle(R.string.developer_options_off_title)
                     .setMessage(getString(R.string.developer_options_off_message, path))
                     .setPositiveButton(R.string.developer_options_off_open, (dialog, which) -> {
-                        if (!WirelessDebuggingShortcut.openAboutPhone(this)) {
+                        if (!WirelessDebuggingShortcut.openAboutPhone(MainActivity.this)) {
                             appendLog("Open Settings > " + path + " manually.");
                         }
                     })
                     .setNegativeButton(android.R.string.cancel, null));
-            return;
         }
-        withPairingNotification(this::openWirelessDebuggingPage);
-    }
 
-    private void openWirelessDebuggingPage() {
-        switch (WirelessDebuggingShortcut.open(this)) {
-            case WIRELESS_DEBUGGING ->
-                    appendLog("Turn on Wireless debugging, then tap Pair device with pairing code.");
-            case DEVELOPER_OPTIONS ->
-                    appendLog("Find Wireless debugging in the Debugging section, below USB debugging.");
-            case NOTHING ->
-                    appendLog("Open Settings > Developer options > Wireless debugging manually.");
+        @Override
+        public void requestNotificationPermission() {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS);
+            }
         }
-    }
 
-    private void handlePostPairingNotification() {
-        withPairingNotification(() -> { });
-    }
-
-    /** Posts the notification that takes the pairing code, then continues; explains if it can't. */
-    private void withPairingNotification(Runnable next) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-                && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED) {
-            afterNotificationPermission = () -> postPairingNotificationThen(next);
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS);
-            return;
-        }
-        postPairingNotificationThen(next);
-    }
-
-    private void postPairingNotificationThen(Runnable next) {
-        if (PairingNotificationHelper.canShow(this)) {
-            PairingNotificationHelper.postPairingNotification(this);
+        @Override
+        public void postNotification() {
+            PairingNotificationHelper.postPairingNotification(MainActivity.this);
             appendLog("Posted inline pairing notification.");
-            Toast.makeText(this, R.string.pairing_notification_hint, Toast.LENGTH_LONG).show();
-            next.run();
-            return;
+            Toast.makeText(MainActivity.this, R.string.pairing_notification_hint, Toast.LENGTH_LONG)
+                    .show();
         }
-        appendLog("Notifications are off for WorldChest, so the pairing notification can't be shown.");
-        showDialog(new AlertDialog.Builder(this)
-                .setTitle(R.string.notifications_off_title)
-                .setMessage(R.string.notifications_off_message)
-                .setPositiveButton(R.string.notifications_off_open, (dialog, which) -> startActivity(
-                        new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                                .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())))
-                .setNegativeButton(android.R.string.cancel, null));
+
+        @Override
+        public void explainNotificationsOff(Runnable continueAnyway) {
+            appendLog("Notifications are off for WorldChest, so the pairing notification can't be shown.");
+            showDialog(new AlertDialog.Builder(MainActivity.this)
+                    .setTitle(R.string.notifications_off_title)
+                    .setMessage(R.string.notifications_off_message)
+                    .setPositiveButton(R.string.notifications_off_open, (dialog, which) -> startActivity(
+                            new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                    .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())))
+                    .setNegativeButton(R.string.notifications_off_continue,
+                            (dialog, which) -> continueAnyway.run()));
+        }
+
+        @Override
+        public void openWirelessDebugging() {
+            switch (WirelessDebuggingShortcut.open(MainActivity.this)) {
+                case WIRELESS_DEBUGGING ->
+                        appendLog("Turn on Wireless debugging, then tap Pair device with pairing code.");
+                case DEVELOPER_OPTIONS ->
+                        appendLog("Find Wireless debugging in the Debugging section, below USB debugging.");
+                case NOTHING ->
+                        appendLog("Open Settings > Developer options > Wireless debugging manually.");
+            }
+        }
     }
 
     private void handlePairAndDoctor() {

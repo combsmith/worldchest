@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.provider.Settings;
 import android.service.quicksettings.TileService;
+import java.util.function.BooleanSupplier;
 
 /** Opens the Wireless debugging page, which phone makers list in different places. */
 final class WirelessDebuggingShortcut {
@@ -39,12 +40,16 @@ final class WirelessDebuggingShortcut {
         Intent page = new Intent(TileService.ACTION_QS_TILE_PREFERENCES)
                 .setPackage(SETTINGS_PACKAGE)
                 .putExtra(Intent.EXTRA_COMPONENT_NAME, new ComponentName(SETTINGS_PACKAGE, TILE_CLASS));
-        if (start(context, page)) {
-            return Opened.WIRELESS_DEBUGGING;
-        }
         Intent list = new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
                 .putExtra(HIGHLIGHT_EXTRA, WIRELESS_DEBUGGING_KEY);
-        return start(context, list) ? Opened.DEVELOPER_OPTIONS : Opened.NOTHING;
+        return openFirst(() -> start(context, page), () -> start(context, list));
+    }
+
+    static Opened openFirst(BooleanSupplier page, BooleanSupplier list) {
+        if (page.getAsBoolean()) {
+            return Opened.WIRELESS_DEBUGGING;
+        }
+        return list.getAsBoolean() ? Opened.DEVELOPER_OPTIONS : Opened.NOTHING;
     }
 
     static boolean openAboutPhone(Context context) {
