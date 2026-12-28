@@ -164,8 +164,13 @@ def test_lost_output_never_leaves_the_library_stranded(
             _restore(runner)
         assert (runner.files_dir / "games" / _OLD_WORLD).read_bytes() == b"original"
     else:
-        _restore(runner)
+        staged = _restore(runner)
         assert (runner.files_dir / "games" / _NEW_WORLD).is_file()
+        assert staged == f"{runner.files_dir}/games_pre_worldchest_{_TAG}"
+
+
+def test_lost_output_without_a_previous_library_reports_no_staged_folder(tmp_path: Path) -> None:
+    assert _restore(_ShellRunner(tmp_path, lose_output=True)) is None
 
 
 @pytest.mark.parametrize("corrupt_archive", [True, False])
@@ -260,6 +265,32 @@ def test_rollback_refuses_to_nest_the_previous_library_in_a_recreated_games_fold
     assert done.stdout.decode().strip() == f"{adb._ROLLED_BACK_MARKER_PREFIX}0"
     assert (files / "games_pre").is_dir()
     assert not (files / "games" / "games_pre").exists()
+
+
+def test_rollback_undoes_the_move_when_games_reappears_after_the_check(tmp_path: Path) -> None:
+    games = Path(adb.REMOTE_GAMES_DIR)
+    staged = games.parent / "games_pre"
+    (staged / _OLD_WORLD).parent.mkdir(parents=True)
+    (staged / _OLD_WORLD).write_bytes(b"original")
+    # Stand-in mv that recreates games just before the library is moved back.
+    shim = tmp_path / "bin" / "mv"
+    shim.parent.mkdir()
+    shim.write_text(f'#!/bin/sh\n[ "$2" = "{games}" ] && mkdir "{games}"\nexec /bin/mv "$@"\n')
+    shim.chmod(0o755)
+    step = adb._build_rollback_step(
+        staged_path=str(staged), failed_path=str(tmp_path / "games_failed")
+    )
+
+    done = subprocess.run(
+        ["/bin/sh", "-c", step],
+        capture_output=True,
+        check=False,
+        env={"PATH": f"{shim.parent}:/usr/bin:/bin"},
+    )
+
+    assert done.stdout.decode().strip() == f"{adb._ROLLED_BACK_MARKER_PREFIX}0"
+    assert (staged / _OLD_WORLD).read_bytes() == b"original"
+    assert list(games.iterdir()) == []
 
 
 def test_stage_call_timeout_names_the_possible_backup_folder() -> None:

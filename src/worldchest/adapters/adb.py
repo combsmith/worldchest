@@ -13,7 +13,7 @@ import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from io import BytesIO
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Protocol
 
 from worldchest.domain.filter import (
@@ -466,7 +466,8 @@ class FakeAdbRunner:
 
     def _exec_rollback(self, device: FakeAdbDevice, rollback: str) -> bytes:
         tokens = shlex.split(rollback)
-        staged_path = tokens[len(tokens) - tokens[::-1].index("mv")]
+        # The second move is the one that puts the staged library back.
+        staged_path = [tokens[i + 1] for i, word in enumerate(tokens) if word == "mv"][1]
         device.files.clear()
         device.files.update(device.staged_games_dirs.pop(staged_path, {}))
         return f"{_ROLLED_BACK_MARKER_PREFIX}1\n".encode()
@@ -727,9 +728,13 @@ def _build_rollback_step(*, staged_path: str, failed_path: str) -> str:
     q_games = shlex.quote(REMOTE_GAMES_DIR)
     q_staged = shlex.quote(staged_path)
     q_failed = shlex.quote(failed_path)
+    # If Minecraft recreates games after the check, mv nests the library inside it and succeeds.
+    # Moving it out again keeps the library where the error message says it is.
+    q_nested = shlex.quote(f"{REMOTE_GAMES_DIR}/{PurePosixPath(staged_path).name}")
     return (
         f"if {{ [ ! -e {q_games} ] || mv {q_games} {q_failed}; }}"
-        f" && {{ [ ! -e {q_staged} ] || {{ [ ! -e {q_games} ] && mv {q_staged} {q_games}; }}; }};"
+        f" && {{ [ ! -e {q_staged} ] || {{ [ ! -e {q_games} ] && mv {q_staged} {q_games}"
+        f" && {{ [ ! -e {q_nested} ] || {{ mv {q_nested} {q_staged}; false; }}; }}; }}; }};"
         f" then echo {_ROLLED_BACK_MARKER_PREFIX}1;"
         f" else echo {_ROLLED_BACK_MARKER_PREFIX}0; fi"
     )
@@ -1099,6 +1104,23 @@ class AdbDeviceAdapter:
                 f"(previous games staged at {staged_path})"
             )
 
+    def _was_library_staged(self, valid_serial: str, stdout: bytes, staged_path: str) -> bool:
+        """Read the staging marker, asking the device when that output line was lost."""
+        staged_marker = f"{_STAGED_MARKER_PREFIX}1"
+        not_staged_marker = f"{_STAGED_MARKER_PREFIX}0"
+        if not _has_marker_line(stdout, staged_marker) and not _has_marker_line(
+            stdout, not_staged_marker
+        ):
+            query = (
+                f"if [ -d {shlex.quote(staged_path)} ]; then echo {staged_marker};"
+                f" else echo {not_staged_marker}; fi"
+            )
+            stdout = self._run_checked(
+                ["-s", valid_serial, "shell", query],
+                context=f"Looking for the previous worlds at {staged_path} on {valid_serial}",
+            ).stdout
+        return _has_marker_line(stdout, staged_marker)
+
     def restore_worlds_android15_safe(
         self,
         serial: str,
@@ -1158,7 +1180,7 @@ class AdbDeviceAdapter:
                     f"Restoring worlds on {valid_serial} failed (exit {stage_res.returncode}): "
                     f"{_describe_failed_restore(stage_res.stdout, staged_path)}. {stderr}".rstrip()
                 )
-            was_staged = _has_marker_line(stage_res.stdout, f"{_STAGED_MARKER_PREFIX}1")
+            was_staged = self._was_library_staged(valid_serial, stage_res.stdout, staged_path)
             actual_staged = staged_path if was_staged else None
             self._verify_remote_restored_worlds(
                 valid_serial,
