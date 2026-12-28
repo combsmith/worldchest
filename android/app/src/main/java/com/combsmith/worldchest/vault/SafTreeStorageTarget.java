@@ -11,7 +11,6 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -302,15 +301,20 @@ public final class SafTreeStorageTarget implements StorageTarget {
         if (dirRef == null) {
             return List.of();
         }
-        List<String> names = new ArrayList<>();
+        java.util.Set<String> names = new java.util.TreeSet<>();
+        boolean receiptsDir = "receipts".equals(safeDir);
         for (String name : listDirCached(safeDir, dirRef).keySet()) {
             if (name.endsWith(".next") || name.endsWith(".bak")) {
+                // Surface journal-only receipts by their logical name so read-time recovery runs.
+                String logical = name.substring(0, name.lastIndexOf('.'));
+                if (receiptsDir && logical.endsWith(".json")) {
+                    names.add(logical);
+                }
                 continue;
             }
             names.add(name);
         }
-        Collections.sort(names);
-        return names;
+        return new ArrayList<>(names);
     }
 
     private static boolean isValidPrimaryDocument(byte[] bytes) {

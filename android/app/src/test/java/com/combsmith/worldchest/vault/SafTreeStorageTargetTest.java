@@ -265,4 +265,19 @@ public class SafTreeStorageTargetTest {
         target.invalidateCache();
         assertEquals(List.of("snap-a.json", "snap-b.json"), target.listChildren("snapshots"));
     }
+
+    @Test
+    public void listChildrenSurfacesJournalOnlyReceiptsForRecovery() {
+        FakeSafDocOps ops = new FakeSafDocOps();
+        SafTreeStorageTarget target = new SafTreeStorageTarget("saf://test", ops);
+        byte[] doc = "{\"schema_version\":1,\"rev\":1}\n".getBytes(StandardCharsets.UTF_8);
+        target.writeMutableBytes("receipts/r1.json", doc);
+        target.writeMutableBytes("receipts/r2.json", doc);
+        DocumentNodeOps.DocRef dir = ops.listDir(ops.root()).get("receipts");
+        ops.deleteDoc(ops.listDir(dir).get("r1.json"));
+
+        SafTreeStorageTarget restarted = new SafTreeStorageTarget("saf://test", ops);
+        assertEquals(List.of("r1.json", "r2.json"), restarted.listChildren("receipts"));
+        assertArrayEquals(doc, restarted.readBytes("receipts/r1.json"));
+    }
 }
