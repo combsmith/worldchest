@@ -365,11 +365,12 @@ public final class VaultEngine {
         Map<String, Path> kept = new TreeMap<>();
         Map<String, Map<String, Path>> worldInner = new TreeMap<>();
         for (String raw : relativePaths) {
-            String safePath = WorldFileFilter.canonicalizeWorldPrefix(WorldFileFilter.validateSafeRelativePath(raw));
+            String validatedRaw = WorldFileFilter.validateSafeRelativePath(raw);
+            String safePath = WorldFileFilter.canonicalizeWorldPrefix(validatedRaw);
             if (!WorldFileFilter.classifyComMojangPath(safePath, includeMedia).included()) {
                 continue;
             }
-            Path p = rootPath.resolve(safePath).normalize();
+            Path p = rootPath.resolve(validatedRaw).normalize();
             if (!p.startsWith(rootPath) || !Files.isRegularFile(p) || Files.isSymbolicLink(p)) {
                 throw new UnsafeArchiveException("Invalid staged file: " + safePath);
             }

@@ -271,15 +271,15 @@ public final class AdbScripts {
                             "Disallowed special entry in ADB tar stream: " + entry.getName());
                 }
                 String safeRel = WorldFileFilter.validateSafeRelativePath(entry.getName());
-                if (!seenPaths.add(safeRel)) {
-                    throw new UnsafeArchiveException("Duplicate tar entry path: " + safeRel);
+                String canonicalRel = canonicalizeWorldPrefix(safeRel);
+                if (!seenPaths.add(canonicalRel)) {
+                    throw new UnsafeArchiveException("Duplicate tar entry path: " + canonicalRel);
                 }
                 boolean include = WorldFileFilter.classifyComMojangPath(safeRel, includeMedia).included();
                 if (!include) {
                     remaining -= drainBounded(tis, remaining, buf, safeRel);
                     continue;
                 }
-                String canonicalRel = canonicalizeWorldPrefix(safeRel);
                 Path targetPath = rootPath.resolve(canonicalRel).normalize();
                 if (!targetPath.startsWith(rootPath)) {
                     throw new UnsafeArchiveException("Tar entry escapes staging directory: " + safeRel);
@@ -423,7 +423,8 @@ public final class AdbScripts {
         Set<String> worldLevelDats = new HashSet<>();
 
         for (Map.Entry<String, byte[]> entry : files.entrySet()) {
-            String safeRel = WorldFileFilter.validateSafeRelativePath(entry.getKey());
+            String safeRel = WorldFileFilter.canonicalizeWorldPrefix(
+                    WorldFileFilter.validateSafeRelativePath(entry.getKey()));
             String[] parts = safeRel.split("/");
             if ("minecraftworlds".equals(parts[0].toLowerCase(Locale.ROOT)) && parts.length < 3) {
                 throw new UnsafeArchiveException("Invalid world file path: " + safeRel);

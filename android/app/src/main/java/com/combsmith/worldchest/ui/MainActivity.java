@@ -208,9 +208,9 @@ public class MainActivity extends AppCompatActivity {
 
     private WorldChestAdbManager.DeviceDoctorResult requireLiveDoctor() {
         WorldChestAdbManager.DeviceDoctorResult doc = WorldChestAdbManager.getInstance(this).diagnose();
-        if (!doc.minecraftInstalled() || doc.minecraftVersion() == null) {
+        if (!doc.minecraftInstalled()) {
             throw new DeviceAccessException(
-                    "Cannot verify installed Minecraft version on this device. Run Connect & Run Doctor first.");
+                    "Minecraft is not installed on this device. Run Connect & Run Doctor first.");
         }
         lastGameVersion = doc.minecraftVersion();
         lastModel = doc.model() == null || doc.model().isEmpty() ? "Android" : doc.model();
