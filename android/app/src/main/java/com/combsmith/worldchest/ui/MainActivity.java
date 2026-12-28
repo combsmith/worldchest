@@ -9,10 +9,12 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
@@ -110,13 +112,13 @@ public class MainActivity extends AppCompatActivity {
                 initVaultFromUri(uri, true);
             });
 
+    private Runnable afterNotificationPermission;
     private final ActivityResultLauncher<String> notificationPermissionLauncher =
             registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {
-                if (granted) {
-                    PairingNotificationHelper.postPairingNotification(this);
-                    appendLog("Posted inline pairing notification.");
-                } else {
-                    appendLog("Notification permission denied; use the in-app pairing port and code boxes below.");
+                Runnable next = afterNotificationPermission;
+                afterNotificationPermission = null;
+                if (next != null) {
+                    next.run();
                 }
             });
 
@@ -313,6 +315,10 @@ public class MainActivity extends AppCompatActivity {
                     .setNegativeButton(android.R.string.cancel, null));
             return;
         }
+        withPairingNotification(this::openWirelessDebuggingPage);
+    }
+
+    private void openWirelessDebuggingPage() {
         switch (WirelessDebuggingShortcut.open(this)) {
             case WIRELESS_DEBUGGING ->
                     appendLog("Turn on Wireless debugging, then tap Pair device with pairing code.");
@@ -324,14 +330,37 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void handlePostPairingNotification() {
+        withPairingNotification(() -> { });
+    }
+
+    /** Posts the notification that takes the pairing code, then continues; explains if it can't. */
+    private void withPairingNotification(Runnable next) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
                 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED) {
+            afterNotificationPermission = () -> postPairingNotificationThen(next);
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS);
             return;
         }
-        PairingNotificationHelper.postPairingNotification(this);
-        appendLog("Posted inline pairing notification.");
+        postPairingNotificationThen(next);
+    }
+
+    private void postPairingNotificationThen(Runnable next) {
+        if (PairingNotificationHelper.canShow(this)) {
+            PairingNotificationHelper.postPairingNotification(this);
+            appendLog("Posted inline pairing notification.");
+            Toast.makeText(this, R.string.pairing_notification_hint, Toast.LENGTH_LONG).show();
+            next.run();
+            return;
+        }
+        appendLog("Notifications are off for WorldChest, so the pairing notification can't be shown.");
+        showDialog(new AlertDialog.Builder(this)
+                .setTitle(R.string.notifications_off_title)
+                .setMessage(R.string.notifications_off_message)
+                .setPositiveButton(R.string.notifications_off_open, (dialog, which) -> startActivity(
+                        new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())))
+                .setNegativeButton(android.R.string.cancel, null));
     }
 
     private void handlePairAndDoctor() {

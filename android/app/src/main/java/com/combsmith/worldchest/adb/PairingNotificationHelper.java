@@ -37,6 +37,17 @@ public final class PairingNotificationHelper {
         }
     }
 
+    /** False when the app's notifications, or this one kind, are turned off in Settings. */
+    public static boolean canShow(Context context) {
+        ensureChannel(context);
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (manager == null || !manager.areNotificationsEnabled()) {
+            return false;
+        }
+        NotificationChannel channel = manager.getNotificationChannel(CHANNEL_ID);
+        return channel != null && channel.getImportance() != NotificationManager.IMPORTANCE_NONE;
+    }
+
     public static void postPairingNotification(Context context) {
         ensureChannel(context);
         Intent intent = new Intent(context, PairingNotificationReceiver.class);

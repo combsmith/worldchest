@@ -20,4 +20,8 @@
     <string name="developer_options_off_title">Turn on Developer options first</string>
     <string name="developer_options_off_message">Android hides Wireless debugging until Developer options are on.\n\n1. Open Settings &gt; %1$s.\n2. Tap Build number seven times and enter the screen lock if asked.\n3. Come back here and tap Open Wireless Debugging again.</string>
     <string name="developer_options_off_open">Open About phone</string>
+    <string name="pairing_notification_hint">To enter the pairing code, swipe down from the top left and reply to the WorldChest notification.</string>
+    <string name="notifications_off_title">Notifications are off</string>
+    <string name="notifications_off_message">WorldChest takes the pairing code through a notification, because the code disappears when you leave the Wireless debugging page. Turn on notifications for WorldChest, including Wireless Debugging Pairing, then try again.</string>
+    <string name="notifications_off_open">Open notification settings</string>
 </resources>
