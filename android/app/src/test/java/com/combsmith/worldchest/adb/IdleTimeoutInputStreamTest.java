@@ -6,6 +6,7 @@ import org.junit.Test;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -119,6 +120,26 @@ public class IdleTimeoutInputStreamTest {
             assertEquals('b', in.read());
             in.read();
             fail("Expected the later read to use the short deadline");
+        } catch (DeviceAccessException expected) {
+            assertTrue(expected.getMessage().contains("stopped responding"));
+        }
+    }
+
+    @Test(timeout = 10_000)
+    public void timeoutIsReportedEvenWhileTheWatchdogIsStillClosing() throws Exception {
+        StallingStream remote = new StallingStream("");
+        // Releases the reader first and only returns from close() later, as a real socket may.
+        Closeable slowToClose = () -> {
+            remote.close();
+            try {
+                Thread.sleep(300L);
+            } catch (InterruptedException exc) {
+                throw new IOException(exc);
+            }
+        };
+        try {
+            new IdleTimeoutInputStream(remote, slowToClose, 100L).read();
+            fail("Expected a stalled read to time out");
         } catch (DeviceAccessException expected) {
             assertTrue(expected.getMessage().contains("stopped responding"));
         }

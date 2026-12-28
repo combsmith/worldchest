@@ -37,7 +37,7 @@ custody (`CL-13`).
 - **Direct route to Wireless debugging:** the setup button opens the Wireless debugging page itself. If Developer options are off, it explains how to turn them on for that phone and opens About phone.
 - **Withdrawn consent stays withdrawn:** recovering `vault.json` from a `.next`/`.bak` journal clears consent, so the parent must consent again.
 - **`.mcworld` export selection:** the parent picks the snapshot and world (`FR-22`) instead of always exporting the first world of the newest snapshot.
-- **Bounded ADB reads:** `IdleTimeoutInputStream` closes a stalled `AdbStream`, so a truncated transfer fails instead of waiting forever.
+- **Bounded ADB reads:** `IdleTimeoutInputStream` closes a stalled `AdbStream`, so a truncated transfer fails instead of waiting forever. A timeout is always reported as one, even while the stream is still closing.
 - **SAF name check:** `SafDocumentNameGuard` now reports when a provider-renamed duplicate could not be removed.
 - **Framed `AdbStream` Reads (`libadb-android:3.1.1` `mPendingClose` deadlock):** Added `WC_TAR_LEN:<bytes>` length-prefixed tar pull (`AdbScripts.buildFramedPullTarCommand` / `readFramedTarBytes`) and marker-terminated reads for `runShell` and `pushBytes` so `WorldChestAdbManager` never calls `read()` past EOF on multi-packet streams.
 
