@@ -110,4 +110,27 @@ public class PairingSetupFlowTest {
         flow.postNotificationOnly();
         assertEquals(List.of("notification"), phone.shown);
     }
+
+    @Test
+    public void pendingActionSurvivesActivityRecreation() {
+        phone.permissionNeeded = true;
+        phone.notificationsAllowed = false;
+        flow.openWirelessDebugging();
+        int saved = flow.pendingAction();
+
+        FakePhone newPhone = new FakePhone();
+        newPhone.permissionNeeded = true;
+        PairingSetupFlow recreated = new PairingSetupFlow(newPhone);
+        recreated.restorePendingAction(saved);
+        newPhone.notificationsAllowed = true;
+        recreated.onNotificationPermissionResult();
+        assertEquals(List.of("notification", "wireless debugging"), newPhone.shown);
+    }
+
+    @Test
+    public void unknownSavedActionIsIgnored() {
+        flow.restorePendingAction(99);
+        flow.onNotificationPermissionResult();
+        assertEquals(List.of(), phone.shown);
+    }
 }

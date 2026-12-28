@@ -112,14 +112,25 @@ public class MainActivity extends AppCompatActivity {
                 initVaultFromUri(uri, true);
             });
 
+    private static final String STATE_PENDING_PAIRING_ACTION = "pending_pairing_action";
     private final PairingSetupFlow pairingSetup = new PairingSetupFlow(new PairingScreens());
     private final ActivityResultLauncher<String> notificationPermissionLauncher =
             registerForActivityResult(new ActivityResultContracts.RequestPermission(),
                     granted -> pairingSetup.onNotificationPermissionResult());
 
     @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putInt(STATE_PENDING_PAIRING_ACTION, pairingSetup.pendingAction());
+    }
+
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (savedInstanceState != null) {
+            pairingSetup.restorePendingAction(
+                    savedInstanceState.getInt(STATE_PENDING_PAIRING_ACTION, PairingSetupFlow.NOTHING_PENDING));
+        }
         setContentView(R.layout.activity_main);
 
         TextView tvBanner = findViewById(R.id.tv_brand_banner);
