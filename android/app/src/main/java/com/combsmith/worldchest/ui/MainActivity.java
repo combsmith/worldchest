@@ -536,6 +536,8 @@ public class MainActivity extends AppCompatActivity {
         if (engine == null) {
             throw new IllegalStateException("Choose a Step 2 backup folder first.");
         }
+        // Every operation starts here, so refresh SAF listings at the operation boundary.
+        engine.storage().invalidateCache();
         return engine;
     }
 

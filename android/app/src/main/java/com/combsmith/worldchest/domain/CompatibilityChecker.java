@@ -7,7 +7,6 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -92,7 +91,7 @@ public final class CompatibilityChecker {
         Set<String> blankIds = new HashSet<>(blankNameWorldIds);
         Map<String, Integer> nameCounts = new HashMap<>();
         for (WorldMetadata world : worlds) {
-            String normalized = world.levelName().trim().toLowerCase(Locale.ROOT);
+            String normalized = PyText.casefold(PyText.strip(world.levelName()));
             if (!normalized.isEmpty() && !blankIds.contains(world.worldId())) {
                 nameCounts.merge(normalized, 1, Integer::sum);
             }
@@ -100,7 +99,7 @@ public final class CompatibilityChecker {
         List<WorldClutterFinding> findings = new ArrayList<>();
         for (WorldMetadata world : worlds) {
             List<String> flags = new ArrayList<>();
-            String normalized = world.levelName().trim().toLowerCase(Locale.ROOT);
+            String normalized = PyText.casefold(PyText.strip(world.levelName()));
             if (world.isDefaultMyWorld()) {
                 flags.add("default_name");
             }

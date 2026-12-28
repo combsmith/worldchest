@@ -398,7 +398,7 @@ public final class BedrockNbtParser {
                 .onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT);
         try {
-            String decoded = decoder.decode(ByteBuffer.wrap(fallbackBytes)).toString().trim();
+            String decoded = PyText.strip(decoder.decode(ByteBuffer.wrap(fallbackBytes)).toString());
             return decoded.isEmpty() ? null : decoded;
         } catch (CharacterCodingException exc) {
             return null;
@@ -412,8 +412,8 @@ public final class BedrockNbtParser {
             List<String> warnings) {
         Object rawName = root.get("LevelName");
         String sibling = decodeFallbackName(worldFiles);
-        if (rawName instanceof String name && !name.trim().isEmpty()) {
-            if (sibling != null && !sibling.equals(name.trim())) {
+        if (rawName instanceof String name && !PyText.strip(name).isEmpty()) {
+            if (sibling != null && !sibling.equals(PyText.strip(name))) {
                 warnings.add("World '" + worldId + "': LevelName '" + name
                         + "' differs from levelname.txt '" + sibling + "'; using LevelName.");
             }
@@ -427,7 +427,7 @@ public final class BedrockNbtParser {
 
     public static boolean isBlankWorldTitle(Map<String, Object> parsedLevelDat, byte[] levelnameBytes) {
         Object rawName = parsedLevelDat.get("LevelName");
-        if (rawName instanceof String name && !name.trim().isEmpty()) {
+        if (rawName instanceof String name && !PyText.strip(name).isEmpty()) {
             return false;
         }
         if (levelnameBytes != null) {
@@ -435,7 +435,7 @@ public final class BedrockNbtParser {
                     .onMalformedInput(CodingErrorAction.REPORT)
                     .onUnmappableCharacter(CodingErrorAction.REPORT);
             try {
-                if (!decoder.decode(ByteBuffer.wrap(levelnameBytes)).toString().trim().isEmpty()) {
+                if (!PyText.strip(decoder.decode(ByteBuffer.wrap(levelnameBytes)).toString()).isEmpty()) {
                     return false;
                 }
             } catch (CharacterCodingException ignored) {
@@ -485,7 +485,7 @@ public final class BedrockNbtParser {
                 totalBytes,
                 worldFiles.size(),
                 ldbCount,
-                "my world".equalsIgnoreCase(levelName.trim()),
+                "my world".equalsIgnoreCase(PyText.strip(levelName)),
                 hasExperiments);
         return new MetadataResult(metadata, List.copyOf(warnings));
     }
