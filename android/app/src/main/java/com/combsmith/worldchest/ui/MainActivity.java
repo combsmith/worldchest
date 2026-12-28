@@ -229,16 +229,18 @@ public class MainActivity extends AppCompatActivity {
                 SafTreeStorageTarget target = new SafTreeStorageTarget(treeUri.toString(), ops);
                 VaultEngine engine = new VaultEngine(target);
                 VaultEngine.ConsentRecord consent = engine.getConsent();
-                if (generation != vaultGeneration.get()) {
-                    return;
-                }
-                vaultEngine = engine;
-                if (persist) {
-                    getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                            .putString(KEY_TREE_URI, treeUri.toString())
-                            .apply();
-                }
                 runOnUiThread(() -> {
+                    // Generation check and publish happen on the UI thread, which also
+                    // bumps the generation, so a stale load can never reactivate an engine.
+                    if (generation != vaultGeneration.get()) {
+                        return;
+                    }
+                    vaultEngine = engine;
+                    if (persist) {
+                        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                                .putString(KEY_TREE_URI, treeUri.toString())
+                                .apply();
+                    }
                     tvFolderStatus.setText("Vault folder selected: " + treeUri.getLastPathSegment());
                     if (consent != null && consent.guardianConfirmedAdult()) {
                         tvConsentStatus.setText("Consent active for " + consent.guardianLabel());
@@ -249,6 +251,9 @@ public class MainActivity extends AppCompatActivity {
                 });
             } catch (RuntimeException exc) {
                 runOnUiThread(() -> {
+                    if (generation != vaultGeneration.get()) {
+                        return;
+                    }
                     tvFolderStatus.setText("Folder error: " + exc.getMessage());
                     appendLog("Folder error: " + exc.getMessage());
                 });
