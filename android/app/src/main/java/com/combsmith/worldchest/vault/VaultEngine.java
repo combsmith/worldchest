@@ -763,6 +763,12 @@ public final class VaultEngine {
             Map<String, String> blobCheckCache) {
         List<String> errors = new ArrayList<>();
         for (SnapshotFileEntry entry : manifest.files()) {
+            try {
+                WorldFileFilter.validateSafeRelativePath(entry.relativePath());
+            } catch (WorldChestException exc) {
+                errors.add(entry.relativePath() + ": unsafe path (" + exc.getMessage() + ")");
+                continue;
+            }
             if (!SHA256_RE.matcher(entry.contentHash()).matches()) {
                 errors.add(entry.relativePath() + ": invalid SHA-256");
                 continue;
@@ -899,7 +905,7 @@ public final class VaultEngine {
                     obj.getLong("total_bytes"),
                     obj.getLong("newly_stored_bytes"),
                     obj.getLong("deduplicated_bytes"));
-        } catch (JSONException exc) {
+        } catch (JSONException | IllegalArgumentException exc) {
             throw new WorldChestException("Corrupt snapshot manifest " + filename, exc);
         }
     }
@@ -1010,7 +1016,11 @@ public final class VaultEngine {
         for (int i = 0; i < arr.length(); i++) {
             parts.add(arr.getInt(i));
         }
-        return BedrockVersion.fromList(parts);
+        try {
+            return BedrockVersion.fromList(parts);
+        } catch (IllegalArgumentException exc) {
+            throw new JSONException("Invalid version for " + key + ": " + exc.getMessage());
+        }
     }
 
     private static List<String> readStringList(JSONArray arr) throws JSONException {

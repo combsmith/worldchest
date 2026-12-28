@@ -45,6 +45,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Four-step parent UI for consent, SAF vault selection, Wireless Debugging, and backup/restore. */
 public class MainActivity extends AppCompatActivity {
@@ -70,6 +71,8 @@ public class MainActivity extends AppCompatActivity {
     private TextView tvAdbStatus;
     private TextView tvOperationLog;
 
+    private final AtomicInteger vaultGeneration = new AtomicInteger();
+
     private volatile VaultEngine vaultEngine;
     private volatile BedrockVersion lastGameVersion;
     private volatile String lastModel = "Android";
@@ -92,7 +95,7 @@ public class MainActivity extends AppCompatActivity {
                 getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
                         .putString(KEY_TREE_URI, uri.toString())
                         .apply();
-                initVaultFromUri(uri);
+                initVaultFromUri(uri, true);
             });
 
     private final ActivityResultLauncher<String> notificationPermissionLauncher =
@@ -159,7 +162,7 @@ public class MainActivity extends AppCompatActivity {
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         String savedUri = prefs.getString(KEY_TREE_URI, null);
         if (savedUri != null) {
-            initVaultFromUri(Uri.parse(savedUri));
+            initVaultFromUri(Uri.parse(savedUri), false);
         }
     }
 
@@ -214,7 +217,11 @@ public class MainActivity extends AppCompatActivity {
         return doc;
     }
 
-    private void initVaultFromUri(Uri treeUri) {
+    private void initVaultFromUri(Uri treeUri, boolean persist) {
+        final int generation = vaultGeneration.incrementAndGet();
+        vaultEngine = null;
+        lastReceiptId = null;
+        lastRestoredWorldIds = List.of();
         executor.execute(() -> {
             try {
                 AndroidSafDocumentNodeOps ops =
@@ -222,7 +229,15 @@ public class MainActivity extends AppCompatActivity {
                 SafTreeStorageTarget target = new SafTreeStorageTarget(treeUri.toString(), ops);
                 VaultEngine engine = new VaultEngine(target);
                 VaultEngine.ConsentRecord consent = engine.getConsent();
+                if (generation != vaultGeneration.get()) {
+                    return;
+                }
                 vaultEngine = engine;
+                if (persist) {
+                    getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                            .putString(KEY_TREE_URI, treeUri.toString())
+                            .apply();
+                }
                 runOnUiThread(() -> {
                     tvFolderStatus.setText("Vault folder selected: " + treeUri.getLastPathSegment());
                     if (consent != null && consent.guardianConfirmedAdult()) {
@@ -461,6 +476,10 @@ public class MainActivity extends AppCompatActivity {
                         CompatibilityChecker.checkRestoreCompatibility(latest.worlds(), liveVersion);
                 if (!compat.compatible()) {
                     throw new VersionIncompatibleException(compat.issues().get(0).message());
+                }
+                if (!compat.fullyVerified()) {
+                    appendLogAsync("Advisory: compatibility could not be fully verified (missing version info for "
+                            + compat.unverifiedWorldIds().size() + " world(s)); restoring anyway.");
                 }
                 staging = newStagingDir("restore");
                 File tarGz = new File(staging, "restore.tar.gz");

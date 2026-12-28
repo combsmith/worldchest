@@ -11,6 +11,7 @@ import androidx.core.app.NotificationCompat;
 import androidx.core.app.RemoteInput;
 
 import com.combsmith.worldchest.R;
+import com.combsmith.worldchest.domain.BrandCompliance;
 
 /** Builds and posts the inline RemoteInput notification for Wireless Debugging pairing. */
 public final class PairingNotificationHelper {
@@ -58,6 +59,7 @@ public final class PairingNotificationHelper {
                 .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
                 .setContentTitle("WorldChest Wireless Pairing")
                 .setContentText("Enter pairing port and 6-digit code separated by a space.")
+                .setSubText(BrandCompliance.OFFICIAL_DISCLAIMER)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setAutoCancel(true)
                 .addAction(action);

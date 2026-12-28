@@ -327,7 +327,7 @@ verification:
   branches: 1614
   branch_coverage_pct: 95.54
   android_junit_suites: 5
-  android_junit_tests_passed: 19
+  android_junit_tests_passed: 24
   android_lint: clean
   android_apk_assemble_debug: clean
   s22_android16_hardware_e2e: verified
