@@ -14,7 +14,7 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
-import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -92,7 +92,7 @@ public class MainActivity extends AppCompatActivity {
     private EditText inputConnectPort;
     private TextView tvAdbStatus;
     private View groupPairing;
-    private LinearLayout worldList;
+    private ListView worldList;
     private Button btnPairingOptions;
     private PairingMemory pairingMemory;
     private PairingPanel pairingPanel;
@@ -858,11 +858,8 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showWorlds(List<WorldPreview> worlds) {
-        worldList.removeAllViews();
-        WorldPreviewAdapter adapter = new WorldPreviewAdapter(this, worlds);
-        for (int i = 0; i < adapter.getCount(); i++) {
-            worldList.addView(adapter.getView(i, null, worldList));
-        }
+        // A recycling ListView only builds and decodes the rows on screen, so memory stays bounded.
+        worldList.setAdapter(new WorldPreviewAdapter(this, worlds));
     }
 
     private void handleLaunchMinecraft() {
