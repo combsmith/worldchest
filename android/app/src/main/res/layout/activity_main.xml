@@ -127,19 +127,19 @@
                 android:hint="6-digit pairing code"
                 android:inputType="number" />
 
-            <EditText
-                android:id="@+id/input_connect_port"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:hint="Connect port (optional, auto-detected if blank)"
-                android:inputType="number" />
-
             <Button
                 android:id="@+id/btn_pair_and_connect"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="Pair &amp; Run Doctor" />
         </LinearLayout>
+
+        <EditText
+            android:id="@+id/input_connect_port"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="Connect port (optional, auto-detected if blank)"
+            android:inputType="number" />
 
         <Button
             android:id="@+id/btn_connect_doctor"

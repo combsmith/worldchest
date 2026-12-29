@@ -89,6 +89,10 @@ public class MainActivity extends AppCompatActivity {
     private View groupPairing;
     private Button btnPairingOptions;
     private PairingMemory pairingMemory;
+    // Held in a field because SharedPreferences keeps listeners weakly. The receiver writes
+    // from a background thread, so hop to the UI thread.
+    private final SharedPreferences.OnSharedPreferenceChangeListener pairingChangeListener =
+            (prefs, key) -> runOnUiThread(this::handlePendingNotificationPairing);
     private PairingPanel pairingPanel;
     private TextView tvOperationLog;
 
@@ -209,6 +213,22 @@ public class MainActivity extends AppCompatActivity {
         if (engine != null) {
             executor.execute(() -> engine.storage().invalidateCache());
         }
+        handlePendingNotificationPairing();
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        pairingMemory.registerListener(pairingChangeListener);
+    }
+
+    @Override
+    protected void onStop() {
+        pairingMemory.unregisterListener(pairingChangeListener);
+        super.onStop();
+    }
+
+    private void handlePendingNotificationPairing() {
         if (pairingMemory.takeConnectNext()) {
             markPaired();
             tvAdbStatus.setText("Paired. Connecting…");
@@ -272,6 +292,7 @@ public class MainActivity extends AppCompatActivity {
         }
         lastReceiptId = null;
         lastRestoredWorldIds = List.of();
+        clearSavedConsentForm();
         executor.execute(() -> {
             try {
                 AndroidSafDocumentNodeOps ops =
@@ -305,13 +326,7 @@ public class MainActivity extends AppCompatActivity {
                         checkboxLocalCustody.setChecked(true);
                         consentFormShowsSaved = true;
                     } else {
-                        // Consent belongs to one folder, so never carry another folder's answers over.
-                        if (consentFormShowsSaved) {
-                            inputGuardianLabel.setText("");
-                            checkboxAdult18.setChecked(false);
-                            checkboxLocalCustody.setChecked(false);
-                            consentFormShowsSaved = false;
-                        }
+                        // Consent belongs to one folder; the form was already cleared on selection.
                         tvConsentStatus.setText("Folder ready. Save Step 1 parent consent.");
                     }
                     appendLog("Loaded SAF vault target.");
@@ -327,6 +342,16 @@ public class MainActivity extends AppCompatActivity {
                 });
             }
         });
+    }
+
+    /** Consent belongs to one folder, so never carry another folder's answers over. */
+    private void clearSavedConsentForm() {
+        if (consentFormShowsSaved) {
+            inputGuardianLabel.setText("");
+            checkboxAdult18.setChecked(false);
+            checkboxLocalCustody.setChecked(false);
+            consentFormShowsSaved = false;
+        }
     }
 
     private void handleSaveConsent() {
@@ -413,7 +438,8 @@ public class MainActivity extends AppCompatActivity {
                     .setMessage(R.string.notifications_off_message)
                     .setPositiveButton(R.string.notifications_off_open, (dialog, which) -> startActivity(
                             new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                                    .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())))
+                                    .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)))
                     .setNegativeButton(R.string.notifications_off_continue,
                             (dialog, which) -> continueAnyway.run()));
         }

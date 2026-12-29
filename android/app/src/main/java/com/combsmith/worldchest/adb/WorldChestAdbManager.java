@@ -47,6 +47,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.muntashirakon.adb.AbsAdbConnectionManager;
@@ -157,6 +158,8 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager {
         });
     }
 
+    private final AtomicBoolean pairingInFlight = new AtomicBoolean();
+
     private int discoverPairingPort() {
         AtomicInteger found = new AtomicInteger(-1);
         CountDownLatch latch = new CountDownLatch(1);
@@ -181,13 +184,26 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager {
 
     /** The library's pairing socket has no timeout, so a silent port would otherwise hang forever. */
     private boolean pairWithinTimeout(int port, String code) {
-        FutureTask<Boolean> task = new FutureTask<>(() -> pairLoopback(port, code));
+        // A worker stuck on a silent socket may outlive its timeout, so allow only one at a time.
+        if (!pairingInFlight.compareAndSet(false, true)) {
+            throw new DeviceAccessException(
+                    "an earlier pairing attempt is still waiting on the phone; "
+                            + "force stop WorldChest and reopen it");
+        }
+        FutureTask<Boolean> task = new FutureTask<>(() -> {
+            try {
+                return pairLoopback(port, code);
+            } finally {
+                pairingInFlight.set(false);
+            }
+        });
         Thread thread = new Thread(task, "worldchest-adb-pairing");
         thread.setDaemon(true);
         thread.start();
         try {
             return task.get(PAIRING_TIMEOUT_SECONDS, TimeUnit.SECONDS);
         } catch (TimeoutException exc) {
+            task.cancel(true);
             throw new DeviceAccessException(
                     "no answer from the phone; if this repeats, force stop WorldChest and reopen it", exc);
         } catch (ExecutionException exc) {
