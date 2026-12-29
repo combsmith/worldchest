@@ -174,11 +174,12 @@
             android:layout_height="wrap_content"
             android:text="Scan Worlds" />
 
-        <LinearLayout
+        <com.combsmith.worldchest.ui.WorldListView
             android:id="@+id/world_list"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="vertical" />
+            android:divider="@null"
+            android:listSelector="@android:color/transparent" />
 
         <Button
             android:id="@+id/btn_backup_worlds"
