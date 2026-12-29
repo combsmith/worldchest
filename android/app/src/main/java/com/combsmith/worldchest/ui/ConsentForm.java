@@ -5,6 +5,8 @@ final class ConsentForm {
 
     interface Fields {
         void show(String guardianLabel, boolean confirmed);
+
+        void showStatus(String status);
     }
 
     private final Fields fields;
@@ -14,13 +16,24 @@ final class ConsentForm {
         this.fields = fields;
     }
 
-    void showSaved(String guardianLabel) {
-        fields.show(guardianLabel, true);
+    /** The new folder was read. The label is null when it holds no active consent. */
+    void onFolderRead(String savedGuardianLabel) {
+        if (savedGuardianLabel == null) {
+            fields.showStatus("Folder ready. Save Step 1 parent consent.");
+            return;
+        }
+        fields.show(savedGuardianLabel, true);
+        fields.showStatus("Consent active for " + savedGuardianLabel);
         showsSaved = true;
     }
 
+    void onFolderReadFailed() {
+        fields.showStatus("Saved consent can't be read. Choose the Step 2 folder again.");
+    }
+
     /** The answers on screen were just saved. */
-    void markSaved() {
+    void onSaved(String guardianLabel) {
+        fields.showStatus("Consent saved for " + guardianLabel);
         showsSaved = true;
     }
 

@@ -148,10 +148,18 @@ public class MainActivity extends AppCompatActivity {
         checkboxAdult18 = findViewById(R.id.checkbox_adult_18);
         checkboxLocalCustody = findViewById(R.id.checkbox_local_custody);
         tvConsentStatus = findViewById(R.id.tv_consent_status);
-        consentForm = new ConsentForm((label, confirmed) -> {
-            inputGuardianLabel.setText(label);
-            checkboxAdult18.setChecked(confirmed);
-            checkboxLocalCustody.setChecked(confirmed);
+        consentForm = new ConsentForm(new ConsentForm.Fields() {
+            @Override
+            public void show(String guardianLabel, boolean confirmed) {
+                inputGuardianLabel.setText(guardianLabel);
+                checkboxAdult18.setChecked(confirmed);
+                checkboxLocalCustody.setChecked(confirmed);
+            }
+
+            @Override
+            public void showStatus(String status) {
+                tvConsentStatus.setText(status);
+            }
         });
         tvFolderStatus = findViewById(R.id.tv_folder_status);
         inputPairingPort = findViewById(R.id.input_pairing_port);
@@ -328,12 +336,8 @@ public class MainActivity extends AppCompatActivity {
                                 .apply();
                     }
                     tvFolderStatus.setText("Vault folder selected: " + treeUri.getLastPathSegment());
-                    if (consent != null && consent.guardianConfirmedAdult()) {
-                        tvConsentStatus.setText("Consent active for " + consent.guardianLabel());
-                        consentForm.showSaved(consent.guardianLabel());
-                    } else {
-                        tvConsentStatus.setText("Folder ready. Save Step 1 parent consent.");
-                    }
+                    consentForm.onFolderRead(consent != null && consent.guardianConfirmedAdult()
+                            ? consent.guardianLabel() : null);
                     appendLog("Loaded SAF vault target.");
                 });
             } catch (RuntimeException exc) {
@@ -342,7 +346,7 @@ public class MainActivity extends AppCompatActivity {
                         return;
                     }
                     tvFolderStatus.setText("Folder error: " + exc.getMessage());
-                    tvConsentStatus.setText("Saved consent can't be read. Choose the Step 2 folder again.");
+                    consentForm.onFolderReadFailed();
                     appendLog("Folder error: " + exc.getMessage());
                 });
             }
@@ -362,8 +366,7 @@ public class MainActivity extends AppCompatActivity {
             try {
                 VaultEngine.ConsentRecord record = engine.recordConsent(adult, localOnly, label);
                 runOnUiThread(() -> {
-                    tvConsentStatus.setText("Consent saved for " + record.guardianLabel());
-                    consentForm.markSaved();
+                    consentForm.onSaved(record.guardianLabel());
                     appendLog("Consent recorded (policy v" + record.policyVersion() + ").");
                 });
             } catch (RuntimeException exc) {

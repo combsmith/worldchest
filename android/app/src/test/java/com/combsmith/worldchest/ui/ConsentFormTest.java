@@ -10,37 +10,50 @@ public class ConsentFormTest {
 
     private static final class FakeFields implements ConsentForm.Fields {
         private String shown = "typed/false";
+        private String status = "";
 
         @Override
         public void show(String guardianLabel, boolean confirmed) {
             shown = guardianLabel + "/" + confirmed;
         }
+
+        @Override
+        public void showStatus(String text) {
+            status = text;
+        }
     }
 
     @Test
     public void savedConsentFillsTheForm() {
-        form.showSaved("Parent");
+        form.onFolderChanging();
+        form.onFolderRead("Parent");
         assertEquals("Parent/true", fields.shown);
+        assertEquals("Consent active for Parent", fields.status);
     }
 
     @Test
-    public void choosingAnotherFolderClearsTheOldFoldersAnswers() {
-        form.showSaved("Parent");
+    public void aFolderWithoutConsentClearsTheOldFoldersAnswers() {
+        form.onFolderRead("Parent");
         form.onFolderChanging();
+        form.onFolderRead(null);
         assertEquals("/false", fields.shown);
+        assertEquals("Folder ready. Save Step 1 parent consent.", fields.status);
     }
 
     @Test
-    public void aFolderWhoseConsentCannotBeReadLeavesTheFormEmpty() {
-        form.markSaved();
+    public void aFailedReadLeavesNoOldAnswersAndSaysSo() {
+        form.onSaved("Parent");
+        assertEquals("Consent saved for Parent", fields.status);
         form.onFolderChanging();
-        // The read then fails, so nothing else touches the form.
+        form.onFolderReadFailed();
         assertEquals("/false", fields.shown);
+        assertEquals("Saved consent can't be read. Choose the Step 2 folder again.", fields.status);
     }
 
     @Test
     public void answersTypedBeforeChoosingAFolderAreKept() {
         form.onFolderChanging();
+        form.onFolderRead(null);
         assertEquals("typed/false", fields.shown);
     }
 }
