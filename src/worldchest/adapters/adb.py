@@ -13,7 +13,7 @@ import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from io import BytesIO
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Protocol
 
 from worldchest.domain.filter import (
@@ -52,6 +52,11 @@ _VERSION_NAME_RE = re.compile(r"versionName=([0-9]+(?:\.[0-9]+){0,4})")
 _ALLOW_BACKUP_RE = re.compile(r"\bALLOW_BACKUP\b")
 _DATA_EXTRACTION_RULES_RE = re.compile(r"\bdataExtractionRules\s*=\s*([^\s,\]]+)")
 _STAGED_MARKER_PREFIX = "WORLDCHEST_STAGED="
+_ROLLED_BACK_MARKER_PREFIX = "WORLDCHEST_ROLLED_BACK="
+_NESTED = "nested"
+_IGNORE_HANGUP = "trap '' HUP PIPE; "
+_RESTORE_GROUP_OPEN = " && { ( "
+_ROLLBACK_GROUP_OPEN = " ) || { "
 _CONNECT_FAILURE_MARKERS = (
     "failed to connect",
     "cannot connect",
@@ -447,6 +452,28 @@ class FakeAdbRunner:
         return AdbCommandResult(0, output.encode("utf-8"), b"")
 
     def _handle_shell_pipeline(self, device: FakeAdbDevice, command: str) -> AdbCommandResult:
+        head, has_group, rest = command.partition(_RESTORE_GROUP_OPEN)
+        if head.startswith(_IGNORE_HANGUP):
+            head = head[head.index("if [ -e ") :]
+        staged = self._run_steps(device, head)
+        if not has_group or staged.returncode != 0:
+            return staged
+        body, _, rollback = rest.partition(_ROLLBACK_GROUP_OPEN)
+        restored = self._run_steps(device, body)
+        stdout = staged.stdout + restored.stdout
+        if restored.returncode != 0:
+            stdout += self._exec_rollback(device, rollback)
+        return AdbCommandResult(restored.returncode, stdout, restored.stderr)
+
+    def _exec_rollback(self, device: FakeAdbDevice, rollback: str) -> bytes:
+        tokens = shlex.split(rollback)
+        # The second move is the one that puts the staged library back.
+        staged_path = [tokens[i + 1] for i, word in enumerate(tokens) if word == "mv"][1]
+        device.files.clear()
+        device.files.update(device.staged_games_dirs.pop(staged_path, {}))
+        return f"{_ROLLED_BACK_MARKER_PREFIX}1\n".encode()
+
+    def _run_steps(self, device: FakeAdbDevice, command: str) -> AdbCommandResult:
         stdout_parts: list[bytes] = []
         for raw_step in command.split(" && "):
             step = raw_step.strip()
@@ -594,11 +621,30 @@ def _parse_world_listing(stdout: bytes) -> list[str]:
     return [cleaned for line in text.splitlines() if (cleaned := line.rstrip("\r\n"))]
 
 
-def _parse_staged_marker(stdout: bytes) -> bool:
-    for line in stdout.decode("utf-8", errors="replace").splitlines():
-        if line.strip() == f"{_STAGED_MARKER_PREFIX}1":
-            return True
-    return False
+def _has_marker_line(stdout: bytes, marker: str) -> bool:
+    lines = stdout.decode("utf-8", errors="replace").splitlines()
+    return any(line.strip() == marker for line in lines)
+
+
+def _nested_library_path(staged_path: str) -> str:
+    """Where mv puts the staged library if games already exists at that moment."""
+    return f"{REMOTE_GAMES_DIR}/{PurePosixPath(staged_path).name}"
+
+
+def _describe_failed_restore(stdout: bytes, staged_path: str) -> str:
+    """Say where the previous worlds are after the restore script failed."""
+    if _has_marker_line(stdout, f"{_ROLLED_BACK_MARKER_PREFIX}1"):
+        return "the previous worlds were put back"
+    if _has_marker_line(stdout, f"{_ROLLED_BACK_MARKER_PREFIX}{_NESTED}"):
+        return f"the previous worlds are in {_nested_library_path(staged_path)}"
+    if _has_marker_line(stdout, f"{_STAGED_MARKER_PREFIX}1") and _has_marker_line(
+        stdout, f"{_ROLLED_BACK_MARKER_PREFIX}0"
+    ):
+        return f"the previous worlds are in {staged_path}"
+    return (
+        "the state of the library could not be confirmed; before trying again, "
+        f"look for the previous worlds in {staged_path}"
+    )
 
 
 def _verify_clean_tar_eof(raw: bytes, offset: int) -> None:
@@ -685,9 +731,28 @@ def _build_restore_tar_gz(files: Mapping[str, bytes]) -> tuple[bytes, set[str]]:
     return buf.getvalue(), world_ids
 
 
+def _build_rollback_step(*, staged_path: str, failed_path: str) -> str:
+    """Set the partial copy aside (never delete it) and move the previous library back."""
+    q_games = shlex.quote(REMOTE_GAMES_DIR)
+    q_staged = shlex.quote(staged_path)
+    q_failed = shlex.quote(failed_path)
+    # If Minecraft recreates games after the check, mv nests the library inside it and succeeds.
+    # The library is then moved out again; if even that fails, the marker says it is nested.
+    q_nested = shlex.quote(_nested_library_path(staged_path))
+    return (
+        f"if {{ [ ! -e {q_games} ] || mv {q_games} {q_failed}; }}"
+        f" && {{ [ ! -e {q_staged} ] || {{ [ ! -e {q_games} ] && mv {q_staged} {q_games}"
+        f" && {{ [ ! -e {q_nested} ] || {{ mv {q_nested} {q_staged}; false; }}; }}; }}; }};"
+        f" then echo {_ROLLED_BACK_MARKER_PREFIX}1;"
+        f" elif [ -e {q_nested} ]; then echo {_ROLLED_BACK_MARKER_PREFIX}{_NESTED};"
+        f" else echo {_ROLLED_BACK_MARKER_PREFIX}0; fi"
+    )
+
+
 def _build_stage_script(
     *,
     staged_path: str,
+    failed_path: str,
     remote_tar: str,
     expected_world_ids: set[str],
     preserve_unselected: bool,
@@ -720,15 +785,21 @@ def _build_stage_script(
     verify_step = (
         f' && for wid in {quoted_expected}; do [ -f {q_worlds}/"$wid"/level.dat ] || exit 1; done'
     )
+    rollback_step = _build_rollback_step(staged_path=staged_path, failed_path=failed_path)
+    # Losing the ADB connection must not stop the script between staging and rollback, so
+    # HUP/PIPE are ignored and a failed marker write ("|| :") cannot skip the restore group.
+    # The EXIT trap removes the pushed archive even when the connection is gone by then.
     return (
+        f"{_IGNORE_HANGUP}trap {shlex.quote(f'rm -f {q_tar}')} EXIT; "
         f'if [ -e {q_staged} ]; then echo "Staged backup already exists" >&2; exit 1; fi'
         f" && if [ -d {q_games} ]; then mv {q_games} {q_staged} || exit 1;"
-        f" echo {_STAGED_MARKER_PREFIX}1; else echo {_STAGED_MARKER_PREFIX}0; fi"
-        f" && mkdir -p {q_worlds}"
+        f" echo {_STAGED_MARKER_PREFIX}1 || :; else echo {_STAGED_MARKER_PREFIX}0 || :; fi"
+        f"{_RESTORE_GROUP_OPEN}mkdir -p {q_worlds}"
         f" && tar -xzf {q_tar} -C {q_com_mojang}"
         f"{preserve_step}"
         f"{verify_step}"
         f" && chmod -R g+rwX {q_games}"
+        f"{_ROLLBACK_GROUP_OPEN}{rollback_step}; exit 1; }}; }}"
     )
 
 
@@ -1042,6 +1113,23 @@ class AdbDeviceAdapter:
                 f"(previous games staged at {staged_path})"
             )
 
+    def _was_library_staged(self, valid_serial: str, stdout: bytes, staged_path: str) -> bool:
+        """Read the staging marker, asking the device when that output line was lost."""
+        staged_marker = f"{_STAGED_MARKER_PREFIX}1"
+        not_staged_marker = f"{_STAGED_MARKER_PREFIX}0"
+        if not _has_marker_line(stdout, staged_marker) and not _has_marker_line(
+            stdout, not_staged_marker
+        ):
+            query = (
+                f"if [ -d {shlex.quote(staged_path)} ]; then echo {staged_marker};"
+                f" else echo {not_staged_marker}; fi"
+            )
+            stdout = self._run_checked(
+                ["-s", valid_serial, "shell", query],
+                context=f"Looking for the previous worlds at {staged_path} on {valid_serial}",
+            ).stdout
+        return _has_marker_line(stdout, staged_marker)
+
     def restore_worlds_android15_safe(
         self,
         serial: str,
@@ -1058,6 +1146,7 @@ class AdbDeviceAdapter:
         remote_tar = f"{_REMOTE_TMP_DIR}/worldchest-restore-{valid_tag}.tar.gz"
         q_tar = shlex.quote(remote_tar)
         staged_path = f"{REMOTE_FILES_DIR}/games_pre_worldchest_{valid_tag}"
+        failed_path = f"{REMOTE_FILES_DIR}/games_failed_worldchest_{valid_tag}"
 
         fd, local_tmp_name = tempfile.mkstemp(prefix="worldchest-restore-", suffix=".tar.gz")
         local_tmp = Path(local_tmp_name)
@@ -1081,15 +1170,27 @@ class AdbDeviceAdapter:
             )
             stage_script = _build_stage_script(
                 staged_path=staged_path,
+                failed_path=failed_path,
                 remote_tar=remote_tar,
                 expected_world_ids=expected_world_ids,
                 preserve_unselected=preserve_unselected,
             )
-            stage_res = self._run_checked(
-                ["-s", valid_serial, "shell", stage_script],
-                context=f"Staging and restoring worlds on {valid_serial} (backup at {staged_path})",
-            )
-            actual_staged = staged_path if _parse_staged_marker(stage_res.stdout) else None
+            try:
+                stage_res = self._runner.run(["-s", valid_serial, "shell", stage_script])
+            except DeviceAccessError as exc:
+                raise DeviceAccessError(
+                    f"Restoring worlds on {valid_serial} was interrupted: {exc}. The state of "
+                    "the library could not be confirmed; before trying again, look for the "
+                    f"previous worlds in {staged_path} or {REMOTE_GAMES_DIR}"
+                ) from exc
+            if stage_res.returncode != 0:
+                stderr = stage_res.stderr.decode("utf-8", errors="replace").strip()
+                raise DeviceAccessError(
+                    f"Restoring worlds on {valid_serial} failed (exit {stage_res.returncode}): "
+                    f"{_describe_failed_restore(stage_res.stdout, staged_path)}. {stderr}".rstrip()
+                )
+            was_staged = self._was_library_staged(valid_serial, stage_res.stdout, staged_path)
+            actual_staged = staged_path if was_staged else None
             self._verify_remote_restored_worlds(
                 valid_serial,
                 expected_world_ids=expected_world_ids,
