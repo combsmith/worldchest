@@ -19,10 +19,13 @@ import java.util.Locale;
 
 /** Shows worlds the way Minecraft lists them: picture, name, and when they were last played. */
 final class WorldPreviewAdapter extends ArrayAdapter<WorldPreview> {
-    private static final int TARGET_WIDTH_PX = 320;
+    private static final int TARGET_SIZE_PX = 320;
+
+    private final List<String> details;
 
     WorldPreviewAdapter(Context context, List<WorldPreview> worlds) {
         super(context, R.layout.item_world, worlds);
+        details = WorldPreview.distinctDetails(worlds, ZoneId.systemDefault(), Locale.getDefault());
     }
 
     @Override
@@ -35,8 +38,7 @@ final class WorldPreviewAdapter extends ArrayAdapter<WorldPreview> {
             return row;
         }
         ((TextView) row.findViewById(R.id.world_name)).setText(world.name());
-        ((TextView) row.findViewById(R.id.world_details))
-                .setText(world.details(ZoneId.systemDefault(), Locale.getDefault()));
+        ((TextView) row.findViewById(R.id.world_details)).setText(details.get(position));
         ((ImageView) row.findViewById(R.id.world_icon)).setImageBitmap(decode(world.icon()));
         return row;
     }
@@ -49,12 +51,17 @@ final class WorldPreviewAdapter extends ArrayAdapter<WorldPreview> {
         BitmapFactory.Options options = new BitmapFactory.Options();
         options.inJustDecodeBounds = true;
         BitmapFactory.decodeByteArray(icon, 0, icon.length, options);
+        options.inJustDecodeBounds = false;
+        options.inSampleSize = sampleSize(options.outWidth, options.outHeight);
+        return BitmapFactory.decodeByteArray(icon, 0, icon.length, options);
+    }
+
+    /** Goes by the longer side, so a small file can't unpack into a huge picture. */
+    static int sampleSize(int width, int height) {
         int sample = 1;
-        while (options.outWidth / (sample * 2) >= TARGET_WIDTH_PX) {
+        while (Math.max(width, height) / (sample * 2) >= TARGET_SIZE_PX) {
             sample *= 2;
         }
-        options.inJustDecodeBounds = false;
-        options.inSampleSize = sample;
-        return BitmapFactory.decodeByteArray(icon, 0, icon.length, options);
+        return sample;
     }
 }

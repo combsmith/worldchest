@@ -1,61 +1,19 @@
 package com.combsmith.worldchest.domain;
 
-import java.io.File;
-import java.io.IOException;
-import java.nio.file.Files;
+import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.TreeMap;
 
 /** What a parent sees for one world: its name, its picture from Minecraft, and when it was played. */
 public record WorldPreview(String worldId, String name, Long lastPlayedEpoch, long sizeBytes, byte[] icon) {
     public static final String ICON_FILE = "world_icon.jpeg";
     public static final int MAX_ICON_BYTES = 4 * 1024 * 1024;
-
-    /** Reads the worlds in a staged com.mojang copy, ordered by world ID. */
-    public static List<WorldPreview> fromStagedFiles(File root, List<String> relativePaths) {
-        Map<String, Map<String, File>> byWorld = new TreeMap<>();
-        for (String raw : relativePaths) {
-            String path = WorldFileFilter.canonicalizeWorldPrefix(WorldFileFilter.validateSafeRelativePath(raw));
-            String[] parts = path.split("/", 3);
-            if (parts.length == 3 && "minecraftWorlds".equals(parts[0])) {
-                byWorld.computeIfAbsent(parts[1], id -> new TreeMap<>()).put(parts[2], new File(root, raw));
-            }
-        }
-        List<WorldPreview> worlds = new ArrayList<>();
-        for (Map.Entry<String, Map<String, File>> entry : byWorld.entrySet()) {
-            if (entry.getValue().containsKey("level.dat")) {
-                worlds.add(read(entry.getKey(), entry.getValue()));
-            }
-        }
-        return worlds;
-    }
-
-    private static WorldPreview read(String worldId, Map<String, File> files) {
-        Map<String, byte[]> metaFiles = new TreeMap<>();
-        byte[] icon = null;
-        long total = 0L;
-        try {
-            for (Map.Entry<String, File> file : files.entrySet()) {
-                long size = file.getValue().length();
-                total += size;
-                if ("level.dat".equals(file.getKey()) || "levelname.txt".equals(file.getKey())) {
-                    metaFiles.put(file.getKey(), Files.readAllBytes(file.getValue().toPath()));
-                } else if (ICON_FILE.equals(file.getKey()) && size <= MAX_ICON_BYTES) {
-                    icon = Files.readAllBytes(file.getValue().toPath());
-                }
-            }
-        } catch (IOException exc) {
-            throw new WorldChestException("Failed reading world " + worldId, exc);
-        }
-        WorldMetadata metadata = BedrockNbtParser.extractWorldMetadata(worldId, metaFiles);
-        return new WorldPreview(worldId, metadata.levelName(), metadata.lastPlayedEpoch(), total, icon);
-    }
 
     /** One line that helps tell worlds with the same name apart. */
     public String details(ZoneId zone, Locale locale) {
@@ -65,8 +23,28 @@ public record WorldPreview(String worldId, String name, Long lastPlayedEpoch, lo
         if (lastPlayedEpoch == null || lastPlayedEpoch <= 0L) {
             return size;
         }
-        String day = DateTimeFormatter.ofPattern("MMM d, yyyy", locale)
-                .withZone(zone).format(Instant.ofEpochSecond(lastPlayedEpoch));
-        return "Last played " + day + " · " + size;
+        try {
+            String day = DateTimeFormatter.ofPattern("MMM d, yyyy", locale)
+                    .withZone(zone).format(Instant.ofEpochSecond(lastPlayedEpoch));
+            return "Last played " + day + " · " + size;
+        } catch (DateTimeException exc) {
+            // A damaged level.dat can hold a date Java can't represent.
+            return size;
+        }
+    }
+
+    /** Each world's details, plus its ID when another world would otherwise look the same. */
+    public static List<String> distinctDetails(List<WorldPreview> worlds, ZoneId zone, Locale locale) {
+        Map<List<String>, Integer> looks = new HashMap<>();
+        for (WorldPreview world : worlds) {
+            looks.merge(List.of(world.name(), world.details(zone, locale)), 1, Integer::sum);
+        }
+        List<String> result = new ArrayList<>();
+        for (WorldPreview world : worlds) {
+            String details = world.details(zone, locale);
+            boolean ambiguous = looks.get(List.of(world.name(), details)) > 1;
+            result.add(ambiguous ? details + " · " + world.worldId() : details);
+        }
+        return result;
     }
 }
