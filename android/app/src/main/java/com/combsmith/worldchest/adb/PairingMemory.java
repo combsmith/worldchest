@@ -10,6 +10,8 @@ public final class PairingMemory {
     private static final String KEY_CONNECT_NEXT = "connect_next";
 
     private final SharedPreferences prefs;
+    // Held here because SharedPreferences keeps only a weak reference to its listeners.
+    private SharedPreferences.OnSharedPreferenceChangeListener listener;
 
     public PairingMemory(Context context) {
         prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
@@ -26,6 +28,20 @@ public final class PairingMemory {
     /** Paired from the notification: the app should connect once the parent comes back to it. */
     void markPairedOutsideApp() {
         prefs.edit().putBoolean(KEY_PAIRED, true).putBoolean(KEY_CONNECT_NEXT, true).apply();
+    }
+
+    /** Runs the callback on the main thread whenever pairing finishes, until {@link #stopWatching()}. */
+    public void watch(Runnable onChange) {
+        stopWatching();
+        listener = (changed, key) -> onChange.run();
+        prefs.registerOnSharedPreferenceChangeListener(listener);
+    }
+
+    public void stopWatching() {
+        if (listener != null) {
+            prefs.unregisterOnSharedPreferenceChangeListener(listener);
+            listener = null;
+        }
     }
 
     /** True once after pairing from the notification. */

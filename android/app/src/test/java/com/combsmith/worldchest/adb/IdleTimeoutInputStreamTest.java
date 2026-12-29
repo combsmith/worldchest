@@ -10,6 +10,7 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.Assert.assertEquals;
@@ -128,13 +129,17 @@ public class IdleTimeoutInputStreamTest {
     @Test(timeout = 10_000)
     public void timeoutIsReportedEvenWhileTheWatchdogIsStillClosing() throws Exception {
         StallingStream remote = new StallingStream("");
+        CountDownLatch readFinished = new CountDownLatch(1);
+        CountDownLatch closeFinished = new CountDownLatch(1);
         // Releases the reader first and only returns from close() later, as a real socket may.
         Closeable slowToClose = () -> {
             remote.close();
             try {
-                Thread.sleep(300L);
+                readFinished.await();
             } catch (InterruptedException exc) {
                 throw new IOException(exc);
+            } finally {
+                closeFinished.countDown();
             }
         };
         try {
@@ -142,6 +147,10 @@ public class IdleTimeoutInputStreamTest {
             fail("Expected a stalled read to time out");
         } catch (DeviceAccessException expected) {
             assertTrue(expected.getMessage().contains("stopped responding"));
+        } finally {
+            readFinished.countDown();
+            // The watchdog thread is shared, so free it for the other tests.
+            closeFinished.await();
         }
     }
 

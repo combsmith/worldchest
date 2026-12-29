@@ -32,6 +32,17 @@ public class PairingPanelTest {
     }
 
     @Test
+    public void theConnectPortReturnsWhenAPairedPhoneCannotConnect() {
+        PairingPanel panel = new PairingPanel(true);
+        assertFalse(panel.connectPortVisible());
+        panel.onConnectFailed();
+        assertTrue(panel.connectPortVisible());
+        assertFalse(panel.fieldsVisible());
+        panel.onConnected();
+        assertFalse(panel.connectPortVisible());
+    }
+
+    @Test
     public void aFailedConnectionSaysWhatToCheck() {
         assertTrue(new PairingPanel(true).connectFailed("timed out").contains("Wireless debugging is on"));
         assertTrue(new PairingPanel(true).connectFailed("timed out").contains("timed out"));

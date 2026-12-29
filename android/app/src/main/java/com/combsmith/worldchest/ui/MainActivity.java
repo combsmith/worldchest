@@ -80,7 +80,7 @@ public class MainActivity extends AppCompatActivity {
     private CheckBox checkboxAdult18;
     private CheckBox checkboxLocalCustody;
     private TextView tvConsentStatus;
-    private boolean consentFormShowsSaved;
+    private ConsentForm consentForm;
     private TextView tvFolderStatus;
     private EditText inputPairingPort;
     private EditText inputPairingCode;
@@ -148,6 +148,11 @@ public class MainActivity extends AppCompatActivity {
         checkboxAdult18 = findViewById(R.id.checkbox_adult_18);
         checkboxLocalCustody = findViewById(R.id.checkbox_local_custody);
         tvConsentStatus = findViewById(R.id.tv_consent_status);
+        consentForm = new ConsentForm((label, confirmed) -> {
+            inputGuardianLabel.setText(label);
+            checkboxAdult18.setChecked(confirmed);
+            checkboxLocalCustody.setChecked(confirmed);
+        });
         tvFolderStatus = findViewById(R.id.tv_folder_status);
         inputPairingPort = findViewById(R.id.input_pairing_port);
         inputPairingCode = findViewById(R.id.input_pairing_code);
@@ -209,6 +214,23 @@ public class MainActivity extends AppCompatActivity {
         if (engine != null) {
             executor.execute(() -> engine.storage().invalidateCache());
         }
+        connectAfterNotificationPairing();
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        // In split screen, pairing can finish while this screen stays open.
+        pairingMemory.watch(() -> runOnUiThread(this::connectAfterNotificationPairing));
+    }
+
+    @Override
+    protected void onStop() {
+        pairingMemory.stopWatching();
+        super.onStop();
+    }
+
+    private void connectAfterNotificationPairing() {
         if (pairingMemory.takeConnectNext()) {
             markPaired();
             tvAdbStatus.setText("Paired. Connecting…");
@@ -224,7 +246,14 @@ public class MainActivity extends AppCompatActivity {
         showPairingPanel();
     }
 
+    private void showConnectFailed(String reason) {
+        pairingPanel.onConnectFailed();
+        showPairingPanel();
+        tvAdbStatus.setText(pairingPanel.connectFailed(reason));
+    }
+
     private void showPairingPanel() {
+        inputConnectPort.setVisibility(pairingPanel.connectPortVisible() ? View.VISIBLE : View.GONE);
         groupPairing.setVisibility(pairingPanel.fieldsVisible() ? View.VISIBLE : View.GONE);
         btnPairingOptions.setVisibility(pairingPanel.toggleVisible() ? View.VISIBLE : View.GONE);
     }
@@ -265,6 +294,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void initVaultFromUri(Uri treeUri, boolean persist) {
+        consentForm.onFolderChanging();
         final int generation;
         synchronized (vaultLock) {
             generation = vaultGeneration.incrementAndGet();
@@ -300,18 +330,8 @@ public class MainActivity extends AppCompatActivity {
                     tvFolderStatus.setText("Vault folder selected: " + treeUri.getLastPathSegment());
                     if (consent != null && consent.guardianConfirmedAdult()) {
                         tvConsentStatus.setText("Consent active for " + consent.guardianLabel());
-                        inputGuardianLabel.setText(consent.guardianLabel());
-                        checkboxAdult18.setChecked(true);
-                        checkboxLocalCustody.setChecked(true);
-                        consentFormShowsSaved = true;
+                        consentForm.showSaved(consent.guardianLabel());
                     } else {
-                        // Consent belongs to one folder, so never carry another folder's answers over.
-                        if (consentFormShowsSaved) {
-                            inputGuardianLabel.setText("");
-                            checkboxAdult18.setChecked(false);
-                            checkboxLocalCustody.setChecked(false);
-                            consentFormShowsSaved = false;
-                        }
                         tvConsentStatus.setText("Folder ready. Save Step 1 parent consent.");
                     }
                     appendLog("Loaded SAF vault target.");
@@ -343,7 +363,7 @@ public class MainActivity extends AppCompatActivity {
                 VaultEngine.ConsentRecord record = engine.recordConsent(adult, localOnly, label);
                 runOnUiThread(() -> {
                     tvConsentStatus.setText("Consent saved for " + record.guardianLabel());
-                    consentFormShowsSaved = true;
+                    consentForm.markSaved();
                     appendLog("Consent recorded (policy v" + record.policyVersion() + ").");
                 });
             } catch (RuntimeException exc) {
@@ -413,7 +433,8 @@ public class MainActivity extends AppCompatActivity {
                     .setMessage(R.string.notifications_off_message)
                     .setPositiveButton(R.string.notifications_off_open, (dialog, which) -> startActivity(
                             new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                                    .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())))
+                                    .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)))
                     .setNegativeButton(R.string.notifications_off_continue,
                             (dialog, which) -> continueAnyway.run()));
         }
@@ -447,13 +468,13 @@ public class MainActivity extends AppCompatActivity {
                 runOnUiThread(this::markPaired);
                 boolean connected = manager.connectLoopback(connectPort);
                 if (!connected) {
-                    runOnUiThread(() -> tvAdbStatus.setText("Paired, but connect failed. Enter Connect Port."));
+                    runOnUiThread(() -> showConnectFailed("no answer"));
                     return;
                 }
                 showDoctorResult(manager.diagnose());
             } catch (RuntimeException exc) {
                 runOnUiThread(() -> {
-                    tvAdbStatus.setText("ADB error: " + exc.getMessage());
+                    showConnectFailed(exc.getMessage());
                     appendLog("ADB pair error: " + exc.getMessage());
                 });
             }
@@ -468,13 +489,13 @@ public class MainActivity extends AppCompatActivity {
                 WorldChestAdbManager manager = WorldChestAdbManager.getInstance(this);
                 boolean connected = manager.connectLoopback(connectPort);
                 if (!connected) {
-                    runOnUiThread(() -> tvAdbStatus.setText(pairingPanel.connectFailed("no answer")));
+                    runOnUiThread(() -> showConnectFailed("no answer"));
                     return;
                 }
                 showDoctorResult(manager.diagnose());
             } catch (RuntimeException exc) {
                 runOnUiThread(() -> {
-                    tvAdbStatus.setText(pairingPanel.connectFailed(exc.getMessage()));
+                    showConnectFailed(exc.getMessage());
                     appendLog("ADB connect error: " + exc.getMessage());
                 });
             }
@@ -490,6 +511,7 @@ public class MainActivity extends AppCompatActivity {
                 + ", Android " + doc.androidRelease()
                 + (doc.warnings().isEmpty() ? "" : "\n" + String.join(" ", doc.warnings()));
         runOnUiThread(() -> {
+            pairingPanel.onConnected();
             markPaired();
             tvAdbStatus.setText(summary);
             appendLog(summary);

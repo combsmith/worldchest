@@ -61,14 +61,19 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager {
     private static final long COMMAND_TIMEOUT_MS = 60_000L;
     // Archive building and restore run silently on the device, so large libraries need longer.
     private static final long ARCHIVE_TIMEOUT_MS = 30L * 60_000L;
-    private static final long PAIRING_DISCOVERY_SECONDS = 8L;
-    private static final long PAIRING_TIMEOUT_SECONDS = 15L;
+    // A notification reply may have to finish within 10 seconds, so both waits together stay below that.
+    private static final long PAIRING_DISCOVERY_SECONDS = 4L;
+    private static final long PAIRING_TIMEOUT_SECONDS = 4L;
     private static final int STOP_POLL_ATTEMPTS = 20;
     private static final long STOP_POLL_INTERVAL_MS = 250L;
     private static final BouncyCastleProvider BC_PROVIDER = new BouncyCastleProvider();
 
     private static volatile WorldChestAdbManager instance;
 
+    private static final String RESTART_HINT = "force stop WorldChest and reopen it";
+
+    private final Object pairingLock = new Object();
+    private Thread pairingThread;
     private final Context appContext;
     private final PrivateKey privateKey;
     private final Certificate certificate;
@@ -184,12 +189,19 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager {
         FutureTask<Boolean> task = new FutureTask<>(() -> pairLoopback(port, code));
         Thread thread = new Thread(task, "worldchest-adb-pairing");
         thread.setDaemon(true);
-        thread.start();
+        synchronized (pairingLock) {
+            // A stuck attempt can't be interrupted, so never start another behind it.
+            if (pairingThread != null && pairingThread.isAlive()) {
+                throw new DeviceAccessException("the last attempt is still waiting; " + RESTART_HINT);
+            }
+            pairingThread = thread;
+            thread.start();
+        }
         try {
             return task.get(PAIRING_TIMEOUT_SECONDS, TimeUnit.SECONDS);
         } catch (TimeoutException exc) {
             throw new DeviceAccessException(
-                    "no answer from the phone; if this repeats, force stop WorldChest and reopen it", exc);
+                    "no answer from the phone; if this repeats, " + RESTART_HINT, exc);
         } catch (ExecutionException exc) {
             throw new DeviceAccessException(exc.getCause().getMessage(), exc.getCause());
         } catch (InterruptedException exc) {
