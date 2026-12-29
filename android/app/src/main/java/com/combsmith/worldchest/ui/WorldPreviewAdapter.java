@@ -36,7 +36,8 @@ final class WorldPreviewAdapter extends ArrayAdapter<WorldPreview> {
         }
         ((TextView) row.findViewById(R.id.world_name)).setText(world.name());
         ((TextView) row.findViewById(R.id.world_details))
-                .setText(world.details(ZoneId.systemDefault(), Locale.getDefault()));
+                .setText(world.details(ZoneId.systemDefault(), Locale.getDefault())
+                        + "\n" + world.worldId());
         ((ImageView) row.findViewById(R.id.world_icon)).setImageBitmap(decode(world.icon()));
         return row;
     }
