@@ -14,6 +14,8 @@ import java.util.Map;
 public record WorldPreview(String worldId, String name, Long lastPlayedEpoch, long sizeBytes, byte[] icon) {
     public static final String ICON_FILE = "world_icon.jpeg";
     public static final int MAX_ICON_BYTES = 4 * 1024 * 1024;
+    /** Across all worlds in one list, so a large library cannot exhaust the heap; later worlds show no picture. */
+    public static final long MAX_TOTAL_ICON_BYTES = 16L * 1024L * 1024L;
 
     /** One line that helps tell worlds with the same name apart. */
     public String details(ZoneId zone, Locale locale) {

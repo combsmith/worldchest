@@ -56,4 +56,24 @@ public class StagedWorldPreviewsTest {
                 "minecraftWorlds/abc=/level.dat", "minecraftWorlds/abc=/world_icon.jpeg"));
         assertNull(worlds.get(0).icon());
     }
+
+    @Test
+    public void picturesStopOnceTheTotalMemoryBudgetIsSpent() throws Exception {
+        int each = WorldPreview.MAX_ICON_BYTES;
+        int fit = (int) (WorldPreview.MAX_TOTAL_ICON_BYTES / each);
+        java.util.ArrayList<String> paths = new java.util.ArrayList<>();
+        for (int i = 0; i < fit + 1; i++) {
+            String id = String.format("w%02d", i);
+            write("minecraftWorlds/" + id + "/level.dat", new byte[0]);
+            write("minecraftWorlds/" + id + "/world_icon.jpeg", new byte[each]);
+            paths.add("minecraftWorlds/" + id + "/level.dat");
+            paths.add("minecraftWorlds/" + id + "/world_icon.jpeg");
+        }
+        List<WorldPreview> worlds = StagedWorldPreviews.read(folder.getRoot(), paths);
+        assertEquals(fit + 1, worlds.size());
+        for (int i = 0; i < fit; i++) {
+            assertEquals(each, worlds.get(i).icon().length);
+        }
+        assertNull(worlds.get(fit).icon());
+    }
 }

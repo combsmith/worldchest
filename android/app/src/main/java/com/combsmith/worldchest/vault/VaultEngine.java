@@ -855,9 +855,18 @@ public final class VaultEngine {
             }
         }
         List<WorldPreview> previews = new ArrayList<>();
+        long retained = 0L;
         for (WorldMetadata world : manifest.worlds()) {
+            SnapshotFileEntry iconEntry = icons.get(world.worldId());
+            byte[] icon = null;
+            if (iconEntry != null && retained + iconEntry.sizeBytes() <= WorldPreview.MAX_TOTAL_ICON_BYTES) {
+                icon = readIcon(iconEntry);
+                if (icon != null) {
+                    retained += icon.length;
+                }
+            }
             previews.add(new WorldPreview(world.worldId(), world.levelName(), world.lastPlayedEpoch(),
-                    world.totalBytes(), readIcon(icons.get(world.worldId()))));
+                    world.totalBytes(), icon));
         }
         return previews;
     }

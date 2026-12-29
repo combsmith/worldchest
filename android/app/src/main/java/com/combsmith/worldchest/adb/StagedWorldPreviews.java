@@ -30,15 +30,16 @@ public final class StagedWorldPreviews {
             }
         }
         List<WorldPreview> worlds = new ArrayList<>();
+        long[] iconBudget = {WorldPreview.MAX_TOTAL_ICON_BYTES};
         for (Map.Entry<String, Map<String, File>> entry : byWorld.entrySet()) {
             if (entry.getValue().containsKey("level.dat")) {
-                worlds.add(read(entry.getKey(), entry.getValue()));
+                worlds.add(read(entry.getKey(), entry.getValue(), iconBudget));
             }
         }
         return worlds;
     }
 
-    private static WorldPreview read(String worldId, Map<String, File> files) {
+    private static WorldPreview read(String worldId, Map<String, File> files, long[] iconBudget) {
         Map<String, byte[]> metaFiles = new TreeMap<>();
         byte[] icon = null;
         long total = 0L;
@@ -48,8 +49,10 @@ public final class StagedWorldPreviews {
                 total += size;
                 if ("level.dat".equals(file.getKey()) || "levelname.txt".equals(file.getKey())) {
                     metaFiles.put(file.getKey(), Files.readAllBytes(file.getValue().toPath()));
-                } else if (WorldPreview.ICON_FILE.equals(file.getKey()) && size <= WorldPreview.MAX_ICON_BYTES) {
+                } else if (WorldPreview.ICON_FILE.equals(file.getKey()) && size <= WorldPreview.MAX_ICON_BYTES
+                        && size <= iconBudget[0]) {
                     icon = Files.readAllBytes(file.getValue().toPath());
+                    iconBudget[0] -= icon.length;
                 }
             }
         } catch (IOException exc) {
