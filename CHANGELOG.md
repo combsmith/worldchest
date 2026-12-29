@@ -11,6 +11,16 @@ Site: https://worldchest.combsmith.com/
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- **Direct route to Wireless debugging:** the setup button opens the Wireless debugging page itself. If Developer options are off, it explains how to turn them on for that phone and opens About phone. It also posts the pairing notification, and explains when notifications are turned off.
+- **Simpler Android pairing:** the 6-digit code is enough, because the pairing port is found automatically. A failed attempt now says why and can be retried from the same notification. After pairing, the app connects by itself and hides the pairing fields behind **Pairing options**.
+
+### Fixed
+- **Saved consent stays visible:** reopening the Android app shows the saved parent consent in Step 1 instead of an empty form.
+- **Stalled ADB reads:** a timeout is always reported as one, even while the stream is still closing.
+
 ## [0.3.0] - 2026-12-27
 
 On-device Android companion app (`android/`, pure Java 17 + Groovy Gradle `9.9.4`,
@@ -34,12 +44,10 @@ custody (`CL-13`).
 - **Consistent Android backups:** Back Up Worlds asks the parent to Save & Quit, closes Minecraft, waits for its process to exit, and discards the copy if the game was reopened meanwhile.
 - **No silent restore fallback:** unreadable snapshot manifests are named, and restoring an older readable backup needs explicit confirmation. Java `listSnapshots()` now fails on unreadable manifests, matching Python.
 - **Restore asks first and rolls back:** Restore Latest Snapshot always asks before replacing worlds. If a restore fails, the original library is moved back and the partial copy is set aside.
-- **Direct route to Wireless debugging:** the setup button opens the Wireless debugging page itself. If Developer options are off, it explains how to turn them on for that phone and opens About phone. It also posts the pairing notification, and explains when notifications are turned off.
-- **Simpler Android pairing:** the 6-digit code is enough, because the pairing port is found automatically. A failed attempt now says why and can be retried from the same notification. After pairing, the app connects by itself and hides the pairing fields behind **Pairing options**.
-- **Saved consent stays visible:** reopening the Android app shows the saved parent consent in Step 1 instead of an empty form.
+- **Desktop restore to Android rolls back too (#77):** if extracting or the device-side checks fail, the script tries to move the previous library back and keeps the partial copy as `games_failed_worldchest_<tag>`; if the move back fails, the error names where the previous worlds are. The final world-listing check runs after the script and does not roll back. The script finishes and removes its archive even when the ADB connection drops.
 - **Withdrawn consent stays withdrawn:** recovering `vault.json` from a `.next`/`.bak` journal clears consent, so the parent must consent again.
 - **`.mcworld` export selection:** the parent picks the snapshot and world (`FR-22`) instead of always exporting the first world of the newest snapshot.
-- **Bounded ADB reads:** `IdleTimeoutInputStream` closes a stalled `AdbStream`, so a truncated transfer fails instead of waiting forever. A timeout is always reported as one, even while the stream is still closing.
+- **Bounded ADB reads:** `IdleTimeoutInputStream` closes a stalled `AdbStream`, so a truncated transfer fails instead of waiting forever.
 - **SAF name check:** `SafDocumentNameGuard` now reports when a provider-renamed duplicate could not be removed.
 - **Framed `AdbStream` Reads (`libadb-android:3.1.1` `mPendingClose` deadlock):** Added `WC_TAR_LEN:<bytes>` length-prefixed tar pull (`AdbScripts.buildFramedPullTarCommand` / `readFramedTarBytes`) and marker-terminated reads for `runShell` and `pushBytes` so `WorldChestAdbManager` never calls `read()` past EOF on multi-packet streams.
 
