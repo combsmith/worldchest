@@ -17,4 +17,17 @@
     <string name="restore_confirm_message">WorldChest will close Minecraft and replace its worlds with the newest readable backup, from %1$s. Worlds made since that backup will not appear in the game. The current worlds are kept in a separate folder on this device.</string>
     <string name="restore_confirm">Replace worlds</string>
     <string name="restore_fallback_confirm">Restore older backup</string>
+    <string name="developer_options_off_title">Turn on Developer options first</string>
+    <string name="developer_options_off_message">Android hides Wireless debugging until Developer options are on.\n\n1. Open Settings &gt; %1$s.\n2. Tap Build number seven times and enter the screen lock if asked.\n3. Come back here and tap Open Wireless Debugging again.</string>
+    <string name="developer_options_off_open">Open About phone</string>
+    <string name="pairing_notification_hint">To enter the pairing code, swipe down from the top left and reply to the WorldChest notification.</string>
+    <string name="pairing_options">Pairing options</string>
+    <string name="pairing_notification_text">In Wireless debugging, tap Pair device with pairing code. Leave it open, then enter its 6-digit code here.</string>
+    <string name="pairing_notification_progress">Pairing… keep the Pair with device screen open.</string>
+    <string name="pairing_notification_reply">Enter code</string>
+    <string name="pairing_notification_reply_hint">6-digit code</string>
+    <string name="notifications_off_title">Notifications are off</string>
+    <string name="notifications_off_message">WorldChest takes the pairing code through a notification, because the code disappears when you leave the Wireless debugging page. Turn on notifications for WorldChest, including Wireless Debugging Pairing, then try again. Or continue without it, and use split screen to type the code into WorldChest.</string>
+    <string name="notifications_off_continue">Continue without</string>
+    <string name="notifications_off_open">Open notification settings</string>
 </resources>

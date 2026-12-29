@@ -9,6 +9,7 @@ import java.io.InputStream;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Bounds how long each read may wait by closing the owning ADB stream when the deadline passes.
@@ -61,20 +62,27 @@ final class IdleTimeoutInputStream extends FilterInputStream {
     @Override
     public int read(byte[] buf, int off, int len) throws IOException {
         long timeoutMillis = nextTimeoutMillis;
+        // Whoever sets this first decides the outcome. Future.cancel() cannot: it still succeeds
+        // while the watchdog is inside close(), which would hide the timeout.
+        AtomicBoolean settled = new AtomicBoolean();
         ScheduledFuture<?> deadline = WATCHDOG.schedule(() -> {
-            owner.close();
+            if (settled.compareAndSet(false, true)) {
+                owner.close();
+            }
             return null;
         }, timeoutMillis, TimeUnit.MILLISECONDS);
         int n;
         try {
             n = in.read(buf, off, len);
         } catch (IOException exc) {
-            if (!deadline.cancel(false)) {
+            if (!settled.compareAndSet(false, true)) {
                 throw stalled(timeoutMillis, exc);
             }
             throw exc;
+        } finally {
+            deadline.cancel(false);
         }
-        if (!deadline.cancel(false)) {
+        if (!settled.compareAndSet(false, true)) {
             throw stalled(timeoutMillis, null);
         }
         nextTimeoutMillis = idleMillis;

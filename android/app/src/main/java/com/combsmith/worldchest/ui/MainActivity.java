@@ -10,10 +10,12 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.view.View;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
@@ -24,6 +26,8 @@ import androidx.core.content.FileProvider;
 
 import com.combsmith.worldchest.R;
 import com.combsmith.worldchest.adb.AdbScripts;
+import com.combsmith.worldchest.adb.PairingAttempt;
+import com.combsmith.worldchest.adb.PairingMemory;
 import com.combsmith.worldchest.adb.PairingNotificationHelper;
 import com.combsmith.worldchest.adb.TemporaryWorldCopies;
 import com.combsmith.worldchest.adb.WorldChestAdbManager;
@@ -76,11 +80,16 @@ public class MainActivity extends AppCompatActivity {
     private CheckBox checkboxAdult18;
     private CheckBox checkboxLocalCustody;
     private TextView tvConsentStatus;
+    private ConsentForm consentForm;
     private TextView tvFolderStatus;
     private EditText inputPairingPort;
     private EditText inputPairingCode;
     private EditText inputConnectPort;
     private TextView tvAdbStatus;
+    private View groupPairing;
+    private Button btnPairingOptions;
+    private PairingMemory pairingMemory;
+    private PairingPanel pairingPanel;
     private TextView tvOperationLog;
 
     private final AtomicInteger vaultGeneration = new AtomicInteger();
@@ -111,19 +120,25 @@ public class MainActivity extends AppCompatActivity {
                 initVaultFromUri(uri, true);
             });
 
+    private static final String STATE_PENDING_PAIRING_ACTION = "pending_pairing_action";
+    private final PairingSetupFlow pairingSetup = new PairingSetupFlow(new PairingScreens());
     private final ActivityResultLauncher<String> notificationPermissionLauncher =
-            registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {
-                if (granted) {
-                    PairingNotificationHelper.postPairingNotification(this);
-                    appendLog("Posted inline pairing notification.");
-                } else {
-                    appendLog("Notification permission denied; use the in-app pairing port and code boxes below.");
-                }
-            });
+            registerForActivityResult(new ActivityResultContracts.RequestPermission(),
+                    granted -> pairingSetup.onNotificationPermissionResult());
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putInt(STATE_PENDING_PAIRING_ACTION, pairingSetup.pendingAction());
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (savedInstanceState != null) {
+            pairingSetup.restorePendingAction(
+                    savedInstanceState.getInt(STATE_PENDING_PAIRING_ACTION, PairingSetupFlow.NOTHING_PENDING));
+        }
         setContentView(R.layout.activity_main);
 
         TextView tvBanner = findViewById(R.id.tv_brand_banner);
@@ -133,12 +148,31 @@ public class MainActivity extends AppCompatActivity {
         checkboxAdult18 = findViewById(R.id.checkbox_adult_18);
         checkboxLocalCustody = findViewById(R.id.checkbox_local_custody);
         tvConsentStatus = findViewById(R.id.tv_consent_status);
+        consentForm = new ConsentForm(new ConsentForm.Fields() {
+            @Override
+            public void show(String guardianLabel, boolean confirmed) {
+                inputGuardianLabel.setText(guardianLabel);
+                checkboxAdult18.setChecked(confirmed);
+                checkboxLocalCustody.setChecked(confirmed);
+            }
+
+            @Override
+            public void showStatus(String status) {
+                tvConsentStatus.setText(status);
+            }
+        });
         tvFolderStatus = findViewById(R.id.tv_folder_status);
         inputPairingPort = findViewById(R.id.input_pairing_port);
         inputPairingCode = findViewById(R.id.input_pairing_code);
         inputConnectPort = findViewById(R.id.input_connect_port);
         tvAdbStatus = findViewById(R.id.tv_adb_status);
         tvOperationLog = findViewById(R.id.tv_operation_log);
+        groupPairing = findViewById(R.id.group_pairing);
+        btnPairingOptions = findViewById(R.id.btn_pairing_options);
+        pairingMemory = new PairingMemory(this);
+        pairingPanel = new PairingPanel(pairingMemory.isPaired());
+        tvAdbStatus.setText(pairingPanel.idleStatus());
+        showPairingPanel();
 
         Button btnSaveConsent = findViewById(R.id.btn_save_consent);
         Button btnChooseFolder = findViewById(R.id.btn_choose_folder);
@@ -155,16 +189,14 @@ public class MainActivity extends AppCompatActivity {
 
         btnSaveConsent.setOnClickListener(v -> handleSaveConsent());
         btnChooseFolder.setOnClickListener(v -> folderPickerLauncher.launch(null));
-        btnOpenWireless.setOnClickListener(v -> {
-            try {
-                startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
-            } catch (ActivityNotFoundException exc) {
-                appendLog("Developer Options screen unavailable; open Settings > Developer options manually.");
-            }
-        });
-        btnPostPairingNotif.setOnClickListener(v -> handlePostPairingNotification());
+        btnOpenWireless.setOnClickListener(v -> pairingSetup.openWirelessDebugging());
+        btnPostPairingNotif.setOnClickListener(v -> pairingSetup.postNotificationOnly());
         btnPairAndConnect.setOnClickListener(v -> handlePairAndDoctor());
         btnConnectDoctor.setOnClickListener(v -> handleConnectAndDoctor());
+        btnPairingOptions.setOnClickListener(v -> {
+            pairingPanel.toggleFields();
+            showPairingPanel();
+        });
         btnScanWorlds.setOnClickListener(v -> handleScanWorlds());
         btnBackupWorlds.setOnClickListener(v -> handleBackupWorlds());
         btnVerifyVault.setOnClickListener(v -> handleVerifyVault());
@@ -190,6 +222,52 @@ public class MainActivity extends AppCompatActivity {
         if (engine != null) {
             executor.execute(() -> engine.storage().invalidateCache());
         }
+        connectAfterNotificationPairing();
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        // In split screen, pairing can finish while this screen stays open.
+        pairingMemory.watch(() -> runOnUiThread(this::connectAfterNotificationPairing));
+    }
+
+    @Override
+    protected void onStop() {
+        pairingMemory.stopWatching();
+        super.onStop();
+    }
+
+    private void connectAfterNotificationPairing() {
+        boolean connectNext = pairingMemory.takeConnectNext();
+        if (connectNext || (pairingMemory.isPaired() && !pairingPanel.isPaired())) {
+            markPaired();
+            tvAdbStatus.setText(pairingPanel.idleStatus());
+        }
+        if (connectNext) {
+            tvAdbStatus.setText("Paired. Connecting…");
+            handleConnectAndDoctor();
+        }
+    }
+
+    private void markPaired() {
+        pairingMemory.markPaired();
+        pairingPanel.onPaired();
+        inputPairingPort.setText("");
+        inputPairingCode.setText("");
+        showPairingPanel();
+    }
+
+    private void showConnectFailed(String reason) {
+        pairingPanel.onConnectFailed();
+        showPairingPanel();
+        tvAdbStatus.setText(pairingPanel.connectFailed(reason));
+    }
+
+    private void showPairingPanel() {
+        inputConnectPort.setVisibility(pairingPanel.connectPortVisible() ? View.VISIBLE : View.GONE);
+        groupPairing.setVisibility(pairingPanel.fieldsVisible() ? View.VISIBLE : View.GONE);
+        btnPairingOptions.setVisibility(pairingPanel.toggleVisible() ? View.VISIBLE : View.GONE);
     }
 
     private static String newTimestampTag() {
@@ -228,6 +306,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void initVaultFromUri(Uri treeUri, boolean persist) {
+        consentForm.onFolderChanging();
         final int generation;
         synchronized (vaultLock) {
             generation = vaultGeneration.incrementAndGet();
@@ -261,11 +340,8 @@ public class MainActivity extends AppCompatActivity {
                                 .apply();
                     }
                     tvFolderStatus.setText("Vault folder selected: " + treeUri.getLastPathSegment());
-                    if (consent != null && consent.guardianConfirmedAdult()) {
-                        tvConsentStatus.setText("Consent active for " + consent.guardianLabel());
-                    } else {
-                        tvConsentStatus.setText("Folder ready. Save Step 1 parent consent.");
-                    }
+                    consentForm.onFolderRead(consent != null && consent.guardianConfirmedAdult()
+                            ? consent.guardianLabel() : null);
                     appendLog("Loaded SAF vault target.");
                 });
             } catch (RuntimeException exc) {
@@ -274,6 +350,7 @@ public class MainActivity extends AppCompatActivity {
                         return;
                     }
                     tvFolderStatus.setText("Folder error: " + exc.getMessage());
+                    consentForm.onFolderReadFailed();
                     appendLog("Folder error: " + exc.getMessage());
                 });
             }
@@ -289,31 +366,103 @@ public class MainActivity extends AppCompatActivity {
         boolean adult = checkboxAdult18.isChecked();
         boolean localOnly = checkboxLocalCustody.isChecked();
         String label = inputGuardianLabel.getText().toString();
+        final int generation = vaultGeneration.get();
         executor.execute(() -> {
             try {
                 VaultEngine.ConsentRecord record = engine.recordConsent(adult, localOnly, label);
                 runOnUiThread(() -> {
-                    tvConsentStatus.setText("Consent saved for " + record.guardianLabel());
+                    if (generation != vaultGeneration.get()) {
+                        return;
+                    }
+                    consentForm.onSaved(record.guardianLabel());
                     appendLog("Consent recorded (policy v" + record.policyVersion() + ").");
                 });
             } catch (RuntimeException exc) {
                 runOnUiThread(() -> {
-                    tvConsentStatus.setText(exc.getMessage());
+                    if (generation == vaultGeneration.get()) {
+                        tvConsentStatus.setText(exc.getMessage());
+                    }
                     appendLog("Consent error: " + exc.getMessage());
                 });
             }
         });
     }
 
-    private void handlePostPairingNotification() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-                && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED) {
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS);
-            return;
+    /** Shows the steps {@link PairingSetupFlow} decides on. */
+    private final class PairingScreens implements PairingSetupFlow.Host {
+        @Override
+        public boolean developerOptionsEnabled() {
+            return WirelessDebuggingShortcut.developerOptionsEnabled(MainActivity.this);
         }
-        PairingNotificationHelper.postPairingNotification(this);
-        appendLog("Posted inline pairing notification.");
+
+        @Override
+        public boolean needsNotificationPermission() {
+            return Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                    && ContextCompat.checkSelfPermission(
+                            MainActivity.this, Manifest.permission.POST_NOTIFICATIONS)
+                    != PackageManager.PERMISSION_GRANTED;
+        }
+
+        @Override
+        public boolean canShowNotification() {
+            return PairingNotificationHelper.canShow(MainActivity.this);
+        }
+
+        @Override
+        public void explainDeveloperOptions() {
+            boolean tablet = getResources().getConfiguration().smallestScreenWidthDp >= 600;
+            String path = WirelessDebuggingShortcut.buildNumberPath(Build.MANUFACTURER, tablet);
+            showDialog(new AlertDialog.Builder(MainActivity.this)
+                    .setTitle(R.string.developer_options_off_title)
+                    .setMessage(getString(R.string.developer_options_off_message, path))
+                    .setPositiveButton(R.string.developer_options_off_open, (dialog, which) -> {
+                        if (!WirelessDebuggingShortcut.openAboutPhone(MainActivity.this)) {
+                            appendLog("Open Settings > " + path + " manually.");
+                        }
+                    })
+                    .setNegativeButton(android.R.string.cancel, null));
+        }
+
+        @Override
+        public void requestNotificationPermission() {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS);
+            }
+        }
+
+        @Override
+        public void postNotification() {
+            PairingNotificationHelper.postPairingNotification(MainActivity.this);
+            appendLog("Posted inline pairing notification.");
+            Toast.makeText(MainActivity.this, R.string.pairing_notification_hint, Toast.LENGTH_LONG)
+                    .show();
+        }
+
+        @Override
+        public void explainNotificationsOff(Runnable continueAnyway) {
+            appendLog("Notifications are off for WorldChest, so the pairing notification can't be shown.");
+            showDialog(new AlertDialog.Builder(MainActivity.this)
+                    .setTitle(R.string.notifications_off_title)
+                    .setMessage(R.string.notifications_off_message)
+                    .setPositiveButton(R.string.notifications_off_open, (dialog, which) -> startActivity(
+                            new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                    .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)))
+                    .setNegativeButton(R.string.notifications_off_continue,
+                            (dialog, which) -> continueAnyway.run()));
+        }
+
+        @Override
+        public void openWirelessDebugging() {
+            switch (WirelessDebuggingShortcut.open(MainActivity.this)) {
+                case WIRELESS_DEBUGGING ->
+                        appendLog("Turn on Wireless debugging, then tap Pair device with pairing code.");
+                case DEVELOPER_OPTIONS ->
+                        appendLog("Find Wireless debugging in the Debugging section, below USB debugging.");
+                case NOTHING ->
+                        appendLog("Open Settings > Developer options > Wireless debugging manually.");
+            }
+        }
     }
 
     private void handlePairAndDoctor() {
@@ -322,23 +471,23 @@ public class MainActivity extends AppCompatActivity {
         String connectText = inputConnectPort.getText().toString().trim();
         executor.execute(() -> {
             try {
-                int pairingPort = Integer.parseInt(portText);
                 Integer connectPort = connectText.isEmpty() ? null : Integer.parseInt(connectText);
                 WorldChestAdbManager manager = WorldChestAdbManager.getInstance(this);
-                boolean paired = manager.pairLoopback(pairingPort, codeText);
-                if (!paired) {
-                    runOnUiThread(() -> tvAdbStatus.setText("Pairing returned false. Check port and code."));
+                PairingAttempt.Result pairing = manager.pairFromReply(portText + " " + codeText);
+                if (!pairing.paired()) {
+                    runOnUiThread(() -> tvAdbStatus.setText(pairing.message()));
                     return;
                 }
+                runOnUiThread(this::markPaired);
                 boolean connected = manager.connectLoopback(connectPort);
                 if (!connected) {
-                    runOnUiThread(() -> tvAdbStatus.setText("Paired, but connect failed. Enter Connect Port."));
+                    runOnUiThread(() -> showConnectFailed("no answer"));
                     return;
                 }
                 showDoctorResult(manager.diagnose());
             } catch (RuntimeException exc) {
                 runOnUiThread(() -> {
-                    tvAdbStatus.setText("ADB error: " + exc.getMessage());
+                    showConnectFailed(exc.getMessage());
                     appendLog("ADB pair error: " + exc.getMessage());
                 });
             }
@@ -353,13 +502,13 @@ public class MainActivity extends AppCompatActivity {
                 WorldChestAdbManager manager = WorldChestAdbManager.getInstance(this);
                 boolean connected = manager.connectLoopback(connectPort);
                 if (!connected) {
-                    runOnUiThread(() -> tvAdbStatus.setText("Connect failed. Pair first or check Connect Port."));
+                    runOnUiThread(() -> showConnectFailed("no answer"));
                     return;
                 }
                 showDoctorResult(manager.diagnose());
             } catch (RuntimeException exc) {
                 runOnUiThread(() -> {
-                    tvAdbStatus.setText("ADB error: " + exc.getMessage());
+                    showConnectFailed(exc.getMessage());
                     appendLog("ADB connect error: " + exc.getMessage());
                 });
             }
@@ -375,6 +524,8 @@ public class MainActivity extends AppCompatActivity {
                 + ", Android " + doc.androidRelease()
                 + (doc.warnings().isEmpty() ? "" : "\n" + String.join(" ", doc.warnings()));
         runOnUiThread(() -> {
+            pairingPanel.onConnected();
+            markPaired();
             tvAdbStatus.setText(summary);
             appendLog(summary);
         });

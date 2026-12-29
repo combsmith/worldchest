@@ -37,35 +37,71 @@ public final class PairingNotificationHelper {
         }
     }
 
-    public static void postPairingNotification(Context context) {
+    /** False when the app's notifications, or this one kind, are turned off in Settings. */
+    public static boolean canShow(Context context) {
         ensureChannel(context);
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (manager == null || !manager.areNotificationsEnabled()) {
+            return false;
+        }
+        NotificationChannel channel = manager.getNotificationChannel(CHANNEL_ID);
+        return channel != null && channel.getImportance() != NotificationManager.IMPORTANCE_NONE;
+    }
+
+    /** Asks for the pairing code. */
+    public static void postPairingNotification(Context context) {
+        post(context, context.getString(R.string.pairing_notification_text), true);
+    }
+
+    static void postProgress(Context context) {
+        post(context, context.getString(R.string.pairing_notification_progress), false);
+    }
+
+    /** A failure keeps the reply button, so the parent can try again from the same place. */
+    static void postResult(Context context, PairingAttempt.Result result) {
+        post(context, result.message(), !result.paired());
+    }
+
+    private static void post(Context context, String text, boolean canReply) {
+        ensureChannel(context);
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (manager == null) {
+            return;
+        }
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+                .setContentTitle("WorldChest Wireless Pairing")
+                .setContentText(text)
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(text))
+                .setSubText(BrandCompliance.OFFICIAL_DISCLAIMER)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(!canReply);
+        Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+        if (launch != null) {
+            builder.setContentIntent(
+                    PendingIntent.getActivity(context, 0, launch, PendingIntent.FLAG_IMMUTABLE));
+        }
+        if (canReply) {
+            builder.addAction(replyAction(context));
+        }
+        manager.notify(NOTIFICATION_ID, builder.build());
+    }
+
+    private static NotificationCompat.Action replyAction(Context context) {
         Intent intent = new Intent(context, PairingNotificationReceiver.class);
         intent.setAction(ACTION_SUBMIT_PAIRING);
         int flags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             flags |= PendingIntent.FLAG_MUTABLE;
         }
-        PendingIntent pendingIntent = PendingIntent.getBroadcast(context, 0, intent, flags);
         RemoteInput remoteInput = new RemoteInput.Builder(KEY_PAIRING_INPUT)
-                .setLabel("port code (example: 37123 482910)")
+                .setLabel(context.getString(R.string.pairing_notification_reply_hint))
                 .build();
-        NotificationCompat.Action action = new NotificationCompat.Action.Builder(
+        return new NotificationCompat.Action.Builder(
                 android.R.drawable.ic_menu_send,
-                "Pair Device",
-                pendingIntent)
+                context.getString(R.string.pairing_notification_reply),
+                PendingIntent.getBroadcast(context, 0, intent, flags))
                 .addRemoteInput(remoteInput)
                 .build();
-        NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-                .setContentTitle("WorldChest Wireless Pairing")
-                .setContentText("Enter pairing port and 6-digit code separated by a space.")
-                .setSubText(BrandCompliance.OFFICIAL_DISCLAIMER)
-                .setPriority(NotificationCompat.PRIORITY_HIGH)
-                .setAutoCancel(true)
-                .addAction(action);
-        NotificationManager manager = context.getSystemService(NotificationManager.class);
-        if (manager != null) {
-            manager.notify(NOTIFICATION_ID, builder.build());
-        }
     }
 }

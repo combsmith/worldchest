@@ -99,27 +99,40 @@
             android:id="@+id/btn_open_wireless_settings"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Open Developer Options" />
+            android:text="Open Wireless Debugging" />
 
-        <Button
-            android:id="@+id/btn_post_pairing_notification"
+        <LinearLayout
+            android:id="@+id/group_pairing"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Post Pairing Notification" />
+            android:orientation="vertical">
 
-        <EditText
-            android:id="@+id/input_pairing_port"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:hint="Pairing port (from Wireless debugging)"
-            android:inputType="number" />
+            <Button
+                android:id="@+id/btn_post_pairing_notification"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Post Pairing Notification" />
 
-        <EditText
-            android:id="@+id/input_pairing_code"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:hint="6-digit pairing code"
-            android:inputType="number" />
+            <EditText
+                android:id="@+id/input_pairing_port"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:hint="Pairing port (optional, auto-detected if blank)"
+                android:inputType="number" />
+
+            <EditText
+                android:id="@+id/input_pairing_code"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:hint="6-digit pairing code"
+                android:inputType="number" />
+
+            <Button
+                android:id="@+id/btn_pair_and_connect"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Pair &amp; Run Doctor" />
+        </LinearLayout>
 
         <EditText
             android:id="@+id/input_connect_port"
@@ -129,16 +142,17 @@
             android:inputType="number" />
 
         <Button
-            android:id="@+id/btn_pair_and_connect"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Pair &amp; Run Doctor" />
-
-        <Button
             android:id="@+id/btn_connect_doctor"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:text="Connect &amp; Run Doctor" />
+
+        <Button
+            android:id="@+id/btn_pairing_options"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/pairing_options"
+            android:visibility="gone" />
 
         <TextView
             android:id="@+id/tv_adb_status"

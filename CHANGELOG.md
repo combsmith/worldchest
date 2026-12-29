@@ -11,6 +11,16 @@ Site: https://worldchest.combsmith.com/
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- **Direct route to Wireless debugging:** the setup button opens the Wireless debugging page itself. If Developer options are off, it explains how to turn them on for that phone and opens About phone. It also posts the pairing notification, and explains when notifications are turned off.
+- **Simpler Android pairing:** the 6-digit code is enough, because the pairing port is found automatically. A failed attempt now says why and can be retried from the same notification. After pairing, the app connects by itself and hides the pairing fields behind **Pairing options**.
+
+### Fixed
+- **Saved consent stays visible:** reopening the Android app shows the saved parent consent in Step 1 instead of an empty form.
+- **Stalled ADB reads:** a timeout is always reported as one, even while the stream is still closing.
+
 ## [0.3.0] - 2026-12-27
 
 On-device Android companion app (`android/`, pure Java 17 + Groovy Gradle `9.9.4`,
