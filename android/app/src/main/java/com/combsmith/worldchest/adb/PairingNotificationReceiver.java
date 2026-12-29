@@ -28,7 +28,11 @@ public final class PairingNotificationReceiver extends BroadcastReceiver {
         exec.execute(() -> {
             try {
                 PairingNotificationHelper.postProgress(context);
-                PairingNotificationHelper.postResult(context, pair(context, reply));
+                PairingAttempt.Result result = pair(context, reply);
+                if (result.paired()) {
+                    new PairingMemory(context).markPairedOutsideApp();
+                }
+                PairingNotificationHelper.postResult(context, result);
             } finally {
                 pendingResult.finish();
                 exec.shutdown();

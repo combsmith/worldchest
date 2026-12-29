@@ -10,6 +10,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.view.View;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
@@ -26,6 +27,7 @@ import androidx.core.content.FileProvider;
 import com.combsmith.worldchest.R;
 import com.combsmith.worldchest.adb.AdbScripts;
 import com.combsmith.worldchest.adb.PairingAttempt;
+import com.combsmith.worldchest.adb.PairingMemory;
 import com.combsmith.worldchest.adb.PairingNotificationHelper;
 import com.combsmith.worldchest.adb.TemporaryWorldCopies;
 import com.combsmith.worldchest.adb.WorldChestAdbManager;
@@ -84,6 +86,10 @@ public class MainActivity extends AppCompatActivity {
     private EditText inputPairingCode;
     private EditText inputConnectPort;
     private TextView tvAdbStatus;
+    private View groupPairing;
+    private Button btnPairingOptions;
+    private PairingMemory pairingMemory;
+    private PairingPanel pairingPanel;
     private TextView tvOperationLog;
 
     private final AtomicInteger vaultGeneration = new AtomicInteger();
@@ -148,6 +154,12 @@ public class MainActivity extends AppCompatActivity {
         inputConnectPort = findViewById(R.id.input_connect_port);
         tvAdbStatus = findViewById(R.id.tv_adb_status);
         tvOperationLog = findViewById(R.id.tv_operation_log);
+        groupPairing = findViewById(R.id.group_pairing);
+        btnPairingOptions = findViewById(R.id.btn_pairing_options);
+        pairingMemory = new PairingMemory(this);
+        pairingPanel = new PairingPanel(pairingMemory.isPaired());
+        tvAdbStatus.setText(pairingPanel.idleStatus());
+        showPairingPanel();
 
         Button btnSaveConsent = findViewById(R.id.btn_save_consent);
         Button btnChooseFolder = findViewById(R.id.btn_choose_folder);
@@ -168,6 +180,10 @@ public class MainActivity extends AppCompatActivity {
         btnPostPairingNotif.setOnClickListener(v -> pairingSetup.postNotificationOnly());
         btnPairAndConnect.setOnClickListener(v -> handlePairAndDoctor());
         btnConnectDoctor.setOnClickListener(v -> handleConnectAndDoctor());
+        btnPairingOptions.setOnClickListener(v -> {
+            pairingPanel.toggleFields();
+            showPairingPanel();
+        });
         btnScanWorlds.setOnClickListener(v -> handleScanWorlds());
         btnBackupWorlds.setOnClickListener(v -> handleBackupWorlds());
         btnVerifyVault.setOnClickListener(v -> handleVerifyVault());
@@ -193,6 +209,24 @@ public class MainActivity extends AppCompatActivity {
         if (engine != null) {
             executor.execute(() -> engine.storage().invalidateCache());
         }
+        if (pairingMemory.takeConnectNext()) {
+            markPaired();
+            tvAdbStatus.setText("Paired. Connecting…");
+            handleConnectAndDoctor();
+        }
+    }
+
+    private void markPaired() {
+        pairingMemory.markPaired();
+        pairingPanel.onPaired();
+        inputPairingPort.setText("");
+        inputPairingCode.setText("");
+        showPairingPanel();
+    }
+
+    private void showPairingPanel() {
+        groupPairing.setVisibility(pairingPanel.fieldsVisible() ? View.VISIBLE : View.GONE);
+        btnPairingOptions.setVisibility(pairingPanel.toggleVisible() ? View.VISIBLE : View.GONE);
     }
 
     private static String newTimestampTag() {
@@ -410,6 +444,7 @@ public class MainActivity extends AppCompatActivity {
                     runOnUiThread(() -> tvAdbStatus.setText(pairing.message()));
                     return;
                 }
+                runOnUiThread(this::markPaired);
                 boolean connected = manager.connectLoopback(connectPort);
                 if (!connected) {
                     runOnUiThread(() -> tvAdbStatus.setText("Paired, but connect failed. Enter Connect Port."));
@@ -433,13 +468,13 @@ public class MainActivity extends AppCompatActivity {
                 WorldChestAdbManager manager = WorldChestAdbManager.getInstance(this);
                 boolean connected = manager.connectLoopback(connectPort);
                 if (!connected) {
-                    runOnUiThread(() -> tvAdbStatus.setText("Connect failed. Pair first or check Connect Port."));
+                    runOnUiThread(() -> tvAdbStatus.setText(pairingPanel.connectFailed("no answer")));
                     return;
                 }
                 showDoctorResult(manager.diagnose());
             } catch (RuntimeException exc) {
                 runOnUiThread(() -> {
-                    tvAdbStatus.setText("ADB error: " + exc.getMessage());
+                    tvAdbStatus.setText(pairingPanel.connectFailed(exc.getMessage()));
                     appendLog("ADB connect error: " + exc.getMessage());
                 });
             }
@@ -455,6 +490,7 @@ public class MainActivity extends AppCompatActivity {
                 + ", Android " + doc.androidRelease()
                 + (doc.warnings().isEmpty() ? "" : "\n" + String.join(" ", doc.warnings()));
         runOnUiThread(() -> {
+            markPaired();
             tvAdbStatus.setText(summary);
             appendLog(summary);
         });

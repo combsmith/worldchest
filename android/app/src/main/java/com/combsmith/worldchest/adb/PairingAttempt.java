@@ -45,7 +45,7 @@ public final class PairingAttempt {
                         + "and the code, such as 37123 123456.");
             }
             if (phone.pair(target, code)) {
-                return new Result(true, "Paired! Return to WorldChest and tap Connect & Run Doctor.");
+                return new Result(true, "Paired! Tap here to return to WorldChest, which connects by itself.");
             }
             return new Result(false, "The phone refused that code. Check it and try again.");
         } catch (RuntimeException exc) {
