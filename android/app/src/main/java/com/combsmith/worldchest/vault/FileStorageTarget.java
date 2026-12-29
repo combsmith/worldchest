@@ -61,13 +61,7 @@ public final class FileStorageTarget implements StorageTarget {
             throw new WorldChestException("Refusing symlink inside vault: " + target);
         }
         try {
-            if (Files.size(target) > maxBytes) {
-                return null;
-            }
-            try (java.io.InputStream in = Files.newInputStream(target)) {
-                byte[] data = in.readNBytes((int) Math.min(maxBytes, Integer.MAX_VALUE - 8) + 1);
-                return data.length > maxBytes ? null : data;
-            }
+            return Files.size(target) > maxBytes ? null : Files.readAllBytes(target);
         } catch (IOException exc) {
             throw new WorldChestException("Failed to read vault file " + relativeVaultPath, exc);
         }
