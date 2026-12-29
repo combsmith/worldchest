@@ -10,6 +10,10 @@ final class PairingPanel {
         this.paired = paired;
     }
 
+    boolean isPaired() {
+        return paired;
+    }
+
     void onPaired() {
         paired = true;
         fieldsRequested = false;

@@ -43,10 +43,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.muntashirakon.adb.AbsAdbConnectionManager;
@@ -72,8 +69,10 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager {
 
     private static final String RESTART_HINT = "force stop WorldChest and reopen it";
 
-    private final Object pairingLock = new Object();
-    private Thread pairingThread;
+    private final SingleFlightTimeout pairingGuard = new SingleFlightTimeout(
+            "worldchest-adb-pairing",
+            "the last attempt is still waiting; " + RESTART_HINT,
+            "no answer from the phone; if this repeats, " + RESTART_HINT);
     private final Context appContext;
     private final PrivateKey privateKey;
     private final Certificate certificate;
@@ -186,28 +185,7 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager {
 
     /** The library's pairing socket has no timeout, so a silent port would otherwise hang forever. */
     private boolean pairWithinTimeout(int port, String code) {
-        FutureTask<Boolean> task = new FutureTask<>(() -> pairLoopback(port, code));
-        Thread thread = new Thread(task, "worldchest-adb-pairing");
-        thread.setDaemon(true);
-        synchronized (pairingLock) {
-            // A stuck attempt can't be interrupted, so never start another behind it.
-            if (pairingThread != null && pairingThread.isAlive()) {
-                throw new DeviceAccessException("the last attempt is still waiting; " + RESTART_HINT);
-            }
-            pairingThread = thread;
-            thread.start();
-        }
-        try {
-            return task.get(PAIRING_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-        } catch (TimeoutException exc) {
-            throw new DeviceAccessException(
-                    "no answer from the phone; if this repeats, " + RESTART_HINT, exc);
-        } catch (ExecutionException exc) {
-            throw new DeviceAccessException(exc.getCause().getMessage(), exc.getCause());
-        } catch (InterruptedException exc) {
-            Thread.currentThread().interrupt();
-            throw new DeviceAccessException("Pairing was interrupted", exc);
-        }
+        return pairingGuard.run(() -> pairLoopback(port, code), PAIRING_TIMEOUT_SECONDS, TimeUnit.SECONDS);
     }
 
     public boolean pairLoopback(int pairingPort, String pairingCode) {

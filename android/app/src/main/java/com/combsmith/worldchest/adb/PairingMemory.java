@@ -12,6 +12,8 @@ public final class PairingMemory {
     private final SharedPreferences prefs;
     // Held here because SharedPreferences keeps only a weak reference to its listeners.
     private SharedPreferences.OnSharedPreferenceChangeListener listener;
+    // Bumped on every watch and stop, so a callback already queued for an old registration is dropped.
+    private int watchGeneration;
 
     public PairingMemory(Context context) {
         prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
@@ -33,11 +35,17 @@ public final class PairingMemory {
     /** Runs the callback on the main thread whenever pairing finishes, until {@link #stopWatching()}. */
     public void watch(Runnable onChange) {
         stopWatching();
-        listener = (changed, key) -> onChange.run();
+        int generation = ++watchGeneration;
+        listener = (changed, key) -> {
+            if (generation == watchGeneration) {
+                onChange.run();
+            }
+        };
         prefs.registerOnSharedPreferenceChangeListener(listener);
     }
 
     public void stopWatching() {
+        watchGeneration++;
         if (listener != null) {
             prefs.unregisterOnSharedPreferenceChangeListener(listener);
             listener = null;

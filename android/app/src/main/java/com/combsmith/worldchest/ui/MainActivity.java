@@ -239,8 +239,12 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void connectAfterNotificationPairing() {
-        if (pairingMemory.takeConnectNext()) {
+        boolean connectNext = pairingMemory.takeConnectNext();
+        if (connectNext || (pairingMemory.isPaired() && !pairingPanel.isPaired())) {
             markPaired();
+            tvAdbStatus.setText(pairingPanel.idleStatus());
+        }
+        if (connectNext) {
             tvAdbStatus.setText("Paired. Connecting…");
             handleConnectAndDoctor();
         }
@@ -362,10 +366,14 @@ public class MainActivity extends AppCompatActivity {
         boolean adult = checkboxAdult18.isChecked();
         boolean localOnly = checkboxLocalCustody.isChecked();
         String label = inputGuardianLabel.getText().toString();
+        final int generation = vaultGeneration.get();
         executor.execute(() -> {
             try {
                 VaultEngine.ConsentRecord record = engine.recordConsent(adult, localOnly, label);
                 runOnUiThread(() -> {
+                    if (generation != vaultGeneration.get()) {
+                        return;
+                    }
                     consentForm.onSaved(record.guardianLabel());
                     appendLog("Consent recorded (policy v" + record.policyVersion() + ").");
                 });
