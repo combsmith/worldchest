@@ -379,7 +379,9 @@ public class MainActivity extends AppCompatActivity {
                 });
             } catch (RuntimeException exc) {
                 runOnUiThread(() -> {
-                    tvConsentStatus.setText(exc.getMessage());
+                    if (generation == vaultGeneration.get()) {
+                        tvConsentStatus.setText(exc.getMessage());
+                    }
                     appendLog("Consent error: " + exc.getMessage());
                 });
             }
