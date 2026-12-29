@@ -11,6 +11,7 @@ import com.combsmith.worldchest.domain.UnsafeArchiveException;
 import com.combsmith.worldchest.domain.WorldChestException;
 import com.combsmith.worldchest.domain.WorldFileFilter;
 import com.combsmith.worldchest.domain.WorldMetadata;
+import com.combsmith.worldchest.domain.WorldPreview;
 
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
@@ -838,6 +839,39 @@ public final class VaultEngine {
             }
         }
         return errors;
+    }
+
+    /** The backed-up worlds with their pictures, for choosing one. */
+    public List<WorldPreview> previewWorlds(SnapshotManifest manifest) {
+        requireConsent();
+        Map<String, SnapshotFileEntry> icons = new TreeMap<>();
+        for (SnapshotFileEntry entry : manifest.files()) {
+            String[] parts = WorldFileFilter.canonicalizeWorldPrefix(
+                    WorldFileFilter.validateSafeRelativePath(entry.relativePath())).split("/", 3);
+            if (parts.length == 3 && "minecraftWorlds".equals(parts[0])
+                    && WorldPreview.ICON_FILE.equals(parts[2])
+                    && entry.sizeBytes() <= WorldPreview.MAX_ICON_BYTES) {
+                icons.put(parts[1], entry);
+            }
+        }
+        List<WorldPreview> previews = new ArrayList<>();
+        for (WorldMetadata world : manifest.worlds()) {
+            previews.add(new WorldPreview(world.worldId(), world.levelName(), world.lastPlayedEpoch(),
+                    world.totalBytes(), readIcon(icons.get(world.worldId()))));
+        }
+        return previews;
+    }
+
+    /** A damaged picture must not stop the parent choosing a world; export and verify still report it. */
+    private byte[] readIcon(SnapshotFileEntry entry) {
+        if (entry == null) {
+            return null;
+        }
+        try {
+            return readVerifiedBlob(entry);
+        } catch (WorldChestException exc) {
+            return null;
+        }
     }
 
     public File exportWorldToMcworld(String snapshotId, String worldId, File outputFile) {
