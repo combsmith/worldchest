@@ -877,7 +877,22 @@ public final class VaultEngine {
             return null;
         }
         try {
-            return readVerifiedBlob(entry);
+            if (!SHA256_RE.matcher(entry.contentHash()).matches()) {
+                return null;
+            }
+            String blobPath = "blobs/" + entry.contentHash().substring(0, 2) + "/" + entry.contentHash();
+            if (!storage.exists(blobPath)) {
+                return null;
+            }
+            // Bound the read to the manifest size so an oversized blob is never buffered.
+            byte[] data = storage.readBytesBounded(blobPath, entry.sizeBytes());
+            if (data == null
+                    || data.length != entry.sizeBytes()
+                    || !digestHex("SHA-256", data).equals(entry.contentHash())
+                    || !Rfc1321Checksum.computeHex(data).equals(entry.md5Digest())) {
+                return null;
+            }
+            return data;
         } catch (WorldChestException exc) {
             return null;
         }

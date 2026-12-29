@@ -10,6 +10,15 @@ public interface StorageTarget {
 
     byte[] readBytes(String relativeVaultPath);
 
+    /**
+     * Reads at most maxBytes; returns null when the file is larger, without buffering the excess.
+     * Only for immutable content-addressed files.
+     */
+    default byte[] readBytesBounded(String relativeVaultPath, long maxBytes) {
+        byte[] data = readBytes(relativeVaultPath);
+        return data.length > maxBytes ? null : data;
+    }
+
     void writeImmutableBytes(String relativeVaultPath, byte[] data);
 
     void writeMutableBytes(String relativeVaultPath, byte[] data);

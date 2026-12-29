@@ -224,5 +224,17 @@ public class VaultEngineTest {
                 .findFirst().orElseThrow().contentHash();
         Files.write(new File(vaultDir, "blobs/" + sha.substring(0, 2) + "/" + sha).toPath(), new byte[]{0});
         assertNull(engine.previewWorlds(snapshot).get(0).icon());
+
+        Files.write(new File(vaultDir, "blobs/" + sha.substring(0, 2) + "/" + sha).toPath(),
+                new byte[64 * 1024]);
+        assertNull(engine.previewWorlds(snapshot).get(0).icon());
+    }
+
+    @Test
+    public void boundedReadRejectsBlobsLargerThanTheLimit() throws Exception {
+        FileStorageTarget storage = new FileStorageTarget(tmp.newFolder("bounded-vault"));
+        storage.writeImmutableBytes("blobs/ab/x", new byte[10]);
+        assertEquals(10, storage.readBytesBounded("blobs/ab/x", 10).length);
+        assertNull(storage.readBytesBounded("blobs/ab/x", 9));
     }
 }

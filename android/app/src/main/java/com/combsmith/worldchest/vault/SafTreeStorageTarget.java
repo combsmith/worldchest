@@ -181,6 +181,25 @@ public final class SafTreeStorageTarget implements StorageTarget {
         return ops.readDoc(ref);
     }
 
+    @Override
+    public synchronized byte[] readBytesBounded(String relativeVaultPath, long maxBytes) {
+        String safe = WorldFileFilter.validateSafeRelativePath(relativeVaultPath);
+        if (isMutablePath(safe)) {
+            byte[] data = readBytes(safe);
+            return data.length > maxBytes ? null : data;
+        }
+        String dirPath = parentDir(safe);
+        DocumentNodeOps.DocRef dirRef = resolveExistingDir(dirPath);
+        if (dirRef == null) {
+            throw new WorldChestException("Missing vault file: " + safe);
+        }
+        DocumentNodeOps.DocRef ref = listDirCached(dirPath, dirRef).get(leafName(safe));
+        if (ref == null) {
+            throw new WorldChestException("Missing vault file: " + safe);
+        }
+        return ops.readDocBounded(ref, maxBytes);
+    }
+
     private byte[] readRecoverable(
             String safePath,
             String dirPath,
