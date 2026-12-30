@@ -883,16 +883,15 @@ public class MainActivity extends AppCompatActivity {
      */
     private boolean settleLastRestore() {
         RestoreRecovery recovery = restoreRecovery();
-        RestoreRecovery.Result last;
+        // Only an unreadable note is offered for discarding. A device failure while inspecting
+        // leaves the note in place, so reconnecting can find out how the restore ended.
         try {
-            last = recovery.check();
+            restoreJournal.load();
         } catch (DeviceAccessException exc) {
-            if (restoreJournal.hasEntry()) {
-                offerDiscardDamagedNote(exc);
-                return false;
-            }
-            throw exc;
+            offerDiscardDamagedNote(exc);
+            return false;
         }
+        RestoreRecovery.Result last = recovery.check();
         switch (last.outcome()) {
             case NONE:
                 return true;
