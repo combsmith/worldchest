@@ -159,4 +159,14 @@ public class RestoreRecoveryTest {
         assertThrows(RuntimeException.class, () -> recovery.check());
         assertTrue(device.calls.isEmpty());
     }
+
+    @Test
+    public void entryKeepsTheBackupFolderItWasStartedFor() {
+        RestoreJournal.Entry withVault = new RestoreJournal.Entry(
+                "tag1", "snap-1", "SM-S901U", "1.26.71", List.of("w=2"), "content://vault/a");
+        journal.save(withVault);
+
+        assertEquals("content://vault/a", journal.load().vaultId());
+        assertEquals("", ENTRY.vaultId());
+    }
 }

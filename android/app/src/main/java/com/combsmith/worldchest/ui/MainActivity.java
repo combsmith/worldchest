@@ -83,6 +83,9 @@ public class MainActivity extends AppCompatActivity {
     private static final AtomicBoolean LEFTOVERS_PURGED = new AtomicBoolean();
     // One recovery dialog at a time, so repeated taps or reconnects don't stack copies.
     private static final AtomicBoolean RECOVERY_DIALOG_OPEN = new AtomicBoolean();
+    // The window is removed without a dismiss callback when its activity is destroyed, so
+    // onDestroy dismisses it to release the flag above.
+    private AlertDialog recoveryDialog;
 
     private EditText inputGuardianLabel;
     private CheckBox checkboxAdult18;
@@ -247,6 +250,15 @@ public class MainActivity extends AppCompatActivity {
         super.onStart();
         // In split screen, pairing can finish while this screen stays open.
         pairingMemory.watch(() -> runOnUiThread(this::connectAfterNotificationPairing));
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (recoveryDialog != null) {
+            recoveryDialog.dismiss();
+            recoveryDialog = null;
+        }
+        super.onDestroy();
     }
 
     @Override
@@ -789,7 +801,8 @@ public class MainActivity extends AppCompatActivity {
                 worldIds.add(w.worldId());
             }
             RestoreJournal.Entry entry = new RestoreJournal.Entry(newTimestampTag(), latest.snapshotId(),
-                    lastModel, liveVersion == null ? "" : liveVersion.toString(), worldIds);
+                    lastModel, liveVersion == null ? "" : liveVersion.toString(), worldIds,
+                    engine.storage().getDisplayLabel());
             restoreJournal.save(entry);
             started = true;
             String stagedPath = WorldChestAdbManager.getInstance(this)
@@ -861,7 +874,10 @@ public class MainActivity extends AppCompatActivity {
             RECOVERY_DIALOG_OPEN.set(false);
             return;
         }
-        builder.setOnDismissListener(dialog -> RECOVERY_DIALOG_OPEN.set(false)).show();
+        recoveryDialog = builder.setOnDismissListener(dialog -> {
+            recoveryDialog = null;
+            RECOVERY_DIALOG_OPEN.set(false);
+        }).show();
     }
 
     private RestoreRecovery restoreRecovery() {
@@ -900,7 +916,7 @@ public class MainActivity extends AppCompatActivity {
                 return false;
             case RESTORED:
                 appendLogAsync("The last restore finished without WorldChest hearing back.");
-                return finishRestore(requireVault(), last.entry(), last.stagedPath());
+                return finishUnheardRestore(last);
             case UNCHANGED:
                 recovery.settle(last.entry());
                 appendLogAsync("The last restore did not go through. The worlds from before it are in place.");
@@ -910,6 +926,20 @@ public class MainActivity extends AppCompatActivity {
                 return false;
         }
         throw new IllegalStateException("Unhandled restore outcome: " + last.outcome());
+    }
+
+    /** Records a restore found finished, but only in the backup folder it was started for. */
+    private boolean finishUnheardRestore(RestoreRecovery.Result last) {
+        RestoreJournal.Entry entry = last.entry();
+        VaultEngine engine = vaultEngine;
+        if (engine == null || (!entry.vaultId().isEmpty()
+                && !entry.vaultId().equals(engine.storage().getDisplayLabel()))) {
+            appendLogAsync("The last restore was started for a different backup folder. "
+                    + "Choose that folder again to record its receipt, or continue without one.");
+            offerSettleWithoutReceipt(entry);
+            return false;
+        }
+        return finishRestore(requireVault(), entry, last.stagedPath());
     }
 
     private void offerDiscardDamagedNote(RuntimeException cause) {
@@ -1038,7 +1068,7 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         if (restoreJournal.hasEntry()) {
-            appendLog(getString(R.string.restore_unknown));
+            appendLog(getString(R.string.restore_unsettled));
             return;
         }
         Intent launch = getPackageManager().getLaunchIntentForPackage(AdbScripts.MINECRAFT_PACKAGE);

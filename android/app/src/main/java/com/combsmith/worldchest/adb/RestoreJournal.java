@@ -19,12 +19,22 @@ import java.util.Properties;
 public final class RestoreJournal {
     private static final String FILE_NAME = "pending-restore.properties";
 
-    /** A started restore. {@code gameVersion} is empty when Minecraft's version was unknown. */
+    /**
+     * A started restore. {@code gameVersion} is empty when Minecraft's version was unknown, and
+     * {@code vaultId} is empty when the backup folder was not noted.
+     */
     public record Entry(
-            String tag, String snapshotId, String model, String gameVersion, List<String> worldIds) {
+            String tag, String snapshotId, String model, String gameVersion, List<String> worldIds,
+            String vaultId) {
         public Entry {
             AdbScripts.validateTimestampTag(tag);
             worldIds = List.copyOf(worldIds);
+            vaultId = vaultId == null ? "" : vaultId;
+        }
+
+        public Entry(String tag, String snapshotId, String model, String gameVersion,
+                List<String> worldIds) {
+            this(tag, snapshotId, model, gameVersion, worldIds, "");
         }
     }
 
@@ -46,6 +56,7 @@ public final class RestoreJournal {
         props.setProperty("model", entry.model());
         props.setProperty("game_version", entry.gameVersion());
         props.setProperty("world_ids", String.join("\n", entry.worldIds()));
+        props.setProperty("vault_id", entry.vaultId());
         File tmp = new File(file.getPath() + ".tmp");
         try {
             try (FileOutputStream out = new FileOutputStream(tmp)) {
@@ -77,7 +88,8 @@ public final class RestoreJournal {
                     props.getProperty("snapshot_id", ""),
                     props.getProperty("model", ""),
                     props.getProperty("game_version", ""),
-                    worldIdsStr.isEmpty() ? List.of() : List.of(worldIdsStr.split("\n")));
+                    worldIdsStr.isEmpty() ? List.of() : List.of(worldIdsStr.split("\n")),
+                    props.getProperty("vault_id", ""));
         } catch (UnsafeArchiveException exc) {
             throw new DeviceAccessException("The note about the last restore could not be read", exc);
         }
