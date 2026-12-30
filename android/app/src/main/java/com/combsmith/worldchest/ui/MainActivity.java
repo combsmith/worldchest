@@ -794,9 +794,11 @@ public class MainActivity extends AppCompatActivity {
                     .restoreWorldsFromTarGzFile(tarGz, archiveWorldIds, entry.tag(), false);
             finishRestore(engine, entry, stagedPath);
         } catch (RuntimeException exc) {
-            appendLogAsync("Restore failed: " + exc.getMessage());
             if (started) {
+                appendLogAsync("Lost contact during the restore: " + exc.getMessage());
                 checkLastRestore();
+            } else {
+                appendLogAsync("Restore failed: " + exc.getMessage());
             }
         } finally {
             discardStagingDir(staging);
@@ -805,28 +807,26 @@ public class MainActivity extends AppCompatActivity {
 
     /** Records a restore whose worlds are verified on the device, then stops tracking it. */
     private void finishRestore(VaultEngine engine, RestoreJournal.Entry entry, String stagedPath) {
+        VaultEngine.RestoreReceipt receipt;
         try {
-            VaultEngine.RestoreReceipt receipt;
-            try {
-                receipt = engine.recordRestoreReceipt(
-                        entry.snapshotId(), "adb", entry.model(),
-                        entry.gameVersion().isEmpty() ? null : BedrockVersion.parse(entry.gameVersion()),
-                        entry.worldIds(), stagedPath);
-            } catch (RuntimeException exc) {
-                appendLogAsync("Worlds were restored from " + entry.snapshotId()
-                        + ", but the receipt could not be saved: " + exc.getMessage()
-                        + " Previous worlds: " + stagedPath);
-                return;
-            }
-            lastReceiptId = receipt.receiptId();
-            lastRestoredWorldIds = entry.worldIds();
-            appendLogAsync("Restore complete: " + receipt.receiptId()
-                    + " snapshot=" + entry.snapshotId()
-                    + " worlds=" + entry.worldIds().size()
-                    + " staged=" + stagedPath);
-        } finally {
-            restoreRecovery().settle(entry);
+            receipt = engine.recordRestoreReceipt(
+                    entry.snapshotId(), "adb", entry.model(),
+                    entry.gameVersion().isEmpty() ? null : BedrockVersion.parse(entry.gameVersion()),
+                    entry.worldIds(), stagedPath);
+        } catch (RuntimeException exc) {
+            // Keep the journal entry so a later connection can retry recording the receipt.
+            appendLogAsync("Worlds were restored from " + entry.snapshotId()
+                    + ", but the receipt could not be saved: " + exc.getMessage()
+                    + " Previous worlds: " + stagedPath);
+            return;
         }
+        lastReceiptId = receipt.receiptId();
+        lastRestoredWorldIds = entry.worldIds();
+        appendLogAsync("Restore complete: " + receipt.receiptId()
+                + " snapshot=" + entry.snapshotId()
+                + " worlds=" + entry.worldIds().size()
+                + " staged=" + stagedPath);
+        restoreRecovery().settle(entry);
     }
 
     private RestoreRecovery restoreRecovery() {
@@ -857,7 +857,7 @@ public class MainActivity extends AppCompatActivity {
                 return false;
             case RESTORED:
                 appendLogAsync("The last restore finished without WorldChest hearing back.");
-                finishRestore(vaultEngine, last.entry(), last.stagedPath());
+                finishRestore(requireVault(), last.entry(), last.stagedPath());
                 return true;
             case UNCHANGED:
                 recovery.settle(last.entry());
@@ -872,13 +872,13 @@ public class MainActivity extends AppCompatActivity {
 
     private void offerUndo(RestoreRecovery.Result last) {
         appendLogAsync("The last restore stopped partway. Previous worlds: " + last.stagedPath());
-        showDialogAsync(new AlertDialog.Builder(this)
+        runOnUiThread(() -> showDialog(new AlertDialog.Builder(this)
                 .setTitle(R.string.restore_interrupted_title)
                 .setMessage(R.string.restore_interrupted_message)
                 .setPositiveButton(R.string.restore_interrupted_undo, (dialog, which) -> executor.execute(
                         PENDING_RESTORES.track(() -> undoRestore(last.entry()))))
                 .setNegativeButton(R.string.restore_interrupted_keep, (dialog, which) -> executor.execute(
-                        () -> keepInterruptedRestore(last))));
+                        () -> keepInterruptedRestore(last)))));
     }
 
     private void undoRestore(RestoreJournal.Entry entry) {

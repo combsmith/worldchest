@@ -69,12 +69,13 @@ public final class RestoreJournal {
         } catch (IOException | IllegalArgumentException exc) {
             throw new DeviceAccessException("The note about the last restore could not be read", exc);
         }
+        String worldIdsStr = props.getProperty("world_ids", "");
         return new Entry(
                 props.getProperty("tag"),
                 props.getProperty("snapshot_id", ""),
                 props.getProperty("model", ""),
                 props.getProperty("game_version", ""),
-                List.of(props.getProperty("world_ids", "").split("\n")));
+                worldIdsStr.isEmpty() ? List.of() : List.of(worldIdsStr.split("\n")));
     }
 
     public void clear() {
