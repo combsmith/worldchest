@@ -81,6 +81,8 @@ public class MainActivity extends AppCompatActivity {
     private static final PendingRestores PENDING_RESTORES = new PendingRestores();
     // Once per process and first in the worker queue, so no copy still in use can be removed.
     private static final AtomicBoolean LEFTOVERS_PURGED = new AtomicBoolean();
+    // One recovery dialog at a time, so repeated taps or reconnects don't stack copies.
+    private static final AtomicBoolean RECOVERY_DIALOG_OPEN = new AtomicBoolean();
 
     private EditText inputGuardianLabel;
     private CheckBox checkboxAdult18;
@@ -821,6 +823,7 @@ public class MainActivity extends AppCompatActivity {
             appendLogAsync("Worlds were restored from " + entry.snapshotId()
                     + ", but the receipt could not be saved: " + exc.getMessage()
                     + " Previous worlds: " + stagedPath);
+            offerSettleWithoutReceipt(entry);
             return false;
         }
         lastReceiptId = receipt.receiptId();
@@ -831,6 +834,34 @@ public class MainActivity extends AppCompatActivity {
                 + " staged=" + stagedPath);
         restoreRecovery().settle(entry);
         return true;
+    }
+
+    private void offerSettleWithoutReceipt(RestoreJournal.Entry entry) {
+        if (!RECOVERY_DIALOG_OPEN.compareAndSet(false, true)) {
+            return;
+        }
+        runOnUiThread(() -> showRecoveryDialog(new AlertDialog.Builder(this)
+                .setTitle(R.string.restore_receipt_title)
+                .setMessage(R.string.restore_receipt_message)
+                .setPositiveButton(R.string.restore_receipt_skip, (dialog, which) -> executor.execute(() -> {
+                    try {
+                        if (restoreRecovery().settle(entry)) {
+                            appendLogAsync("Continued without a receipt for " + entry.snapshotId() + ".");
+                        }
+                    } catch (RuntimeException exc) {
+                        appendLogAsync("Could not settle the restore: " + exc.getMessage());
+                    }
+                }))
+                .setNegativeButton(R.string.restore_receipt_later, null)));
+    }
+
+    /** Shows a recovery dialog and lets the next one open once this one is dismissed. */
+    private void showRecoveryDialog(AlertDialog.Builder builder) {
+        if (isFinishing() || isDestroyed()) {
+            RECOVERY_DIALOG_OPEN.set(false);
+            return;
+        }
+        builder.setOnDismissListener(dialog -> RECOVERY_DIALOG_OPEN.set(false)).show();
     }
 
     private RestoreRecovery restoreRecovery() {
@@ -852,7 +883,16 @@ public class MainActivity extends AppCompatActivity {
      */
     private boolean settleLastRestore() {
         RestoreRecovery recovery = restoreRecovery();
-        RestoreRecovery.Result last = recovery.check();
+        RestoreRecovery.Result last;
+        try {
+            last = recovery.check();
+        } catch (DeviceAccessException exc) {
+            if (restoreJournal.hasEntry()) {
+                offerDiscardDamagedNote(exc);
+                return false;
+            }
+            throw exc;
+        }
         switch (last.outcome()) {
             case NONE:
                 return true;
@@ -873,9 +913,32 @@ public class MainActivity extends AppCompatActivity {
         throw new IllegalStateException("Unhandled restore outcome: " + last.outcome());
     }
 
+    private void offerDiscardDamagedNote(RuntimeException cause) {
+        appendLogAsync(getString(R.string.restore_unknown) + " (" + cause.getMessage() + ")");
+        if (!RECOVERY_DIALOG_OPEN.compareAndSet(false, true)) {
+            return;
+        }
+        runOnUiThread(() -> showRecoveryDialog(new AlertDialog.Builder(this)
+                .setTitle(R.string.restore_note_damaged_title)
+                .setMessage(R.string.restore_note_damaged_message)
+                .setPositiveButton(R.string.restore_note_discard, (dialog, which) -> executor.execute(() -> {
+                    try {
+                        restoreJournal.clear();
+                        appendLogAsync("Discarded the damaged note about the last restore. "
+                                + "Check your worlds in Minecraft before relying on them.");
+                    } catch (RuntimeException exc) {
+                        appendLogAsync("Could not discard the note: " + exc.getMessage());
+                    }
+                }))
+                .setNegativeButton(android.R.string.cancel, null)));
+    }
+
     private void offerUndo(RestoreRecovery.Result last) {
         appendLogAsync("The last restore stopped partway. Previous worlds, if the device had any, are kept at: " + last.stagedPath());
-        runOnUiThread(() -> showDialog(new AlertDialog.Builder(this)
+        if (!RECOVERY_DIALOG_OPEN.compareAndSet(false, true)) {
+            return;
+        }
+        runOnUiThread(() -> showRecoveryDialog(new AlertDialog.Builder(this)
                 .setTitle(R.string.restore_interrupted_title)
                 .setMessage(R.string.restore_interrupted_message)
                 .setPositiveButton(R.string.restore_interrupted_undo, (dialog, which) -> executor.execute(
@@ -896,7 +959,8 @@ public class MainActivity extends AppCompatActivity {
     private void keepInterruptedRestore(RestoreRecovery.Result last) {
         try {
             if (restoreRecovery().settle(last.entry())) {
-                appendLogAsync("Kept the current worlds. Previous worlds, if the device had any, are kept at: " + last.stagedPath());
+                appendLogAsync("Kept the current worlds, which may be incomplete, so a backup now could miss worlds. "
+                        + "Previous worlds, if the device had any, are kept at: " + last.stagedPath());
             }
         } catch (RuntimeException exc) {
             appendLogAsync("Could not keep the current worlds: " + exc.getMessage());

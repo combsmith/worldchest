@@ -22,6 +22,13 @@
     <string name="restore_interrupted_message">The worlds in Minecraft may be incomplete. WorldChest can close Minecraft and put this device back to how it was before that restore. Worlds made or changed since then will not appear in the game, but are kept in a separate folder on this device.</string>
     <string name="restore_interrupted_undo">Put previous worlds back</string>
     <string name="restore_interrupted_keep">Keep current worlds</string>
+    <string name="restore_note_damaged_title">The note about the last restore is damaged</string>
+    <string name="restore_note_damaged_message">WorldChest can\'t tell how the last restore ended. Discarding the note lets you back up and restore again, but the worlds in Minecraft may be incomplete. Check them in the game first.</string>
+    <string name="restore_note_discard">Discard note</string>
+    <string name="restore_receipt_title">The restore finished, but its receipt wasn\'t saved</string>
+    <string name="restore_receipt_message">The worlds were restored and checked on this device. The receipt could not be written to the backup folder. You can try again later, or continue without a receipt for this restore.</string>
+    <string name="restore_receipt_skip">Continue without receipt</string>
+    <string name="restore_receipt_later">Try later</string>
     <string name="restore_confirm">Replace worlds</string>
     <string name="restore_fallback_confirm">Restore older backup</string>
     <string name="developer_options_off_title">Turn on Developer options first</string>
