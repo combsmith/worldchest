@@ -21,6 +21,7 @@ import java.util.Set;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -199,5 +200,41 @@ public class VaultEngineTest {
             sb.append(String.format("%02x", b & 0xFF));
         }
         return sb.toString();
+    }
+
+    @Test
+    public void previewsShowBackedUpPicturesAndSurviveADamagedOne() throws Exception {
+        File vaultDir = tmp.newFolder("preview-vault");
+        VaultEngine engine = new VaultEngine(new FileStorageTarget(vaultDir));
+        engine.recordConsent(true, true, "Parent Tester");
+        byte[] icon = "picture".getBytes(StandardCharsets.UTF_8);
+        Map<String, byte[]> files = new LinkedHashMap<>();
+        files.put("minecraftWorlds/abc=/level.dat", BedrockNbtParser.buildBedrockLevelDat(
+                "Castle", new int[]{1, 26, 71, 1, 0}, new int[]{1, 26, 71, 1, 0},
+                1766700123L, 1, 42L, null, 10));
+        files.put("minecraftWorlds/abc=/world_icon.jpeg", icon);
+        VaultEngine.SnapshotManifest snapshot = engine.createSnapshot(
+                files, "adb", "Galaxy Test", BedrockVersion.parse("1.26.71.1"), "Backup", false);
+
+        assertEquals("Castle", engine.previewWorlds(snapshot).get(0).name());
+        assertArrayEquals(icon, engine.previewWorlds(snapshot).get(0).icon());
+
+        String sha = snapshot.files().stream()
+                .filter(entry -> entry.relativePath().endsWith("world_icon.jpeg"))
+                .findFirst().orElseThrow().contentHash();
+        Files.write(new File(vaultDir, "blobs/" + sha.substring(0, 2) + "/" + sha).toPath(), new byte[]{0});
+        assertNull(engine.previewWorlds(snapshot).get(0).icon());
+
+        Files.write(new File(vaultDir, "blobs/" + sha.substring(0, 2) + "/" + sha).toPath(),
+                new byte[64 * 1024]);
+        assertNull(engine.previewWorlds(snapshot).get(0).icon());
+    }
+
+    @Test
+    public void boundedReadRejectsBlobsLargerThanTheLimit() throws Exception {
+        FileStorageTarget storage = new FileStorageTarget(tmp.newFolder("bounded-vault"));
+        storage.writeImmutableBytes("blobs/ab/x", new byte[10]);
+        assertEquals(10, storage.readBytesBounded("blobs/ab/x", 10).length);
+        assertNull(storage.readBytesBounded("blobs/ab/x", 9));
     }
 }

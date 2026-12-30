@@ -10,6 +10,7 @@
     <string name="close_minecraft_message">Minecraft is open. Worlds copied while the game is running can be damaged. Choose Save &amp; Quit in the game first so no recent building is lost. WorldChest will then close Minecraft and start the backup.</string>
     <string name="close_minecraft_confirm">Close &amp; back up</string>
     <string name="export_pick_snapshot">Export from which backup?</string>
+    <string name="launch_minecraft">Launch Minecraft</string>
     <string name="export_pick_world">Export which world?</string>
     <string name="restore_fallback_title">Some backups are damaged</string>
     <string name="restore_fallback_message">These backups could not be read and may be newer:\n%1$s</string>

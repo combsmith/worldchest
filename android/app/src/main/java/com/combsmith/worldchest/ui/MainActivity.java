@@ -29,6 +29,7 @@ import com.combsmith.worldchest.adb.AdbScripts;
 import com.combsmith.worldchest.adb.PairingAttempt;
 import com.combsmith.worldchest.adb.PairingMemory;
 import com.combsmith.worldchest.adb.PairingNotificationHelper;
+import com.combsmith.worldchest.adb.StagedWorldPreviews;
 import com.combsmith.worldchest.adb.TemporaryWorldCopies;
 import com.combsmith.worldchest.adb.WorldChestAdbManager;
 import com.combsmith.worldchest.domain.BedrockVersion;
@@ -37,6 +38,7 @@ import com.combsmith.worldchest.domain.CompatibilityChecker;
 import com.combsmith.worldchest.domain.DeviceAccessException;
 import com.combsmith.worldchest.domain.VersionIncompatibleException;
 import com.combsmith.worldchest.domain.WorldMetadata;
+import com.combsmith.worldchest.domain.WorldPreview;
 import com.combsmith.worldchest.vault.AndroidSafDocumentNodeOps;
 import com.combsmith.worldchest.vault.SafTreeStorageTarget;
 import com.combsmith.worldchest.vault.VaultEngine;
@@ -73,6 +75,8 @@ public class MainActivity extends AppCompatActivity {
     // backup/restore operations (onDestroy no longer shuts it down).
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
     private final ExecutorService executor = EXECUTOR;
+    // Per process like the worker, because a restore outlives the screen that started it.
+    private static final PendingRestores PENDING_RESTORES = new PendingRestores();
     // Once per process and first in the worker queue, so no copy still in use can be removed.
     private static final AtomicBoolean LEFTOVERS_PURGED = new AtomicBoolean();
 
@@ -87,6 +91,7 @@ public class MainActivity extends AppCompatActivity {
     private EditText inputConnectPort;
     private TextView tvAdbStatus;
     private View groupPairing;
+    private WorldListView worldList;
     private Button btnPairingOptions;
     private PairingMemory pairingMemory;
     private PairingPanel pairingPanel;
@@ -167,6 +172,7 @@ public class MainActivity extends AppCompatActivity {
         inputConnectPort = findViewById(R.id.input_connect_port);
         tvAdbStatus = findViewById(R.id.tv_adb_status);
         tvOperationLog = findViewById(R.id.tv_operation_log);
+        worldList = findViewById(R.id.world_list);
         groupPairing = findViewById(R.id.group_pairing);
         btnPairingOptions = findViewById(R.id.btn_pairing_options);
         pairingMemory = new PairingMemory(this);
@@ -202,6 +208,7 @@ public class MainActivity extends AppCompatActivity {
         btnVerifyVault.setOnClickListener(v -> handleVerifyVault());
         btnExportMcworld.setOnClickListener(v -> handleExportMcworld());
         btnRestoreLatest.setOnClickListener(v -> handleRestoreLatest());
+        findViewById(R.id.btn_launch_minecraft).setOnClickListener(v -> handleLaunchMinecraft());
         btnConfirmLoad.setOnClickListener(v -> handleConfirmLoad());
 
         if (LEFTOVERS_PURGED.compareAndSet(false, true)) {
@@ -540,8 +547,10 @@ public class MainActivity extends AppCompatActivity {
                 staging = newStagingDir("scan");
                 List<String> files = WorldChestAdbManager.getInstance(this)
                         .pullComMojangToDirectory(staging, false);
-                int worldCount = countWorlds(files);
-                appendLogAsync("Scan OK: " + files.size() + " filtered files across " + worldCount + " worlds.");
+                List<WorldPreview> worlds = StagedWorldPreviews.read(staging, files);
+                runOnUiThread(() -> showWorlds(worlds));
+                appendLogAsync("Scan OK: " + files.size() + " filtered files across " + worlds.size()
+                        + " worlds.");
             } catch (RuntimeException exc) {
                 appendLogAsync("Scan failed: " + exc.getMessage());
             } finally {
@@ -643,7 +652,8 @@ public class MainActivity extends AppCompatActivity {
                 }
                 showDialogAsync(new AlertDialog.Builder(this)
                         .setTitle(R.string.export_pick_snapshot)
-                        .setItems(labels, (dialog, which) -> pickExportWorld(engine, snaps.get(which)))
+                        .setItems(labels, (dialog, which) -> executor.execute(
+                                () -> pickExportWorld(engine, snaps.get(which))))
                         .setNegativeButton(android.R.string.cancel, null));
             } catch (RuntimeException exc) {
                 appendLogAsync("Export failed: " + exc.getMessage());
@@ -652,17 +662,16 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void pickExportWorld(VaultEngine engine, VaultEngine.SnapshotManifest snapshot) {
-        List<WorldMetadata> worlds = snapshot.worlds();
-        String[] labels = new String[worlds.size()];
-        for (int i = 0; i < labels.length; i++) {
-            // World names are often duplicated ("My World"), so the ID keeps choices distinct.
-            labels[i] = worlds.get(i).levelName() + " (" + worlds.get(i).worldId() + ")";
+        try {
+            List<WorldPreview> previews = engine.previewWorlds(snapshot);
+            showDialogAsync(new AlertDialog.Builder(this)
+                    .setTitle(R.string.export_pick_world)
+                    .setAdapter(new WorldPreviewAdapter(this, previews), (dialog, which) -> executor.execute(
+                            () -> exportWorld(engine, snapshot.snapshotId(), snapshot.worlds().get(which))))
+                    .setNegativeButton(android.R.string.cancel, null));
+        } catch (RuntimeException exc) {
+            appendLogAsync("Export failed: " + exc.getMessage());
         }
-        showDialog(new AlertDialog.Builder(this)
-                .setTitle(R.string.export_pick_world)
-                .setItems(labels, (dialog, which) -> executor.execute(
-                        () -> exportWorld(engine, snapshot.snapshotId(), worlds.get(which))))
-                .setNegativeButton(android.R.string.cancel, null));
     }
 
     private void exportWorld(VaultEngine engine, String snapshotId, WorldMetadata world) {
@@ -727,7 +736,8 @@ public class MainActivity extends AppCompatActivity {
                         .setMessage(message)
                         .setPositiveButton(
                                 damaged ? R.string.restore_fallback_confirm : R.string.restore_confirm,
-                                (dialog, which) -> executor.execute(() -> restoreSnapshot(engine, latest)))
+                                (dialog, which) -> executor.execute(
+                                        PENDING_RESTORES.track(() -> restoreSnapshot(engine, latest))))
                         .setNegativeButton(android.R.string.cancel,
                                 (dialog, which) -> appendLog("Restore canceled.")));
             } catch (RuntimeException exc) {
@@ -846,14 +856,22 @@ public class MainActivity extends AppCompatActivity {
         return engine;
     }
 
-    private static int countWorlds(List<String> files) {
-        int count = 0;
-        for (String key : files) {
-            if (key.startsWith("minecraftWorlds/") && key.endsWith("/level.dat")) {
-                count++;
-            }
+    private void showWorlds(List<WorldPreview> worlds) {
+        worldList.setAdapter(new WorldPreviewAdapter(this, worlds));
+    }
+
+    private void handleLaunchMinecraft() {
+        if (PENDING_RESTORES.any()) {
+            appendLog("A restore is still running. Open Minecraft after it finishes.");
+            return;
         }
-        return count;
+        Intent launch = getPackageManager().getLaunchIntentForPackage(AdbScripts.MINECRAFT_PACKAGE);
+        if (launch == null) {
+            appendLog("Minecraft is not installed on this device.");
+            return;
+        }
+        startActivity(launch);
+        appendLog("Opened Minecraft. After a restore, check your worlds there, then confirm here.");
     }
 
     private void appendLogAsync(String line) {

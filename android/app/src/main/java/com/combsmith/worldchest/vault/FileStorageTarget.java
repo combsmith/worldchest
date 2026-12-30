@@ -55,6 +55,19 @@ public final class FileStorageTarget implements StorageTarget {
     }
 
     @Override
+    public byte[] readBytesBounded(String relativeVaultPath, long maxBytes) {
+        Path target = resolveSafe(relativeVaultPath);
+        if (Files.isSymbolicLink(target)) {
+            throw new WorldChestException("Refusing symlink inside vault: " + target);
+        }
+        try {
+            return Files.size(target) > maxBytes ? null : Files.readAllBytes(target);
+        } catch (IOException exc) {
+            throw new WorldChestException("Failed to read vault file " + relativeVaultPath, exc);
+        }
+    }
+
+    @Override
     public void writeImmutableBytes(String relativeVaultPath, byte[] data) {
         Path target = resolveSafe(relativeVaultPath);
         if (Files.isRegularFile(target)) {

@@ -108,6 +108,29 @@ public final class AndroidSafDocumentNodeOps implements DocumentNodeOps {
         }
     }
 
+    @Override
+    public byte[] readDocBounded(DocRef file, long maxBytes) {
+        try (InputStream in = resolver.openInputStream(Uri.parse(file.uri()));
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            if (in == null) {
+                throw new WorldChestException("SAF returned null input stream for " + file.name());
+            }
+            byte[] buf = new byte[16 * 1024];
+            long total = 0L;
+            int n;
+            while ((n = in.read(buf)) >= 0) {
+                total += n;
+                if (total > maxBytes) {
+                    return null;
+                }
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
+        } catch (IOException | RuntimeException exc) {
+            throw new WorldChestException("Failed to read SAF document " + file.name(), exc);
+        }
+    }
+
     private String queryDisplayName(Uri docUri) {
         try (Cursor cursor = resolver.query(
                 docUri,
