@@ -62,13 +62,13 @@ public class RestoreRecoveryTest {
 
     @Test
     public void aNoteWithAnInvalidTagIsReportedAsUnreadable() throws IOException {
-        Files.writeString(new File(dir, "pending-restore.properties").toPath(), "tag=../../x\n");
+        Files.write(new File(dir, "pending-restore.properties").toPath(), "tag=../../x\n".getBytes(StandardCharsets.UTF_8));
         assertThrows(DeviceAccessException.class, () -> journal.load());
     }
 
     @Test
     public void aNoteWithoutATagIsReportedAsUnreadable() throws IOException {
-        Files.writeString(new File(dir, "pending-restore.properties").toPath(), "snapshot_id=s\n");
+        Files.write(new File(dir, "pending-restore.properties").toPath(), "snapshot_id=s\n".getBytes(StandardCharsets.UTF_8));
         assertThrows(DeviceAccessException.class, () -> journal.load());
     }
 
