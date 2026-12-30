@@ -43,6 +43,11 @@ public final class AdbScripts {
     public static final String STAGED_MARKER_PREFIX = "WORLDCHEST_STAGED=";
     private static final String ROLLED_BACK_MARKER_PREFIX = "WORLDCHEST_ROLLED_BACK=";
     private static final String NESTED = "nested";
+    private static final String RESTORE_STATE_MARKER_PREFIX = "WORLDCHEST_RESTORE_STATE=";
+    private static final String PHASE_STAGING = "staging";
+    private static final String PHASE_EMPTY = "empty";
+    private static final String PHASE_RESTORED = "restored";
+    private static final String PHASE_ROLLED_BACK = "rolledback";
     public static final int MAX_ENTRIES = 10_000;
     public static final long DEFAULT_MAX_TAR_BYTES = 512L * 1024L * 1024L;
 
@@ -65,6 +70,16 @@ public final class AdbScripts {
     }
 
     public record RestoreBundle(byte[] tarGzBytes, Set<String> worldIds) {
+    }
+
+    /** How a restore stands on the device, whether or not its result ever arrived. */
+    public enum RestoreState {
+        RUNNING,
+        RESTORED_KEPT_PREVIOUS,
+        /** Restored on a device that had no library before. */
+        RESTORED,
+        UNCHANGED,
+        INTERRUPTED
     }
 
     private AdbScripts() {
@@ -494,7 +509,7 @@ public final class AdbScripts {
             String timestampTag, Set<String> expectedWorldIds, boolean preserveUnselected) {
         String validTag = validateTimestampTag(timestampTag);
         String stagedPath = stagedPath(validTag);
-        String remoteTar = REMOTE_TMP_DIR + "/worldchest-restore-" + validTag + ".tar.gz";
+        String remoteTar = restoreTarPath(validTag);
 
         String qGames = posixQuote(REMOTE_GAMES_DIR);
         String qStaged = posixQuote(stagedPath);
@@ -539,14 +554,19 @@ public final class AdbScripts {
         // both the restore and the rollback.
         String rollback = buildRollbackStep(validTag);
         // The EXIT trap removes the pushed archive even when the connection is gone by then.
-        return "trap '' HUP PIPE; trap " + posixQuote("rm -f " + qTar) + " EXIT; if [ -e " + qStaged + " ]; then echo \"Staged backup already exists\" >&2; exit 1; fi"
-                + " && if [ -d " + qGames + " ]; then mv " + qGames + " " + qStaged + " || exit 1;"
-                + " echo " + STAGED_MARKER_PREFIX + "1 || :; else echo " + STAGED_MARKER_PREFIX + "0 || :; fi"
+        // The state file outlives a lost connection. It is written before anything moves, and says
+        // "restored" only after the worlds were verified, so a killed script never looks finished.
+        String qState = posixQuote(restoreStatePath(validTag));
+        return jobPrologue(validTag) + "trap " + posixQuote("rm -f " + qTar) + " EXIT; if [ -e " + qStaged + " ]; then echo \"Staged backup already exists\" >&2; exit 1; fi"
+                + " && if [ -d " + qGames + " ]; then echo " + PHASE_STAGING + " > " + qState + " && mv " + qGames + " " + qStaged + " || exit 1;"
+                + " echo " + STAGED_MARKER_PREFIX + "1 || :; else echo " + PHASE_EMPTY + " > " + qState + " || exit 1; echo "
+                + STAGED_MARKER_PREFIX + "0 || :; fi"
                 + " && { ( mkdir -p " + qWorlds
                 + " && tar -xzf " + qTar + " -C " + qComMojang
                 + preserve
                 + " && for wid in " + quotedIds + "; do [ -f " + qWorlds + "/\"$wid\"/level.dat ] || exit 1; done"
-                + " && chmod -R g+rwX " + qGames + " ) || { " + rollback + "; exit 1; }; }";
+                + " && chmod -R g+rwX " + qGames
+                + " && echo " + PHASE_RESTORED + " > " + qState + " ) || { " + rollback + "; exit 1; }; }";
     }
 
     /** Where a restore keeps the library it replaces. */
@@ -559,6 +579,69 @@ public final class AdbScripts {
         return REMOTE_GAMES_DIR + "/games_pre_worldchest_" + validateTimestampTag(timestampTag);
     }
 
+    private static String restoreTarPath(String validTag) {
+        return REMOTE_TMP_DIR + "/worldchest-restore-" + validTag + ".tar.gz";
+    }
+
+    private static String restoreStatePath(String validTag) {
+        return REMOTE_TMP_DIR + "/worldchest-restore-" + validTag + ".state";
+    }
+
+    /**
+     * Keeps a job alive without its connection, and names it in the process list so that
+     * {@link #buildInspectRestoreCommand} can tell whether it still runs.
+     */
+    private static String jobPrologue(String validTag) {
+        return "trap '' HUP PIPE; : worldchest-restore-job-" + validTag + "; ";
+    }
+
+    /** Reads how the restore stands. Changes nothing. */
+    public static String buildInspectRestoreCommand(String timestampTag) {
+        String validTag = validateTimestampTag(timestampTag);
+        String qStaged = posixQuote(stagedPath(validTag));
+        // The job name is split here so that this command doesn't find itself. Only the state file's
+        // last line counts, because bash can write text that a closed stdout refused into it first.
+        return "[ -d " + posixQuote(REMOTE_FILES_DIR) + " ] || { echo \"Minecraft's folder can't be read\"; exit 1; }; "
+                + "jobs=$(ps -A -ww -o args) || exit 1; "
+                + "phase=$(tail -n 1 " + posixQuote(restoreStatePath(validTag)) + " 2>/dev/null) || phase=; "
+                + "case \"$jobs\" in *'worldchest-restore-'\"job-\"" + posixQuote(validTag + ";") + "*) state=RUNNING;; "
+                + "*) if [ \"$phase\" = " + PHASE_RESTORED + " ]; then"
+                + " if [ -e " + qStaged + " ]; then state=RESTORED_KEPT_PREVIOUS; else state=RESTORED; fi;"
+                + " elif [ -e " + qStaged + " ] || [ -e " + posixQuote(nestedPath(validTag)) + " ]"
+                + " || [ \"$phase\" = " + PHASE_EMPTY + " ]; then state=INTERRUPTED;"
+                + " else state=UNCHANGED; fi;; esac; "
+                + "echo " + RESTORE_STATE_MARKER_PREFIX + "$state";
+    }
+
+    public static RestoreState parseRestoreState(int exitCode, String output) {
+        if (exitCode == 0) {
+            for (RestoreState state : RestoreState.values()) {
+                if (hasMarkerLine(output, RESTORE_STATE_MARKER_PREFIX + state)) {
+                    return state;
+                }
+            }
+        }
+        throw new DeviceAccessException("Could not check how the last restore ended: " + output);
+    }
+
+    /** Puts back the library from before a restore that stopped partway. Deletes no worlds. */
+    public static String buildUndoRestoreScript(String timestampTag) {
+        String validTag = validateTimestampTag(timestampTag);
+        String qStaged = posixQuote(stagedPath(validTag));
+        String qNested = posixQuote(nestedPath(validTag));
+        return jobPrologue(validTag)
+                + "if [ -e " + qNested + " ] && [ ! -e " + qStaged + " ]; then"
+                + " mv " + qNested + " " + qStaged + " || { echo " + ROLLED_BACK_MARKER_PREFIX + NESTED
+                + "; exit 1; }; fi; "
+                + buildRollbackStep(validTag);
+    }
+
+    /** Removes a settled restore's archive and state file. */
+    public static String buildForgetRestoreCommand(String timestampTag) {
+        String validTag = validateTimestampTag(timestampTag);
+        return "rm -f " + posixQuote(restoreTarPath(validTag)) + " " + posixQuote(restoreStatePath(validTag));
+    }
+
     /** Sets the partial copy aside (never deletes it) and moves the previous library back. */
     private static String buildRollbackStep(String validTag) {
         String qGames = posixQuote(REMOTE_GAMES_DIR);
@@ -567,10 +650,13 @@ public final class AdbScripts {
         // If Minecraft recreates games after the check, mv nests the library inside it and succeeds.
         // The library is then moved out again; if even that fails, the marker says it is nested.
         String qNested = posixQuote(nestedPath(validTag));
-        return "if { [ ! -e " + qGames + " ] || mv " + qGames + " " + qFailed + "; }"
+        String qState = posixQuote(restoreStatePath(validTag));
+        // A second attempt must not move its partial copy inside the first one's.
+        return "failed=" + qFailed + "; n=1; while [ -e \"$failed\" ]; do failed=" + qFailed + "-$n; n=$((n+1)); done;"
+                + " if { [ ! -e " + qGames + " ] || mv " + qGames + " \"$failed\"; }"
                 + " && { [ ! -e " + qStaged + " ] || { [ ! -e " + qGames + " ] && mv " + qStaged + " " + qGames
                 + " && { [ ! -e " + qNested + " ] || { mv " + qNested + " " + qStaged + "; false; }; }; }; };"
-                + " then echo " + ROLLED_BACK_MARKER_PREFIX + "1;"
+                + " then echo " + PHASE_ROLLED_BACK + " > " + qState + "; echo " + ROLLED_BACK_MARKER_PREFIX + "1;"
                 + " elif [ -e " + qNested + " ]; then echo " + ROLLED_BACK_MARKER_PREFIX + NESTED + ";"
                 + " else echo " + ROLLED_BACK_MARKER_PREFIX + "0; fi";
     }

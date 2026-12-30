@@ -51,7 +51,7 @@ import io.github.muntashirakon.adb.AdbStream;
 import io.github.muntashirakon.adb.android.AdbMdns;
 
 /** Embedded libadb-android loopback connection manager for on-device Wireless Debugging. */
-public final class WorldChestAdbManager extends AbsAdbConnectionManager {
+public final class WorldChestAdbManager extends AbsAdbConnectionManager implements RestoreRecovery.Device {
     private static final String LOOPBACK_HOST = "127.0.0.1";
     private static final String RC_MARKER = "__WC_RC__";
     private static final String PUSH_RC_MARKER = "WORLDCHEST_PUSH_RC:";
@@ -351,7 +351,7 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager {
             File tarGzFile, Set<String> expectedWorldIds, String timestampTag, boolean preserveUnselected) {
         String validTag = AdbScripts.validateTimestampTag(timestampTag);
         String remoteTar = AdbScripts.REMOTE_TMP_DIR + "/worldchest-restore-" + validTag + ".tar.gz";
-        String stagedPath = AdbScripts.REMOTE_FILES_DIR + "/games_pre_worldchest_" + validTag;
+        String stagedPath = AdbScripts.stagedPath(validTag);
         try {
             pushFile(tarGzFile, remoteTar);
             stopMinecraft();
@@ -367,13 +367,8 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager {
                                 + stagedPath + ".", exc);
             }
             if (stageRes.exitCode() != 0) {
-                if (AdbScripts.parseRolledBackMarker(stageRes.output())) {
-                    throw new DeviceAccessException(
-                            "The previous worlds were put back. Details: " + stageRes.output());
-                }
-                throw new DeviceAccessException(
-                        "The previous worlds may still be at " + stagedPath
-                                + ". Details: " + stageRes.output());
+                throw new DeviceAccessException(AdbScripts.describeFailedRestore(stageRes.output(), validTag)
+                        + " Details: " + stageRes.output());
             }
             ShellResult lsRes = runShell(AdbScripts.buildListWorldsCommand());
             if (lsRes.exitCode() != 0) {
@@ -394,6 +389,31 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager {
             } catch (DeviceAccessException ignored) {
                 // Best-effort temporary archive cleanup.
             }
+        }
+    }
+
+    @Override
+    public AdbScripts.RestoreState inspectRestore(String tag) {
+        ShellResult res = runShell(AdbScripts.buildInspectRestoreCommand(tag));
+        return AdbScripts.parseRestoreState(res.exitCode(), res.output());
+    }
+
+    @Override
+    public void undoRestore(String tag) {
+        stopMinecraft();
+        ShellResult res = runShell(AdbScripts.buildUndoRestoreScript(tag));
+        if (!AdbScripts.parseRolledBackMarker(res.output())) {
+            throw new DeviceAccessException(AdbScripts.describeFailedRestore(res.output(), tag)
+                    + " Details: " + res.output());
+        }
+    }
+
+    @Override
+    public void forgetRestore(String tag) {
+        try {
+            runShell(AdbScripts.buildForgetRestoreCommand(tag));
+        } catch (DeviceAccessException ignored) {
+            // Best-effort cleanup of small temporary files; the restore itself is already settled.
         }
     }
 

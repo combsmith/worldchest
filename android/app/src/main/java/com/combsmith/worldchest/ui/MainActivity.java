@@ -29,6 +29,8 @@ import com.combsmith.worldchest.adb.AdbScripts;
 import com.combsmith.worldchest.adb.PairingAttempt;
 import com.combsmith.worldchest.adb.PairingMemory;
 import com.combsmith.worldchest.adb.PairingNotificationHelper;
+import com.combsmith.worldchest.adb.RestoreJournal;
+import com.combsmith.worldchest.adb.RestoreRecovery;
 import com.combsmith.worldchest.adb.StagedWorldPreviews;
 import com.combsmith.worldchest.adb.TemporaryWorldCopies;
 import com.combsmith.worldchest.adb.WorldChestAdbManager;
@@ -94,6 +96,7 @@ public class MainActivity extends AppCompatActivity {
     private WorldListView worldList;
     private Button btnPairingOptions;
     private PairingMemory pairingMemory;
+    private RestoreJournal restoreJournal;
     private PairingPanel pairingPanel;
     private TextView tvOperationLog;
 
@@ -176,6 +179,8 @@ public class MainActivity extends AppCompatActivity {
         groupPairing = findViewById(R.id.group_pairing);
         btnPairingOptions = findViewById(R.id.btn_pairing_options);
         pairingMemory = new PairingMemory(this);
+        // Holds world IDs, so it stays out of cloud backup and device transfer.
+        restoreJournal = new RestoreJournal(getNoBackupFilesDir());
         pairingPanel = new PairingPanel(pairingMemory.isPaired());
         tvAdbStatus.setText(pairingPanel.idleStatus());
         showPairingPanel();
@@ -213,6 +218,9 @@ public class MainActivity extends AppCompatActivity {
 
         if (LEFTOVERS_PURGED.compareAndSet(false, true)) {
             executor.execute(this::purgeLeftoverWorldCopies);
+        }
+        if (restoreJournal.hasEntry() && !PENDING_RESTORES.any()) {
+            appendLog(getString(R.string.restore_unknown));
         }
 
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
@@ -536,6 +544,7 @@ public class MainActivity extends AppCompatActivity {
             tvAdbStatus.setText(summary);
             appendLog(summary);
         });
+        checkLastRestore();
     }
 
     private void handleScanWorlds() {
@@ -564,6 +573,10 @@ public class MainActivity extends AppCompatActivity {
             try {
                 requireVault().requireConsent();
                 requireLiveDoctor();
+                if (!settleLastRestore()) {
+                    appendLogAsync("Backup not started, because the last restore isn't settled.");
+                    return;
+                }
                 if (!WorldChestAdbManager.getInstance(this).isMinecraftRunning()) {
                     backupClosedWorlds();
                     return;
@@ -749,6 +762,7 @@ public class MainActivity extends AppCompatActivity {
     /** Runs on the worker. */
     private void restoreSnapshot(VaultEngine engine, VaultEngine.SnapshotManifest latest) {
         File staging = null;
+        boolean started = false;
         try {
             WorldChestAdbManager.DeviceDoctorResult doc = requireLiveDoctor();
             BedrockVersion liveVersion = doc.minecraftVersion();
@@ -761,36 +775,127 @@ public class MainActivity extends AppCompatActivity {
                 appendLogAsync("Advisory: compatibility could not be fully verified (missing version info for "
                         + compat.unverifiedWorldIds().size() + " world(s)); restoring anyway.");
             }
+            if (!settleLastRestore()) {
+                appendLogAsync("New restore not started, because the last one isn't settled.");
+                return;
+            }
             staging = newStagingDir("restore");
             File tarGz = new File(staging, "restore.tar.gz");
             Set<String> archiveWorldIds = engine.streamSnapshotToRestoreTarGz(latest.snapshotId(), tarGz);
-            String tag = newTimestampTag();
-            String stagedPath = WorldChestAdbManager.getInstance(this)
-                    .restoreWorldsFromTarGzFile(tarGz, archiveWorldIds, tag, false);
             List<String> worldIds = new ArrayList<>();
             for (WorldMetadata w : latest.worlds()) {
                 worldIds.add(w.worldId());
             }
+            RestoreJournal.Entry entry = new RestoreJournal.Entry(newTimestampTag(), latest.snapshotId(),
+                    lastModel, liveVersion == null ? "" : liveVersion.toString(), worldIds);
+            restoreJournal.save(entry);
+            started = true;
+            String stagedPath = WorldChestAdbManager.getInstance(this)
+                    .restoreWorldsFromTarGzFile(tarGz, archiveWorldIds, entry.tag(), false);
+            finishRestore(engine, entry, stagedPath);
+        } catch (RuntimeException exc) {
+            appendLogAsync("Restore failed: " + exc.getMessage());
+            if (started) {
+                checkLastRestore();
+            }
+        } finally {
+            discardStagingDir(staging);
+        }
+    }
+
+    /** Records a restore whose worlds are verified on the device, then stops tracking it. */
+    private void finishRestore(VaultEngine engine, RestoreJournal.Entry entry, String stagedPath) {
+        try {
             VaultEngine.RestoreReceipt receipt;
             try {
                 receipt = engine.recordRestoreReceipt(
-                        latest.snapshotId(), "adb", lastModel, liveVersion, worldIds, stagedPath);
+                        entry.snapshotId(), "adb", entry.model(),
+                        entry.gameVersion().isEmpty() ? null : BedrockVersion.parse(entry.gameVersion()),
+                        entry.worldIds(), stagedPath);
             } catch (RuntimeException exc) {
-                appendLogAsync("Worlds were restored from " + latest.snapshotId()
+                appendLogAsync("Worlds were restored from " + entry.snapshotId()
                         + ", but the receipt could not be saved: " + exc.getMessage()
                         + " Previous worlds: " + stagedPath);
                 return;
             }
             lastReceiptId = receipt.receiptId();
-            lastRestoredWorldIds = worldIds;
+            lastRestoredWorldIds = entry.worldIds();
             appendLogAsync("Restore complete: " + receipt.receiptId()
-                    + " snapshot=" + latest.snapshotId()
-                    + " worlds=" + worldIds.size()
+                    + " snapshot=" + entry.snapshotId()
+                    + " worlds=" + entry.worldIds().size()
                     + " staged=" + stagedPath);
-        } catch (RuntimeException exc) {
-            appendLogAsync("Restore failed: " + exc.getMessage());
         } finally {
-            discardStagingDir(staging);
+            restoreRecovery().settle(entry);
+        }
+    }
+
+    private RestoreRecovery restoreRecovery() {
+        return new RestoreRecovery(restoreJournal, WorldChestAdbManager.getInstance(this));
+    }
+
+    /** Runs on the worker. Reports a restore whose result never arrived. */
+    private void checkLastRestore() {
+        try {
+            settleLastRestore();
+        } catch (RuntimeException exc) {
+            appendLogAsync(getString(R.string.restore_unknown) + " (" + exc.getMessage() + ")");
+        }
+    }
+
+    /**
+     * Runs on the worker. True once no earlier restore is unsettled, so the library on the device
+     * is complete and may be backed up or replaced.
+     */
+    private boolean settleLastRestore() {
+        RestoreRecovery recovery = restoreRecovery();
+        RestoreRecovery.Result last = recovery.check();
+        switch (last.outcome()) {
+            case NONE:
+                return true;
+            case RUNNING:
+                appendLogAsync(getString(R.string.restore_still_running));
+                return false;
+            case RESTORED:
+                appendLogAsync("The last restore finished without WorldChest hearing back.");
+                finishRestore(vaultEngine, last.entry(), last.stagedPath());
+                return true;
+            case UNCHANGED:
+                recovery.settle(last.entry());
+                appendLogAsync("The last restore did not go through. The worlds from before it are in place.");
+                return true;
+            case INTERRUPTED:
+                offerUndo(last);
+                return false;
+        }
+        throw new IllegalStateException("Unhandled restore outcome: " + last.outcome());
+    }
+
+    private void offerUndo(RestoreRecovery.Result last) {
+        appendLogAsync("The last restore stopped partway. Previous worlds: " + last.stagedPath());
+        showDialogAsync(new AlertDialog.Builder(this)
+                .setTitle(R.string.restore_interrupted_title)
+                .setMessage(R.string.restore_interrupted_message)
+                .setPositiveButton(R.string.restore_interrupted_undo, (dialog, which) -> executor.execute(
+                        PENDING_RESTORES.track(() -> undoRestore(last.entry()))))
+                .setNegativeButton(R.string.restore_interrupted_keep, (dialog, which) -> executor.execute(
+                        () -> keepInterruptedRestore(last))));
+    }
+
+    private void undoRestore(RestoreJournal.Entry entry) {
+        try {
+            restoreRecovery().undo(entry);
+            appendLogAsync("The worlds from before the restore are back in place.");
+        } catch (RuntimeException exc) {
+            appendLogAsync("Could not put the previous worlds back: " + exc.getMessage());
+        }
+    }
+
+    private void keepInterruptedRestore(RestoreRecovery.Result last) {
+        try {
+            restoreRecovery().settle(last.entry());
+            appendLogAsync("Kept the current worlds. Previous worlds: " + last.stagedPath());
+        } catch (RuntimeException exc) {
+            appendLogAsync("Could not keep the current worlds: " + exc.getMessage());
         }
     }
 
@@ -863,6 +968,10 @@ public class MainActivity extends AppCompatActivity {
     private void handleLaunchMinecraft() {
         if (PENDING_RESTORES.any()) {
             appendLog("A restore is still running. Open Minecraft after it finishes.");
+            return;
+        }
+        if (restoreJournal.hasEntry()) {
+            appendLog(getString(R.string.restore_unknown));
             return;
         }
         Intent launch = getPackageManager().getLaunchIntentForPackage(AdbScripts.MINECRAFT_PACKAGE);
