@@ -184,13 +184,22 @@ public class AdbScriptsTest {
     private static String runRestoreScript(
             java.nio.file.Path root, byte[] tarGz, String tag, int expectedExit, String redirect)
             throws Exception {
+        return runRestoreScript(root, tarGz, tag, expectedExit, redirect, Files.createDirectories(root.resolve("bin")));
+    }
+
+    /** Commands in {@code bin} replace the real ones, so a test can act in the middle of the script. */
+    private static String runRestoreScript(
+            java.nio.file.Path root, byte[] tarGz, String tag, int expectedExit, String redirect,
+            java.nio.file.Path bin) throws Exception {
         java.nio.file.Path tmp = Files.createDirectories(root.resolve("tmp"));
         Files.write(tmp.resolve("worldchest-restore-" + tag + ".tar.gz"), tarGz);
         String script = AdbScripts.buildStageAndRestoreScript(tag, Set.of("w1"), false)
                 .replace(AdbScripts.REMOTE_FILES_DIR, root.resolve("files").toString())
                 .replace(AdbScripts.REMOTE_TMP_DIR, tmp.toString());
-        Process process = new ProcessBuilder("/bin/sh", "-c", "(\n" + script + "\n)" + redirect)
-                .redirectErrorStream(true).start();
+        ProcessBuilder builder = new ProcessBuilder("/bin/sh", "-c", "(\n" + script + "\n)" + redirect)
+                .redirectErrorStream(true);
+        builder.environment().put("PATH", bin + File.pathSeparator + System.getenv("PATH"));
+        Process process = builder.start();
         String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         assertEquals(output, expectedExit, process.waitFor());
         assertFalse("the pushed world archive must not be left behind",
@@ -210,6 +219,55 @@ public class AdbScriptsTest {
         assertTrue(output, AdbScripts.parseRolledBackMarker(output));
         assertEquals("original", new String(Files.readAllBytes(world), StandardCharsets.UTF_8));
         assertFalse(Files.exists(root.resolve("files/games_pre_worldchest_bad1")));
+    }
+
+    /** Makes Minecraft recreate its games folder just before the library is moved back. */
+    private static java.nio.file.Path recreateGamesBeforeMoveBack(java.nio.file.Path root, boolean blockMoveOut)
+            throws Exception {
+        java.nio.file.Path bin = Files.createDirectories(root.resolve("bin"));
+        java.nio.file.Path mv = bin.resolve("mv");
+        String games = root.resolve("files/games").toString();
+        writeText(mv, "#!/bin/sh\n"
+                + "case \"$1>$2\" in\n"
+                + "*games_pre_worldchest_*\">" + games + "\") mkdir -p '" + games + "';;\n"
+                + "'" + games + "/games_pre_'*) " + (blockMoveOut ? "exit 1" : ":") + ";;\n"
+                + "esac\n"
+                + "exec /bin/mv \"$@\"\n");
+        assertTrue(mv.toFile().setExecutable(true));
+        return bin;
+    }
+
+    @Test
+    public void rollbackNeverNestsTheLibraryWhenMinecraftRecreatesItsFolder() throws Exception {
+        java.nio.file.Path root = Files.createTempDirectory("wc-restore");
+        java.nio.file.Path old = root.resolve("files/games/com.mojang/minecraftWorlds/old/level.dat");
+        Files.createDirectories(old.getParent());
+        writeText(old, "original");
+
+        String output = runRestoreScript(root, "not a tar".getBytes(StandardCharsets.UTF_8), "race1", 1, "",
+                recreateGamesBeforeMoveBack(root, false));
+
+        assertFalse(output, AdbScripts.parseRolledBackMarker(output));
+        assertFalse(Files.exists(root.resolve("files/games/games_pre_worldchest_race1")));
+        assertEquals("original", readText(
+                root.resolve("files/games_pre_worldchest_race1/com.mojang/minecraftWorlds/old/level.dat")));
+        assertTrue(AdbScripts.describeFailedRestore(output, "race1")
+                .contains(AdbScripts.REMOTE_FILES_DIR + "/games_pre_worldchest_race1"));
+    }
+
+    @Test
+    public void failedRollbackNamesTheNestedFolderWhenTheLibraryCannotBeMovedOut() throws Exception {
+        java.nio.file.Path root = Files.createTempDirectory("wc-restore");
+        java.nio.file.Path old = root.resolve("files/games/com.mojang/minecraftWorlds/old/level.dat");
+        Files.createDirectories(old.getParent());
+        writeText(old, "original");
+
+        String output = runRestoreScript(root, "not a tar".getBytes(StandardCharsets.UTF_8), "race2", 1, "",
+                recreateGamesBeforeMoveBack(root, true));
+
+        assertTrue(Files.exists(root.resolve("files/games/games_pre_worldchest_race2")));
+        assertTrue(AdbScripts.describeFailedRestore(output, "race2")
+                .contains(AdbScripts.REMOTE_GAMES_DIR + "/games_pre_worldchest_race2"));
     }
 
     @Test
@@ -278,6 +336,15 @@ public class AdbScriptsTest {
         assertFalse(Files.exists(stale));
         assertTrue(Files.exists(active));
         assertTrue(Files.exists(other));
+    }
+
+    // The Android API used to compile the tests has no Files.writeString or Files.readString.
+    private static void writeText(java.nio.file.Path file, String text) throws IOException {
+        Files.write(file, text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String readText(java.nio.file.Path file) throws IOException {
+        return new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
     }
 
     private static void addTarFile(TarArchiveOutputStream tos, String name, byte[] data) throws Exception {

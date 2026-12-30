@@ -42,6 +42,7 @@ public final class AdbScripts {
     public static final String REMOTE_TMP_DIR = "/data/local/tmp";
     public static final String STAGED_MARKER_PREFIX = "WORLDCHEST_STAGED=";
     private static final String ROLLED_BACK_MARKER_PREFIX = "WORLDCHEST_ROLLED_BACK=";
+    private static final String NESTED = "nested";
     public static final int MAX_ENTRIES = 10_000;
     public static final long DEFAULT_MAX_TAR_BYTES = 512L * 1024L * 1024L;
 
@@ -492,7 +493,7 @@ public final class AdbScripts {
     public static String buildStageAndRestoreScript(
             String timestampTag, Set<String> expectedWorldIds, boolean preserveUnselected) {
         String validTag = validateTimestampTag(timestampTag);
-        String stagedPath = REMOTE_FILES_DIR + "/games_pre_worldchest_" + validTag;
+        String stagedPath = stagedPath(validTag);
         String remoteTar = REMOTE_TMP_DIR + "/worldchest-restore-" + validTag + ".tar.gz";
 
         String qGames = posixQuote(REMOTE_GAMES_DIR);
@@ -536,11 +537,7 @@ public final class AdbScripts {
         // connection cannot stop the script between those steps.
         // The staged marker is written with "|| :" because a failed write would otherwise skip
         // both the restore and the rollback.
-        String qFailed = posixQuote(REMOTE_FILES_DIR + "/games_failed_worldchest_" + validTag);
-        String rollback = "if { [ ! -e " + qGames + " ] || mv " + qGames + " " + qFailed + "; }"
-                + " && { [ ! -e " + qStaged + " ] || mv " + qStaged + " " + qGames + "; };"
-                + " then echo " + ROLLED_BACK_MARKER_PREFIX + "1;"
-                + " else echo " + ROLLED_BACK_MARKER_PREFIX + "0; fi";
+        String rollback = buildRollbackStep(validTag);
         // The EXIT trap removes the pushed archive even when the connection is gone by then.
         return "trap '' HUP PIPE; trap " + posixQuote("rm -f " + qTar) + " EXIT; if [ -e " + qStaged + " ]; then echo \"Staged backup already exists\" >&2; exit 1; fi"
                 + " && if [ -d " + qGames + " ]; then mv " + qGames + " " + qStaged + " || exit 1;"
@@ -550,6 +547,43 @@ public final class AdbScripts {
                 + preserve
                 + " && for wid in " + quotedIds + "; do [ -f " + qWorlds + "/\"$wid\"/level.dat ] || exit 1; done"
                 + " && chmod -R g+rwX " + qGames + " ) || { " + rollback + "; exit 1; }; }";
+    }
+
+    /** Where a restore keeps the library it replaces. */
+    public static String stagedPath(String timestampTag) {
+        return REMOTE_FILES_DIR + "/games_pre_worldchest_" + validateTimestampTag(timestampTag);
+    }
+
+    /** Where mv puts the kept library if games already exists at that moment. */
+    private static String nestedPath(String timestampTag) {
+        return REMOTE_GAMES_DIR + "/games_pre_worldchest_" + validateTimestampTag(timestampTag);
+    }
+
+    /** Sets the partial copy aside (never deletes it) and moves the previous library back. */
+    private static String buildRollbackStep(String validTag) {
+        String qGames = posixQuote(REMOTE_GAMES_DIR);
+        String qStaged = posixQuote(stagedPath(validTag));
+        String qFailed = posixQuote(REMOTE_FILES_DIR + "/games_failed_worldchest_" + validTag);
+        // If Minecraft recreates games after the check, mv nests the library inside it and succeeds.
+        // The library is then moved out again; if even that fails, the marker says it is nested.
+        String qNested = posixQuote(nestedPath(validTag));
+        return "if { [ ! -e " + qGames + " ] || mv " + qGames + " " + qFailed + "; }"
+                + " && { [ ! -e " + qStaged + " ] || { [ ! -e " + qGames + " ] && mv " + qStaged + " " + qGames
+                + " && { [ ! -e " + qNested + " ] || { mv " + qNested + " " + qStaged + "; false; }; }; }; };"
+                + " then echo " + ROLLED_BACK_MARKER_PREFIX + "1;"
+                + " elif [ -e " + qNested + " ]; then echo " + ROLLED_BACK_MARKER_PREFIX + NESTED + ";"
+                + " else echo " + ROLLED_BACK_MARKER_PREFIX + "0; fi";
+    }
+
+    /** Says where the previous worlds are after a restore or a rollback failed. */
+    public static String describeFailedRestore(String stdout, String timestampTag) {
+        if (parseRolledBackMarker(stdout)) {
+            return "The previous worlds were put back.";
+        }
+        if (hasMarkerLine(stdout, ROLLED_BACK_MARKER_PREFIX + NESTED)) {
+            return "The previous worlds are at " + nestedPath(timestampTag) + ".";
+        }
+        return "The previous worlds may still be at " + stagedPath(timestampTag) + ".";
     }
 
     /**
