@@ -1,6 +1,7 @@
 package com.combsmith.worldchest.adb;
 
 import com.combsmith.worldchest.domain.DeviceAccessException;
+import com.combsmith.worldchest.domain.UnsafeArchiveException;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -70,12 +71,16 @@ public final class RestoreJournal {
             throw new DeviceAccessException("The note about the last restore could not be read", exc);
         }
         String worldIdsStr = props.getProperty("world_ids", "");
-        return new Entry(
-                props.getProperty("tag"),
-                props.getProperty("snapshot_id", ""),
-                props.getProperty("model", ""),
-                props.getProperty("game_version", ""),
-                worldIdsStr.isEmpty() ? List.of() : List.of(worldIdsStr.split("\n")));
+        try {
+            return new Entry(
+                    props.getProperty("tag"),
+                    props.getProperty("snapshot_id", ""),
+                    props.getProperty("model", ""),
+                    props.getProperty("game_version", ""),
+                    worldIdsStr.isEmpty() ? List.of() : List.of(worldIdsStr.split("\n")));
+        } catch (UnsafeArchiveException exc) {
+            throw new DeviceAccessException("The note about the last restore could not be read", exc);
+        }
     }
 
     public void clear() {

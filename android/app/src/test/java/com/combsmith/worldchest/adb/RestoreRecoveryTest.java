@@ -61,6 +61,18 @@ public class RestoreRecoveryTest {
     }
 
     @Test
+    public void aNoteWithAnInvalidTagIsReportedAsUnreadable() throws IOException {
+        Files.writeString(new File(dir, "pending-restore.properties").toPath(), "tag=../../x\n");
+        assertThrows(DeviceAccessException.class, () -> journal.load());
+    }
+
+    @Test
+    public void aNoteWithoutATagIsReportedAsUnreadable() throws IOException {
+        Files.writeString(new File(dir, "pending-restore.properties").toPath(), "snapshot_id=s\n");
+        assertThrows(DeviceAccessException.class, () -> journal.load());
+    }
+
+    @Test
     public void withoutAStartedRestoreTheDeviceIsNotAsked() {
         assertEquals(RestoreRecovery.Outcome.NONE, recovery.check().outcome());
         assertTrue(device.calls.isEmpty());
