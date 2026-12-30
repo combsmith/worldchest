@@ -871,7 +871,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void offerUndo(RestoreRecovery.Result last) {
-        appendLogAsync("The last restore stopped partway. Previous worlds: " + last.stagedPath());
+        appendLogAsync("The last restore stopped partway. Previous worlds, if the device had any, are kept at: " + last.stagedPath());
         runOnUiThread(() -> showDialog(new AlertDialog.Builder(this)
                 .setTitle(R.string.restore_interrupted_title)
                 .setMessage(R.string.restore_interrupted_message)
@@ -893,7 +893,7 @@ public class MainActivity extends AppCompatActivity {
     private void keepInterruptedRestore(RestoreRecovery.Result last) {
         try {
             restoreRecovery().settle(last.entry());
-            appendLogAsync("Kept the current worlds. Previous worlds: " + last.stagedPath());
+            appendLogAsync("Kept the current worlds. Previous worlds, if the device had any, are kept at: " + last.stagedPath());
         } catch (RuntimeException exc) {
             appendLogAsync("Could not keep the current worlds: " + exc.getMessage());
         }
