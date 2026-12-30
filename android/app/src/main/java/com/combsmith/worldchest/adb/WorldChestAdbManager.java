@@ -61,6 +61,8 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager implemen
     // A notification reply may have to finish within 10 seconds, so both waits together stay below that.
     private static final long PAIRING_DISCOVERY_SECONDS = 4L;
     private static final long PAIRING_TIMEOUT_SECONDS = 4L;
+    // The stream ended before the command reported how it went.
+    private static final int NO_EXIT_CODE = -1;
     private static final int STOP_POLL_ATTEMPTS = 20;
     private static final long STOP_POLL_INTERVAL_MS = 250L;
     private static final BouncyCastleProvider BC_PROVIDER = new BouncyCastleProvider();
@@ -232,7 +234,7 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager implemen
                     new IdleTimeoutInputStream(stream.openInputStream(), stream, timeoutMillis), RC_MARKER);
             int idx = raw.lastIndexOf(RC_MARKER);
             if (idx < 0) {
-                return new ShellResult(-1, raw.trim());
+                return new ShellResult(NO_EXIT_CODE, raw.trim());
             }
             String body = raw.substring(0, idx).trim();
             String rcTail = raw.substring(idx + RC_MARKER.length()).trim();
@@ -360,6 +362,9 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager implemen
             ShellResult stageRes;
             try {
                 stageRes = runShell(script, ARCHIVE_TIMEOUT_MS);
+                if (stageRes.exitCode() == NO_EXIT_CODE) {
+                    throw new DeviceAccessException("the connection closed before the restore ended");
+                }
             } catch (DeviceAccessException exc) {
                 throw new DeviceAccessException(
                         "Lost contact with the device during the restore, so its result is unknown. "
