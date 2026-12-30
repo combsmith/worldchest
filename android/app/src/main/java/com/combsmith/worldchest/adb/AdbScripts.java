@@ -79,7 +79,9 @@ public final class AdbScripts {
         /** Restored on a device that had no library before. */
         RESTORED,
         UNCHANGED,
-        INTERRUPTED
+        INTERRUPTED,
+        /** Interrupted, and the previous library sits inside games, at {@link #nestedPath}. */
+        INTERRUPTED_NESTED
     }
 
     private AdbScripts() {
@@ -575,7 +577,7 @@ public final class AdbScripts {
     }
 
     /** Where mv puts the kept library if games already exists at that moment. */
-    private static String nestedPath(String timestampTag) {
+    public static String nestedPath(String timestampTag) {
         return REMOTE_GAMES_DIR + "/games_pre_worldchest_" + validateTimestampTag(timestampTag);
     }
 
@@ -607,8 +609,8 @@ public final class AdbScripts {
                 + "case \"$jobs\" in *'worldchest-restore-'\"job-\"" + posixQuote(validTag + ";") + "*) state=RUNNING;; "
                 + "*) if [ \"$phase\" = " + PHASE_RESTORED + " ]; then"
                 + " if [ -e " + qStaged + " ]; then state=RESTORED_KEPT_PREVIOUS; else state=RESTORED; fi;"
-                + " elif [ -e " + qStaged + " ] || [ -e " + posixQuote(nestedPath(validTag)) + " ]"
-                + " || [ \"$phase\" = " + PHASE_EMPTY + " ]; then state=INTERRUPTED;"
+                + " elif [ -e " + qStaged + " ] || [ \"$phase\" = " + PHASE_EMPTY + " ]; then state=INTERRUPTED;"
+                + " elif [ -e " + posixQuote(nestedPath(validTag)) + " ]; then state=INTERRUPTED_NESTED;"
                 + " else state=UNCHANGED; fi;; esac; "
                 + "echo " + RESTORE_STATE_MARKER_PREFIX + "$state";
     }

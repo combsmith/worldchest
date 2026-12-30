@@ -73,7 +73,7 @@ public class RestoreRecoveryTest {
         assertTrue(reopened.hasEntry());
         assertEquals(ENTRY, reopened.load());
 
-        recovery.settle(ENTRY);
+        assertTrue(recovery.settle(ENTRY));
 
         assertFalse(reopened.hasEntry());
         assertNull(reopened.load());
@@ -90,6 +90,8 @@ public class RestoreRecoveryTest {
                 {AdbScripts.RestoreState.RESTORED, RestoreRecovery.Outcome.RESTORED, null},
                 {AdbScripts.RestoreState.UNCHANGED, RestoreRecovery.Outcome.UNCHANGED, null},
                 {AdbScripts.RestoreState.INTERRUPTED, RestoreRecovery.Outcome.INTERRUPTED, staged},
+                {AdbScripts.RestoreState.INTERRUPTED_NESTED, RestoreRecovery.Outcome.INTERRUPTED,
+                        AdbScripts.nestedPath("tag1")},
         };
         for (Object[] c : cases) {
             device.state = (AdbScripts.RestoreState) c[0];
@@ -99,6 +101,18 @@ public class RestoreRecoveryTest {
             assertEquals(c[2], result.stagedPath());
             assertTrue(journal.hasEntry());
         }
+    }
+
+    @Test
+    public void settlingAnOlderRestoreLeavesANewerEntryTracked() {
+        RestoreJournal.Entry newer = new RestoreJournal.Entry(
+                "tag2", "snap-2", "SM-S901U", "1.26.71", List.of("w=2"));
+        journal.save(newer);
+
+        assertFalse(recovery.settle(ENTRY));
+
+        assertEquals(newer, journal.load());
+        assertTrue(device.calls.isEmpty());
     }
 
     @Test

@@ -795,7 +795,7 @@ public class MainActivity extends AppCompatActivity {
             finishRestore(engine, entry, stagedPath);
         } catch (RuntimeException exc) {
             if (started) {
-                appendLogAsync("Lost contact during the restore: " + exc.getMessage());
+                appendLogAsync("The restore did not finish: " + exc.getMessage());
                 checkLastRestore();
             } else {
                 appendLogAsync("Restore failed: " + exc.getMessage());
@@ -895,8 +895,9 @@ public class MainActivity extends AppCompatActivity {
 
     private void keepInterruptedRestore(RestoreRecovery.Result last) {
         try {
-            restoreRecovery().settle(last.entry());
-            appendLogAsync("Kept the current worlds. Previous worlds, if the device had any, are kept at: " + last.stagedPath());
+            if (restoreRecovery().settle(last.entry())) {
+                appendLogAsync("Kept the current worlds. Previous worlds, if the device had any, are kept at: " + last.stagedPath());
+            }
         } catch (RuntimeException exc) {
             appendLogAsync("Could not keep the current worlds: " + exc.getMessage());
         }

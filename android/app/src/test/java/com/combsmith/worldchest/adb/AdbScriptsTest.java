@@ -455,7 +455,7 @@ public class AdbScriptsTest {
         java.nio.file.Path earlier = root.resolve("files/games_failed_worldchest_nest/keep");
         Files.createDirectories(earlier.getParent());
         writeText(earlier, "first partial copy");
-        assertEquals(AdbScripts.RestoreState.INTERRUPTED, inspect(root, "nest"));
+        assertEquals(AdbScripts.RestoreState.INTERRUPTED_NESTED, inspect(root, "nest"));
 
         runScript(mapPaths(root, AdbScripts.buildUndoRestoreScript("nest")));
 

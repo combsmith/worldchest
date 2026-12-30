@@ -51,6 +51,8 @@ public final class RestoreRecovery {
             case RESTORED -> new Result(Outcome.RESTORED, entry, null);
             case UNCHANGED -> new Result(Outcome.UNCHANGED, entry, null);
             case INTERRUPTED -> new Result(Outcome.INTERRUPTED, entry, staged);
+            case INTERRUPTED_NESTED ->
+                    new Result(Outcome.INTERRUPTED, entry, AdbScripts.nestedPath(entry.tag()));
         };
     }
 
@@ -65,9 +67,14 @@ public final class RestoreRecovery {
         settle(entry);
     }
 
-    /** The result is known and handled: stop tracking the restore. */
-    public void settle(RestoreJournal.Entry entry) {
+    /** The result is known and handled: stop tracking the restore. False if the journal holds another entry. */
+    public boolean settle(RestoreJournal.Entry entry) {
+        // A late tap about an older restore must not stop tracking a newer one.
+        if (!entry.equals(journal.load())) {
+            return false;
+        }
         journal.clear();
         device.forgetRestore(entry.tag());
+        return true;
     }
 }
