@@ -805,8 +805,11 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    /** Records a restore whose worlds are verified on the device, then stops tracking it. */
-    private void finishRestore(VaultEngine engine, RestoreJournal.Entry entry, String stagedPath) {
+    /**
+     * Records a restore whose worlds are verified on the device, then stops tracking it.
+     * Returns false when the receipt could not be saved and the entry is kept unsettled.
+     */
+    private boolean finishRestore(VaultEngine engine, RestoreJournal.Entry entry, String stagedPath) {
         VaultEngine.RestoreReceipt receipt;
         try {
             receipt = engine.recordRestoreReceipt(
@@ -818,7 +821,7 @@ public class MainActivity extends AppCompatActivity {
             appendLogAsync("Worlds were restored from " + entry.snapshotId()
                     + ", but the receipt could not be saved: " + exc.getMessage()
                     + " Previous worlds: " + stagedPath);
-            return;
+            return false;
         }
         lastReceiptId = receipt.receiptId();
         lastRestoredWorldIds = entry.worldIds();
@@ -827,6 +830,7 @@ public class MainActivity extends AppCompatActivity {
                 + " worlds=" + entry.worldIds().size()
                 + " staged=" + stagedPath);
         restoreRecovery().settle(entry);
+        return true;
     }
 
     private RestoreRecovery restoreRecovery() {
@@ -857,8 +861,7 @@ public class MainActivity extends AppCompatActivity {
                 return false;
             case RESTORED:
                 appendLogAsync("The last restore finished without WorldChest hearing back.");
-                finishRestore(requireVault(), last.entry(), last.stagedPath());
-                return true;
+                return finishRestore(requireVault(), last.entry(), last.stagedPath());
             case UNCHANGED:
                 recovery.settle(last.entry());
                 appendLogAsync("The last restore did not go through. The worlds from before it are in place.");
