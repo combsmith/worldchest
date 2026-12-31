@@ -30,6 +30,7 @@ public class RestoreRecoveryTest {
     private static final class FakeDevice implements RestoreRecovery.Device {
         AdbScripts.RestoreState state = AdbScripts.RestoreState.UNCHANGED;
         boolean undoFails;
+        boolean forgetFails;
         final List<String> calls = new ArrayList<>();
 
         @Override
@@ -49,6 +50,9 @@ public class RestoreRecoveryTest {
         @Override
         public void forgetRestore(String tag) {
             calls.add("forget " + tag);
+            if (forgetFails) {
+                throw new DeviceAccessException("connection lost");
+            }
         }
     }
 
@@ -168,5 +172,67 @@ public class RestoreRecoveryTest {
 
         assertEquals("content://vault/a", journal.load().vaultId());
         assertEquals("", ENTRY.vaultId());
+    }
+
+    @Test
+    public void receiptIdSurvivesARestart() {
+        RestoreJournal.Entry withId = new RestoreJournal.Entry(
+                "tag1", "snap-1", "SM-S901U", "1.26.71", List.of("w=2"), "Vault", "rcpt-20260101-abcd1234");
+        journal.save(withId);
+        assertEquals(withId, new RestoreJournal(dir).load());
+        assertEquals("rcpt-20260101-abcd1234", new RestoreJournal(dir).load().receiptId());
+    }
+
+    @Test
+    public void anOldNoteWithoutAReceiptIdStillLoadsAndSettles() throws IOException {
+        Files.write(new File(dir, "pending-restore.properties").toPath(),
+                "tag=tag1\nsnapshot_id=snap-1\n".getBytes(StandardCharsets.UTF_8));
+        RestoreJournal.Entry old = journal.load();
+        assertEquals("", old.receiptId());
+        assertTrue(recovery.settle(old));
+        assertFalse(journal.hasEntry());
+    }
+
+    @Test
+    public void aNoteWithAnInvalidReceiptIdIsReportedAsUnreadable() throws IOException {
+        Files.write(new File(dir, "pending-restore.properties").toPath(),
+                "tag=tag1\nreceipt_id=../../x\n".getBytes(StandardCharsets.UTF_8));
+        assertThrows(DeviceAccessException.class, () -> journal.load());
+    }
+
+    @Test
+    public void aCleanupFailureAfterTheNoteIsClearedIsNotAFailedRestore() {
+        journal.save(ENTRY);
+        device.forgetFails = true;
+        List<String> log = new ArrayList<>();
+
+        assertTrue(recovery.settleCompleted(ENTRY, log::add));
+
+        assertFalse(journal.hasEntry());
+        assertEquals(1, log.size());
+        assertTrue(log.get(0), log.get(0).contains("only the cleanup failed"));
+    }
+
+    @Test
+    public void aSettleFailureThatLeavesTheNoteReportsItUnsettled() throws IOException {
+        journal.save(ENTRY);
+        File blocked = new File(dir, "pending-restore.properties");
+        // Replace the note with a non-empty directory so clearing it fails.
+        assertTrue(blocked.delete());
+        assertTrue(blocked.mkdir());
+        assertTrue(new File(blocked, "x").createNewFile());
+        List<String> log = new ArrayList<>();
+
+        assertFalse(recovery.settleCompleted(ENTRY, log::add));
+        assertEquals(1, log.size());
+    }
+
+    @Test
+    public void aCleanSettleLogsNothingAndReportsSettled() {
+        journal.save(ENTRY);
+        List<String> log = new ArrayList<>();
+        assertTrue(recovery.settleCompleted(ENTRY, log::add));
+        assertTrue(log.isEmpty());
+        assertFalse(journal.hasEntry());
     }
 }

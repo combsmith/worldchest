@@ -2,6 +2,8 @@ package com.combsmith.worldchest.adb;
 
 import com.combsmith.worldchest.domain.DeviceAccessException;
 
+import java.util.function.Consumer;
+
 /** Finds out how a restore ended when its result never arrived, and undoes one that stopped partway. */
 public final class RestoreRecovery {
     public enum Outcome {
@@ -76,5 +78,23 @@ public final class RestoreRecovery {
         journal.clear();
         device.forgetRestore(entry.tag());
         return true;
+    }
+
+    /**
+     * Settles a restore whose worlds are verified and whose receipt is saved. A failure here is
+     * only cleanup, so it is reported through {@code log} and never as a failed restore. Returns
+     * true when the note is gone, false when it remains and the next connection will finish it.
+     */
+    public boolean settleCompleted(RestoreJournal.Entry entry, Consumer<String> log) {
+        try {
+            settle(entry);
+        } catch (RuntimeException exc) {
+            log.accept("The restore is complete; only the cleanup failed: " + exc.getMessage());
+        }
+        try {
+            return !entry.equals(journal.load());
+        } catch (RuntimeException unreadable) {
+            return false;
+        }
     }
 }

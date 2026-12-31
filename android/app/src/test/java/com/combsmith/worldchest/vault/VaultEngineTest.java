@@ -112,32 +112,54 @@ public class VaultEngineTest {
     }
 
     @Test
-    public void findRestoreReceiptReusesRetryAndToleratesNullPathAndCorruptReceipts() throws Exception {
-        File vaultDir = tmp.newFolder("vault-find");
+    public void recordingUnderAChosenReceiptIdWritesOneReceiptOnRetry() throws Exception {
+        File vaultDir = tmp.newFolder("vault-receipt-id");
         VaultEngine engine = new VaultEngine(new FileStorageTarget(vaultDir));
         engine.recordConsent(true, true, "Parent");
         List<String> worlds = List.of("-HMER0M9SSU=");
 
-        assertNull(engine.findRestoreReceipt("snap-1", worlds, "/prev/a"));
-
-        VaultEngine.RestoreReceipt first =
-                engine.recordRestoreReceipt("snap-1", "adb", "Pixel", null, worlds, "/prev/a");
-        VaultEngine.RestoreReceipt found = engine.findRestoreReceipt("snap-1", worlds, "/prev/a");
-        assertEquals(first.receiptId(), found.receiptId());
-
-        // A null previous-worlds path never matches an earlier receipt for the same snapshot.
-        assertNull(engine.findRestoreReceipt("snap-1", worlds, null));
-        // A different restore of the same snapshot has a different path.
-        assertNull(engine.findRestoreReceipt("snap-1", worlds, "/prev/b"));
-
-        // A corrupt unrelated receipt neither throws nor blocks recording a new receipt.
+        // A corrupt unrelated receipt never blocks recording this restore's receipt.
         File corrupt = new File(new File(vaultDir, "receipts"), "rcpt-corrupt.json");
+        corrupt.getParentFile().mkdirs();
         Files.write(corrupt.toPath(), "{not json".getBytes(StandardCharsets.UTF_8));
-        assertNull(engine.findRestoreReceipt("snap-1", worlds, "/prev/b"));
-        assertEquals(first.receiptId(), engine.findRestoreReceipt("snap-1", worlds, "/prev/a").receiptId());
-        VaultEngine.RestoreReceipt second =
-                engine.recordRestoreReceipt("snap-1", "adb", "Pixel", null, worlds, "/prev/b");
-        assertEquals(second.receiptId(), engine.findRestoreReceipt("snap-1", worlds, "/prev/b").receiptId());
+
+        String id = engine.newRestoreReceiptId();
+        for (String stagedPath : new String[] {null, "/prev/a"}) {
+            String chosen = engine.newRestoreReceiptId();
+            VaultEngine.RestoreReceipt first = engine.recordRestoreReceipt(
+                    chosen, "snap-1", "adb", "Pixel", null, worlds, stagedPath);
+            VaultEngine.RestoreReceipt retry = engine.recordRestoreReceipt(
+                    chosen, "snap-1", "adb", "Pixel", null, worlds, stagedPath);
+            assertEquals(chosen, first.receiptId());
+            assertEquals(first, retry);
+        }
+        assertEquals(2, new File(vaultDir, "receipts").list((d, n) -> n.startsWith("rcpt-2")).length);
+        assertFalse(new File(new File(vaultDir, "receipts"), id + ".json").exists());
+    }
+
+    @Test
+    public void recordingWithoutAnIdStillWorksAndAnUnreadableReceiptUnderTheIdIsReplaced() throws Exception {
+        File vaultDir = tmp.newFolder("vault-receipt-old");
+        VaultEngine engine = new VaultEngine(new FileStorageTarget(vaultDir));
+        engine.recordConsent(true, true, "Parent");
+        List<String> worlds = List.of("-HMER0M9SSU=");
+
+        VaultEngine.RestoreReceipt old = engine.recordRestoreReceipt(
+                "", "snap-1", "adb", "Pixel", null, worlds, null);
+        assertTrue(old.receiptId().startsWith("rcpt-"));
+
+        File broken = new File(new File(vaultDir, "receipts"), "rcpt-broken-1.json");
+        Files.write(broken.toPath(), "{not json".getBytes(StandardCharsets.UTF_8));
+        VaultEngine.RestoreReceipt replaced = engine.recordRestoreReceipt(
+                "rcpt-broken-1", "snap-1", "adb", "Pixel", null, worlds, null);
+        assertEquals("rcpt-broken-1", replaced.receiptId());
+
+        try {
+            engine.recordRestoreReceipt("../x", "snap-1", "adb", "Pixel", null, worlds, null);
+            fail("an unsafe receipt id must be rejected");
+        } catch (WorldChestException expected) {
+            // expected
+        }
     }
 
     @Test

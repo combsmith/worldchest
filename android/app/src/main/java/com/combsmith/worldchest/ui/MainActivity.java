@@ -807,7 +807,7 @@ public class MainActivity extends AppCompatActivity {
             }
             RestoreJournal.Entry entry = new RestoreJournal.Entry(newTimestampTag(), latest.snapshotId(),
                     lastModel, liveVersion == null ? "" : liveVersion.toString(), worldIds,
-                    engine.storage().getDisplayLabel());
+                    engine.storage().getDisplayLabel(), engine.newRestoreReceiptId());
             restoreJournal.save(entry);
             started = true;
             String stagedPath = WorldChestAdbManager.getInstance(this)
@@ -832,13 +832,10 @@ public class MainActivity extends AppCompatActivity {
     private boolean finishRestore(VaultEngine engine, RestoreJournal.Entry entry, String stagedPath) {
         VaultEngine.RestoreReceipt receipt;
         try {
-            receipt = engine.findRestoreReceipt(entry.snapshotId(), entry.worldIds(), stagedPath);
-            if (receipt == null) {
-                receipt = engine.recordRestoreReceipt(
-                        entry.snapshotId(), "adb", entry.model(),
-                        entry.gameVersion().isEmpty() ? null : BedrockVersion.parse(entry.gameVersion()),
-                        entry.worldIds(), stagedPath);
-            }
+            receipt = engine.recordRestoreReceipt(
+                    entry.receiptId(), entry.snapshotId(), "adb", entry.model(),
+                    entry.gameVersion().isEmpty() ? null : BedrockVersion.parse(entry.gameVersion()),
+                    entry.worldIds(), stagedPath);
         } catch (RuntimeException exc) {
             // Keep the journal entry so a later connection can retry recording the receipt.
             appendLogAsync("Worlds were restored from " + entry.snapshotId()
@@ -853,8 +850,7 @@ public class MainActivity extends AppCompatActivity {
                 + " snapshot=" + entry.snapshotId()
                 + " worlds=" + entry.worldIds().size()
                 + " staged=" + stagedPath);
-        restoreRecovery().settle(entry);
-        return true;
+        return restoreRecovery().settleCompleted(entry, this::appendLogAsync);
     }
 
     private void offerSettleWithoutReceipt(RestoreJournal.Entry entry, int messageRes) {
