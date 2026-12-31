@@ -12,7 +12,7 @@ from worldchest.brand import (
     SUPPORT_EMAIL,
 )
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = [
     "BRAND_NAME",

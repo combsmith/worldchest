@@ -8,7 +8,7 @@ be rewound to an earlier save on parent-owned storage.
 > OR MICROSOFT. "Minecraft" is used only as a secondary title, never in the
 > brand, domain, handles, or package names, per the Minecraft Usage Guidelines.
 
-**Status:** `v0.3.0` (`STACK=backend-python`, Python 3.12+ zero runtime dependencies, plus standalone pure Java 17 Android companion under `android/`).
+**Status:** `v0.4.0` (`STACK=backend-python`, Python 3.12+ zero runtime dependencies, plus standalone pure Java 17 Android companion under `android/`).
 Published by **CombSmith LLC** (`support@combsmith.com`) at
 [worldchest.combsmith.com](https://worldchest.combsmith.com/).
 Planning artifacts (brainstorm, market research, decision brief, OST, and PRD) live in
@@ -88,7 +88,7 @@ The server binds exclusively to `127.0.0.1` so world data stays on the parent's 
 
 ## Privacy (COPPA / GDPR-K)
 
-WorldChest `v0.3.0` is strictly local-first and parent-owned: no CombSmith cloud backend, no telemetry, and no transmission of player worlds or minor personal data to CombSmith servers. Parents choose their own backup folder during setup. Any future hosted cloud-storage tier requires parent-consent flows and minor-data handling safeguards before storing user content. See [`CHANGELOG.md`](./CHANGELOG.md) for release history.
+WorldChest `v0.4.0` is strictly local-first and parent-owned: no CombSmith cloud backend, no telemetry, and no transmission of player worlds or minor personal data to CombSmith servers. Parents choose their own backup folder during setup. Any future hosted cloud-storage tier requires parent-consent flows and minor-data handling safeguards before storing user content. See [`CHANGELOG.md`](./CHANGELOG.md) for release history.
 
 ## Working here
 

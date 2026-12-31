@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-31
+
+Easier setup, world pictures, and safer restores in the Android app. This is a test
+build: read **Known limits** before restoring worlds on Android.
+
 ### Added
 - **World pictures:** the Android app lists scanned worlds with their Minecraft picture, name, last-played date and size, and shows the same when choosing a world to export.
 - **Launch Minecraft:** a button opens the game, for checking worlds after a restore.
@@ -24,8 +29,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - **Saved consent stays visible:** reopening the Android app shows the saved parent consent in Step 1 instead of an empty form.
 - **Interrupted Android restores:** if the connection drops or the app closes during a restore, WorldChest finds out how it ended at the next connection. It records a restore that finished, and offers to put the previous worlds back if it stopped partway. Until then it won't back up, restore again or open Minecraft.
+- **Lost connections during a restore:** the message says contact was lost and what is known about the worlds, whichever step it happened in.
 - **Failed Android restores:** the previous worlds can no longer end up inside the new `games` folder when Minecraft recreates it during a rollback.
 - **Stalled ADB reads:** a timeout is always reported as one, even while the stream is still closing.
+
+### Known limits
+Found while testing this version's Android app on a Samsung S22 (Android 16):
+- **A restore also removes resource packs, settings and screenshots from the game.** They are kept with the previous worlds in a `games_pre_worldchest_*` folder, which the phone's own file app may not open.
+- **A backup skips a world folder that has no `level.dat`** and still reports "Backup complete".
+- **Restore offers only the newest readable backup.** If a world is lost and a backup runs afterwards, Restore can't bring that world back; Export can still reach older backups, one world at a time.
+- **"Keep current worlds" after an interrupted restore can leave an incomplete set of worlds.** "Put previous worlds back" is the safe choice.
+- **A backup in a folder on the same phone is lost if the phone is lost or broken.** Copy the backup folder to a computer or another device.
 
 ## [0.3.0] - 2026-12-27
 
