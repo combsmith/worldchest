@@ -19,6 +19,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -51,7 +52,7 @@ import io.github.muntashirakon.adb.AdbStream;
 import io.github.muntashirakon.adb.android.AdbMdns;
 
 /** Embedded libadb-android loopback connection manager for on-device Wireless Debugging. */
-public final class WorldChestAdbManager extends AbsAdbConnectionManager {
+public final class WorldChestAdbManager extends AbsAdbConnectionManager implements RestoreRecovery.Device {
     private static final String LOOPBACK_HOST = "127.0.0.1";
     private static final String RC_MARKER = "__WC_RC__";
     private static final String PUSH_RC_MARKER = "WORLDCHEST_PUSH_RC:";
@@ -61,6 +62,8 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager {
     // A notification reply may have to finish within 10 seconds, so both waits together stay below that.
     private static final long PAIRING_DISCOVERY_SECONDS = 4L;
     private static final long PAIRING_TIMEOUT_SECONDS = 4L;
+    // The stream ended before the command reported how it went.
+    private static final int NO_EXIT_CODE = -1;
     private static final int STOP_POLL_ATTEMPTS = 20;
     private static final long STOP_POLL_INTERVAL_MS = 250L;
     private static final BouncyCastleProvider BC_PROVIDER = new BouncyCastleProvider();
@@ -232,7 +235,7 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager {
                     new IdleTimeoutInputStream(stream.openInputStream(), stream, timeoutMillis), RC_MARKER);
             int idx = raw.lastIndexOf(RC_MARKER);
             if (idx < 0) {
-                return new ShellResult(-1, raw.trim());
+                return new ShellResult(NO_EXIT_CODE, raw.trim());
             }
             String body = raw.substring(0, idx).trim();
             String rcTail = raw.substring(idx + RC_MARKER.length()).trim();
@@ -240,6 +243,8 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager {
             String rcToken = newline >= 0 ? rcTail.substring(0, newline).trim() : rcTail;
             int exitCode = Integer.parseInt(rcToken);
             return new ShellResult(exitCode, body);
+        } catch (IOException exc) {
+            throw new ConnectionLostException("ADB shell command failed: " + exc.getMessage(), exc);
         } catch (Exception exc) {
             throw new DeviceAccessException("ADB shell command failed: " + exc.getMessage(), exc);
         }
@@ -253,6 +258,9 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager {
     /** Stops Minecraft and returns only once its process is gone, so world files stop changing. */
     public void stopMinecraft() {
         ShellResult stopRes = runShell("am force-stop " + AdbScripts.MINECRAFT_PACKAGE);
+        if (stopRes.exitCode() == NO_EXIT_CODE) {
+            throw new ConnectionLostException("the connection closed while stopping Minecraft", null);
+        }
         if (stopRes.exitCode() != 0) {
             throw new DeviceAccessException("Failed stopping Minecraft: " + stopRes.output());
         }
@@ -351,31 +359,38 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager {
             File tarGzFile, Set<String> expectedWorldIds, String timestampTag, boolean preserveUnselected) {
         String validTag = AdbScripts.validateTimestampTag(timestampTag);
         String remoteTar = AdbScripts.REMOTE_TMP_DIR + "/worldchest-restore-" + validTag + ".tar.gz";
-        String stagedPath = AdbScripts.REMOTE_FILES_DIR + "/games_pre_worldchest_" + validTag;
+        String stagedPath = AdbScripts.stagedPath(validTag);
         try {
-            pushFile(tarGzFile, remoteTar);
-            stopMinecraft();
+            try {
+                pushFile(tarGzFile, remoteTar);
+                stopMinecraft();
+            } catch (DeviceAccessException exc) {
+                throw RestoreFailures.describe(RestoreFailures.Stage.BEFORE_SCRIPT, exc, stagedPath);
+            }
             String script = AdbScripts.buildStageAndRestoreScript(
                     validTag, expectedWorldIds, preserveUnselected);
             ShellResult stageRes;
             try {
                 stageRes = runShell(script, ARCHIVE_TIMEOUT_MS);
+                if (stageRes.exitCode() == NO_EXIT_CODE) {
+                    throw new ConnectionLostException("the connection closed before the restore ended", null);
+                }
             } catch (DeviceAccessException exc) {
-                throw new DeviceAccessException(
-                        "Lost contact with the device during the restore, so its result is unknown. "
-                                + "The previous worlds are either still in place or kept at "
-                                + stagedPath + ".", exc);
+                throw RestoreFailures.describe(RestoreFailures.Stage.DURING_SCRIPT, exc, stagedPath);
             }
             if (stageRes.exitCode() != 0) {
-                if (AdbScripts.parseRolledBackMarker(stageRes.output())) {
-                    throw new DeviceAccessException(
-                            "The previous worlds were put back. Details: " + stageRes.output());
-                }
-                throw new DeviceAccessException(
-                        "The previous worlds may still be at " + stagedPath
-                                + ". Details: " + stageRes.output());
+                throw new DeviceAccessException(AdbScripts.describeFailedRestore(stageRes.output(), validTag)
+                        + " Details: " + stageRes.output());
             }
-            ShellResult lsRes = runShell(AdbScripts.buildListWorldsCommand());
+            ShellResult lsRes;
+            try {
+                lsRes = runShell(AdbScripts.buildListWorldsCommand());
+                if (lsRes.exitCode() == NO_EXIT_CODE) {
+                    throw new ConnectionLostException("the connection closed before the check ended", null);
+                }
+            } catch (DeviceAccessException exc) {
+                throw RestoreFailures.describe(RestoreFailures.Stage.AFTER_SCRIPT, exc, stagedPath);
+            }
             if (lsRes.exitCode() != 0) {
                 throw new DeviceAccessException(
                         "Post-restore verification failed: " + lsRes.output());
@@ -394,6 +409,31 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager {
             } catch (DeviceAccessException ignored) {
                 // Best-effort temporary archive cleanup.
             }
+        }
+    }
+
+    @Override
+    public AdbScripts.RestoreState inspectRestore(String tag) {
+        ShellResult res = runShell(AdbScripts.buildInspectRestoreCommand(tag));
+        return AdbScripts.parseRestoreState(res.exitCode(), res.output());
+    }
+
+    @Override
+    public void undoRestore(String tag) {
+        stopMinecraft();
+        ShellResult res = runShell(AdbScripts.buildUndoRestoreScript(tag));
+        if (!AdbScripts.parseRolledBackMarker(res.output())) {
+            throw new DeviceAccessException(AdbScripts.describeFailedRestore(res.output(), tag)
+                    + " Details: " + res.output());
+        }
+    }
+
+    @Override
+    public void forgetRestore(String tag) {
+        try {
+            runShell(AdbScripts.buildForgetRestoreCommand(tag));
+        } catch (DeviceAccessException ignored) {
+            // Best-effort cleanup of small temporary files; the restore itself is already settled.
         }
     }
 
@@ -430,7 +470,7 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager {
                     PUSH_RC_MARKER);
             int idx = reply.lastIndexOf(PUSH_RC_MARKER);
             if (idx < 0) {
-                throw new DeviceAccessException("Remote push missing exit-code marker: " + reply);
+                throw new ConnectionLostException("Remote push missing exit-code marker: " + reply, null);
             }
             String tail = reply.substring(idx + PUSH_RC_MARKER.length()).trim();
             int nl = tail.indexOf('\n');
@@ -440,6 +480,10 @@ public final class WorldChestAdbManager extends AbsAdbConnectionManager {
             }
         } catch (DeviceAccessException exc) {
             throw exc;
+        } catch (FileNotFoundException exc) {
+            throw new DeviceAccessException("Failed pushing restore archive: " + exc.getMessage(), exc);
+        } catch (IOException exc) {
+            throw new ConnectionLostException("Failed pushing restore archive: " + exc.getMessage(), exc);
         } catch (Exception exc) {
             throw new DeviceAccessException("Failed pushing restore archive: " + exc.getMessage(), exc);
         }

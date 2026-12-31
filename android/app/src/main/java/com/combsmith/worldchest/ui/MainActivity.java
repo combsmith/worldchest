@@ -29,6 +29,8 @@ import com.combsmith.worldchest.adb.AdbScripts;
 import com.combsmith.worldchest.adb.PairingAttempt;
 import com.combsmith.worldchest.adb.PairingMemory;
 import com.combsmith.worldchest.adb.PairingNotificationHelper;
+import com.combsmith.worldchest.adb.RestoreJournal;
+import com.combsmith.worldchest.adb.RestoreRecovery;
 import com.combsmith.worldchest.adb.StagedWorldPreviews;
 import com.combsmith.worldchest.adb.TemporaryWorldCopies;
 import com.combsmith.worldchest.adb.WorldChestAdbManager;
@@ -79,6 +81,11 @@ public class MainActivity extends AppCompatActivity {
     private static final PendingRestores PENDING_RESTORES = new PendingRestores();
     // Once per process and first in the worker queue, so no copy still in use can be removed.
     private static final AtomicBoolean LEFTOVERS_PURGED = new AtomicBoolean();
+    // One recovery dialog at a time, so repeated taps or reconnects don't stack copies.
+    private static final AtomicBoolean RECOVERY_DIALOG_OPEN = new AtomicBoolean();
+    // The window is removed without a dismiss callback when its activity is destroyed, so
+    // onDestroy dismisses it to release the flag above.
+    private AlertDialog recoveryDialog;
 
     private EditText inputGuardianLabel;
     private CheckBox checkboxAdult18;
@@ -94,6 +101,7 @@ public class MainActivity extends AppCompatActivity {
     private WorldListView worldList;
     private Button btnPairingOptions;
     private PairingMemory pairingMemory;
+    private RestoreJournal restoreJournal;
     private PairingPanel pairingPanel;
     private TextView tvOperationLog;
 
@@ -176,6 +184,8 @@ public class MainActivity extends AppCompatActivity {
         groupPairing = findViewById(R.id.group_pairing);
         btnPairingOptions = findViewById(R.id.btn_pairing_options);
         pairingMemory = new PairingMemory(this);
+        // Holds world IDs, so it stays out of cloud backup and device transfer.
+        restoreJournal = new RestoreJournal(getNoBackupFilesDir());
         pairingPanel = new PairingPanel(pairingMemory.isPaired());
         tvAdbStatus.setText(pairingPanel.idleStatus());
         showPairingPanel();
@@ -214,6 +224,9 @@ public class MainActivity extends AppCompatActivity {
         if (LEFTOVERS_PURGED.compareAndSet(false, true)) {
             executor.execute(this::purgeLeftoverWorldCopies);
         }
+        if (restoreJournal.hasEntry() && !PENDING_RESTORES.any()) {
+            appendLog(getString(R.string.restore_unknown));
+        }
 
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         String savedUri = prefs.getString(KEY_TREE_URI, null);
@@ -237,6 +250,15 @@ public class MainActivity extends AppCompatActivity {
         super.onStart();
         // In split screen, pairing can finish while this screen stays open.
         pairingMemory.watch(() -> runOnUiThread(this::connectAfterNotificationPairing));
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (recoveryDialog != null) {
+            recoveryDialog.dismiss();
+            recoveryDialog = null;
+        }
+        super.onDestroy();
     }
 
     @Override
@@ -536,6 +558,7 @@ public class MainActivity extends AppCompatActivity {
             tvAdbStatus.setText(summary);
             appendLog(summary);
         });
+        checkLastRestore();
     }
 
     private void handleScanWorlds() {
@@ -564,6 +587,10 @@ public class MainActivity extends AppCompatActivity {
             try {
                 requireVault().requireConsent();
                 requireLiveDoctor();
+                if (!settleLastRestore()) {
+                    appendLogAsync("Backup not started, because the last restore isn't settled.");
+                    return;
+                }
                 if (!WorldChestAdbManager.getInstance(this).isMinecraftRunning()) {
                     backupClosedWorlds();
                     return;
@@ -588,6 +615,11 @@ public class MainActivity extends AppCompatActivity {
             VaultEngine engine = requireVault();
             engine.requireConsent();
             WorldChestAdbManager.DeviceDoctorResult doc = requireLiveDoctor();
+            // The confirmation dialog can outlive a restore that stopped partway meanwhile.
+            if (!settleLastRestore()) {
+                appendLogAsync("Backup not started, because the last restore isn't settled.");
+                return;
+            }
             staging = newStagingDir("backup");
             WorldChestAdbManager manager = WorldChestAdbManager.getInstance(this);
             manager.stopMinecraft();
@@ -749,6 +781,7 @@ public class MainActivity extends AppCompatActivity {
     /** Runs on the worker. */
     private void restoreSnapshot(VaultEngine engine, VaultEngine.SnapshotManifest latest) {
         File staging = null;
+        boolean started = false;
         try {
             WorldChestAdbManager.DeviceDoctorResult doc = requireLiveDoctor();
             BedrockVersion liveVersion = doc.minecraftVersion();
@@ -761,36 +794,210 @@ public class MainActivity extends AppCompatActivity {
                 appendLogAsync("Advisory: compatibility could not be fully verified (missing version info for "
                         + compat.unverifiedWorldIds().size() + " world(s)); restoring anyway.");
             }
+            if (!settleLastRestore()) {
+                appendLogAsync("New restore not started, because the last one isn't settled.");
+                return;
+            }
             staging = newStagingDir("restore");
             File tarGz = new File(staging, "restore.tar.gz");
             Set<String> archiveWorldIds = engine.streamSnapshotToRestoreTarGz(latest.snapshotId(), tarGz);
-            String tag = newTimestampTag();
-            String stagedPath = WorldChestAdbManager.getInstance(this)
-                    .restoreWorldsFromTarGzFile(tarGz, archiveWorldIds, tag, false);
             List<String> worldIds = new ArrayList<>();
             for (WorldMetadata w : latest.worlds()) {
                 worldIds.add(w.worldId());
             }
-            VaultEngine.RestoreReceipt receipt;
-            try {
-                receipt = engine.recordRestoreReceipt(
-                        latest.snapshotId(), "adb", lastModel, liveVersion, worldIds, stagedPath);
-            } catch (RuntimeException exc) {
-                appendLogAsync("Worlds were restored from " + latest.snapshotId()
-                        + ", but the receipt could not be saved: " + exc.getMessage()
-                        + " Previous worlds: " + stagedPath);
-                return;
-            }
-            lastReceiptId = receipt.receiptId();
-            lastRestoredWorldIds = worldIds;
-            appendLogAsync("Restore complete: " + receipt.receiptId()
-                    + " snapshot=" + latest.snapshotId()
-                    + " worlds=" + worldIds.size()
-                    + " staged=" + stagedPath);
+            RestoreJournal.Entry entry = new RestoreJournal.Entry(newTimestampTag(), latest.snapshotId(),
+                    lastModel, liveVersion == null ? "" : liveVersion.toString(), worldIds,
+                    engine.storage().getDisplayLabel(), engine.newRestoreReceiptId());
+            restoreJournal.save(entry);
+            started = true;
+            String stagedPath = WorldChestAdbManager.getInstance(this)
+                    .restoreWorldsFromTarGzFile(tarGz, archiveWorldIds, entry.tag(), false);
+            finishRestore(engine, entry, stagedPath);
         } catch (RuntimeException exc) {
-            appendLogAsync("Restore failed: " + exc.getMessage());
+            if (started) {
+                appendLogAsync("The restore did not finish: " + exc.getMessage());
+                checkLastRestore();
+            } else {
+                appendLogAsync("Restore failed: " + exc.getMessage());
+            }
         } finally {
             discardStagingDir(staging);
+        }
+    }
+
+    /**
+     * Records a restore whose worlds are verified on the device, then stops tracking it.
+     * Returns false when the receipt could not be saved and the entry is kept unsettled.
+     */
+    private boolean finishRestore(VaultEngine engine, RestoreJournal.Entry entry, String stagedPath) {
+        VaultEngine.RestoreReceipt receipt;
+        try {
+            receipt = engine.recordRestoreReceipt(
+                    entry.receiptId(), entry.snapshotId(), "adb", entry.model(),
+                    entry.gameVersion().isEmpty() ? null : BedrockVersion.parse(entry.gameVersion()),
+                    entry.worldIds(), stagedPath);
+        } catch (RuntimeException exc) {
+            // Keep the journal entry so a later connection can retry recording the receipt.
+            appendLogAsync("Worlds were restored from " + entry.snapshotId()
+                    + ", but the receipt could not be saved: " + exc.getMessage()
+                    + " Previous worlds: " + stagedPath);
+            offerSettleWithoutReceipt(entry, R.string.restore_receipt_message);
+            return false;
+        }
+        lastReceiptId = receipt.receiptId();
+        lastRestoredWorldIds = entry.worldIds();
+        appendLogAsync("Restore complete: " + receipt.receiptId()
+                + " snapshot=" + entry.snapshotId()
+                + " worlds=" + entry.worldIds().size()
+                + " staged=" + stagedPath);
+        return restoreRecovery().settleCompleted(entry, this::appendLogAsync);
+    }
+
+    private void offerSettleWithoutReceipt(RestoreJournal.Entry entry, int messageRes) {
+        if (!RECOVERY_DIALOG_OPEN.compareAndSet(false, true)) {
+            return;
+        }
+        runOnUiThread(() -> showRecoveryDialog(new AlertDialog.Builder(this)
+                .setTitle(R.string.restore_receipt_title)
+                .setMessage(messageRes)
+                .setPositiveButton(R.string.restore_receipt_skip, (dialog, which) -> executor.execute(() -> {
+                    try {
+                        if (restoreRecovery().settle(entry)) {
+                            appendLogAsync("Continued without a receipt for " + entry.snapshotId() + ".");
+                        }
+                    } catch (RuntimeException exc) {
+                        appendLogAsync("Could not settle the restore: " + exc.getMessage());
+                    }
+                }))
+                .setNegativeButton(R.string.restore_receipt_later, null)));
+    }
+
+    /** Shows a recovery dialog and lets the next one open once this one is dismissed. */
+    private void showRecoveryDialog(AlertDialog.Builder builder) {
+        if (isFinishing() || isDestroyed()) {
+            RECOVERY_DIALOG_OPEN.set(false);
+            return;
+        }
+        recoveryDialog = builder.setOnDismissListener(dialog -> {
+            recoveryDialog = null;
+            RECOVERY_DIALOG_OPEN.set(false);
+        }).show();
+    }
+
+    private RestoreRecovery restoreRecovery() {
+        return new RestoreRecovery(restoreJournal, WorldChestAdbManager.getInstance(this));
+    }
+
+    /** Runs on the worker. Reports a restore whose result never arrived. */
+    private void checkLastRestore() {
+        try {
+            settleLastRestore();
+        } catch (RuntimeException exc) {
+            appendLogAsync(getString(R.string.restore_unknown) + " (" + exc.getMessage() + ")");
+        }
+    }
+
+    /**
+     * Runs on the worker. True once no earlier restore is unsettled, so the library on the device
+     * is complete and may be backed up or replaced.
+     */
+    private boolean settleLastRestore() {
+        RestoreRecovery recovery = restoreRecovery();
+        // Only an unreadable note is offered for discarding. A device failure while inspecting
+        // leaves the note in place, so reconnecting can find out how the restore ended.
+        try {
+            restoreJournal.load();
+        } catch (DeviceAccessException exc) {
+            offerDiscardDamagedNote(exc);
+            return false;
+        }
+        RestoreRecovery.Result last = recovery.check();
+        switch (last.outcome()) {
+            case NONE:
+                return true;
+            case RUNNING:
+                appendLogAsync(getString(R.string.restore_still_running));
+                return false;
+            case RESTORED:
+                appendLogAsync("The last restore finished without WorldChest hearing back.");
+                return finishUnheardRestore(last);
+            case UNCHANGED:
+                recovery.settle(last.entry());
+                appendLogAsync("The last restore did not go through. The worlds from before it are in place.");
+                return true;
+            case INTERRUPTED:
+                offerUndo(last);
+                return false;
+        }
+        throw new IllegalStateException("Unhandled restore outcome: " + last.outcome());
+    }
+
+    /** Records a restore found finished, but only in the backup folder it was started for. */
+    private boolean finishUnheardRestore(RestoreRecovery.Result last) {
+        RestoreJournal.Entry entry = last.entry();
+        VaultEngine engine = vaultEngine;
+        if (!ReceiptFolder.accepts(entry.vaultId(),
+                engine == null ? null : engine.storage().getDisplayLabel())) {
+            appendLogAsync("The last restore was started for a different backup folder, "
+                    + "or no backup folder is selected. Select the original folder in Step 2 "
+                    + "and connect again to record its receipt, or continue without one.");
+            offerSettleWithoutReceipt(entry, R.string.restore_receipt_other_folder_message);
+            return false;
+        }
+        return finishRestore(requireVault(), entry, last.stagedPath());
+    }
+
+    private void offerDiscardDamagedNote(RuntimeException cause) {
+        appendLogAsync(getString(R.string.restore_unknown) + " (" + cause.getMessage() + ")");
+        if (!RECOVERY_DIALOG_OPEN.compareAndSet(false, true)) {
+            return;
+        }
+        runOnUiThread(() -> showRecoveryDialog(new AlertDialog.Builder(this)
+                .setTitle(R.string.restore_note_damaged_title)
+                .setMessage(R.string.restore_note_damaged_message)
+                .setPositiveButton(R.string.restore_note_discard, (dialog, which) -> executor.execute(() -> {
+                    try {
+                        restoreJournal.clear();
+                        appendLogAsync("Discarded the damaged note about the last restore. "
+                                + "Check your worlds in Minecraft before relying on them.");
+                    } catch (RuntimeException exc) {
+                        appendLogAsync("Could not discard the note: " + exc.getMessage());
+                    }
+                }))
+                .setNegativeButton(android.R.string.cancel, null)));
+    }
+
+    private void offerUndo(RestoreRecovery.Result last) {
+        appendLogAsync("The last restore stopped partway. Previous worlds, if the device had any, are kept at: " + last.stagedPath());
+        if (!RECOVERY_DIALOG_OPEN.compareAndSet(false, true)) {
+            return;
+        }
+        runOnUiThread(() -> showRecoveryDialog(new AlertDialog.Builder(this)
+                .setTitle(R.string.restore_interrupted_title)
+                .setMessage(R.string.restore_interrupted_message)
+                .setPositiveButton(R.string.restore_interrupted_undo, (dialog, which) -> executor.execute(
+                        PENDING_RESTORES.track(() -> undoRestore(last.entry()))))
+                .setNegativeButton(R.string.restore_interrupted_keep, (dialog, which) -> executor.execute(
+                        () -> keepInterruptedRestore(last)))));
+    }
+
+    private void undoRestore(RestoreJournal.Entry entry) {
+        try {
+            restoreRecovery().undo(entry);
+            appendLogAsync("The worlds from before the restore are back in place.");
+        } catch (RuntimeException exc) {
+            appendLogAsync("Could not put the previous worlds back: " + exc.getMessage());
+        }
+    }
+
+    private void keepInterruptedRestore(RestoreRecovery.Result last) {
+        try {
+            if (restoreRecovery().settle(last.entry())) {
+                appendLogAsync("Kept the current worlds, which may be incomplete, so a backup now could miss worlds. "
+                        + "Previous worlds, if the device had any, are kept at: " + last.stagedPath());
+            }
+        } catch (RuntimeException exc) {
+            appendLogAsync("Could not keep the current worlds: " + exc.getMessage());
         }
     }
 
@@ -863,6 +1070,10 @@ public class MainActivity extends AppCompatActivity {
     private void handleLaunchMinecraft() {
         if (PENDING_RESTORES.any()) {
             appendLog("A restore is still running. Open Minecraft after it finishes.");
+            return;
+        }
+        if (restoreJournal.hasEntry()) {
+            appendLog(getString(R.string.restore_unsettled));
             return;
         }
         Intent launch = getPackageManager().getLaunchIntentForPackage(AdbScripts.MINECRAFT_PACKAGE);

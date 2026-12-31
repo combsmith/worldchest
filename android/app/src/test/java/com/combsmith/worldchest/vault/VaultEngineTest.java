@@ -112,6 +112,57 @@ public class VaultEngineTest {
     }
 
     @Test
+    public void recordingUnderAChosenReceiptIdWritesOneReceiptOnRetry() throws Exception {
+        File vaultDir = tmp.newFolder("vault-receipt-id");
+        VaultEngine engine = new VaultEngine(new FileStorageTarget(vaultDir));
+        engine.recordConsent(true, true, "Parent");
+        List<String> worlds = List.of("-HMER0M9SSU=");
+
+        // A corrupt unrelated receipt never blocks recording this restore's receipt.
+        File corrupt = new File(new File(vaultDir, "receipts"), "rcpt-corrupt.json");
+        corrupt.getParentFile().mkdirs();
+        Files.write(corrupt.toPath(), "{not json".getBytes(StandardCharsets.UTF_8));
+
+        String id = engine.newRestoreReceiptId();
+        for (String stagedPath : new String[] {null, "/prev/a"}) {
+            String chosen = engine.newRestoreReceiptId();
+            VaultEngine.RestoreReceipt first = engine.recordRestoreReceipt(
+                    chosen, "snap-1", "adb", "Pixel", null, worlds, stagedPath);
+            VaultEngine.RestoreReceipt retry = engine.recordRestoreReceipt(
+                    chosen, "snap-1", "adb", "Pixel", null, worlds, stagedPath);
+            assertEquals(chosen, first.receiptId());
+            assertEquals(first, retry);
+        }
+        assertEquals(2, new File(vaultDir, "receipts").list((d, n) -> n.startsWith("rcpt-2")).length);
+        assertFalse(new File(new File(vaultDir, "receipts"), id + ".json").exists());
+    }
+
+    @Test
+    public void recordingWithoutAnIdStillWorksAndAnUnreadableReceiptUnderTheIdIsReplaced() throws Exception {
+        File vaultDir = tmp.newFolder("vault-receipt-old");
+        VaultEngine engine = new VaultEngine(new FileStorageTarget(vaultDir));
+        engine.recordConsent(true, true, "Parent");
+        List<String> worlds = List.of("-HMER0M9SSU=");
+
+        VaultEngine.RestoreReceipt old = engine.recordRestoreReceipt(
+                "", "snap-1", "adb", "Pixel", null, worlds, null);
+        assertTrue(old.receiptId().startsWith("rcpt-"));
+
+        File broken = new File(new File(vaultDir, "receipts"), "rcpt-broken-1.json");
+        Files.write(broken.toPath(), "{not json".getBytes(StandardCharsets.UTF_8));
+        VaultEngine.RestoreReceipt replaced = engine.recordRestoreReceipt(
+                "rcpt-broken-1", "snap-1", "adb", "Pixel", null, worlds, null);
+        assertEquals("rcpt-broken-1", replaced.receiptId());
+
+        try {
+            engine.recordRestoreReceipt("../x", "snap-1", "adb", "Pixel", null, worlds, null);
+            fail("an unsafe receipt id must be rejected");
+        } catch (WorldChestException expected) {
+            // expected
+        }
+    }
+
+    @Test
     public void rfc1321ChecksumMatchesStandardTestVectors() {
         assertEquals("d41d8cd98f00b204e9800998ecf8427e", Rfc1321Checksum.computeHex(new byte[0]));
         assertEquals("900150983cd24fb0d6963f7d28e17f72",

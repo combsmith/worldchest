@@ -640,11 +640,45 @@ public final class VaultEngine {
             BedrockVersion targetGameVersion,
             List<String> worldIds,
             String stagedBackupPath) {
+        return recordRestoreReceipt(
+                null, snapshotId, targetKind, targetLabel, targetGameVersion, worldIds, stagedBackupPath);
+    }
+
+    /** Chooses a receipt ID before a restore starts, so a retry can find its own receipt. */
+    public String newRestoreReceiptId() {
+        requireConsent();
+        return generateUniqueId("rcpt", "receipts");
+    }
+
+    /**
+     * Records a restore's receipt under {@code receiptId}, or under a new ID when it is null or
+     * empty. An already readable receipt with that ID is returned unchanged, so recovering a
+     * restore never writes a second receipt. A receipt that exists but cannot be read is replaced.
+     */
+    public RestoreReceipt recordRestoreReceipt(
+            String receiptId,
+            String snapshotId,
+            String targetKind,
+            String targetLabel,
+            BedrockVersion targetGameVersion,
+            List<String> worldIds,
+            String stagedBackupPath) {
         requireConsent();
         if (!TARGET_KINDS.contains(targetKind)) {
             throw new IllegalArgumentException("Invalid target_kind: " + targetKind);
         }
-        String receiptId = generateUniqueId("rcpt", "receipts");
+        if (receiptId == null || receiptId.isEmpty()) {
+            receiptId = generateUniqueId("rcpt", "receipts");
+        } else {
+            validateId(receiptId, "receipt_id");
+            if (storage.exists("receipts/" + receiptId + ".json")) {
+                try {
+                    return readReceiptFile(receiptId + ".json");
+                } catch (RuntimeException unreadable) {
+                    // Falls through: an unreadable receipt under this restore's own ID is rewritten.
+                }
+            }
+        }
         RestoreReceipt receipt = new RestoreReceipt(
                 receiptId,
                 Instant.now().toString(),
