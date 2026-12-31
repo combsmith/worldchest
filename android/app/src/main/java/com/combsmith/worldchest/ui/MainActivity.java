@@ -832,7 +832,7 @@ public class MainActivity extends AppCompatActivity {
     private boolean finishRestore(VaultEngine engine, RestoreJournal.Entry entry, String stagedPath) {
         VaultEngine.RestoreReceipt receipt;
         try {
-            receipt = findReceiptFor(engine, entry, stagedPath);
+            receipt = engine.findRestoreReceipt(entry.snapshotId(), entry.worldIds(), stagedPath);
             if (receipt == null) {
                 receipt = engine.recordRestoreReceipt(
                         entry.snapshotId(), "adb", entry.model(),
@@ -855,22 +855,6 @@ public class MainActivity extends AppCompatActivity {
                 + " staged=" + stagedPath);
         restoreRecovery().settle(entry);
         return true;
-    }
-
-    /**
-     * A receipt already written for this restore, so a retry after a crash or failed settle does
-     * not record a second one. The previous-worlds path is unique to the restore's tag.
-     */
-    private static VaultEngine.RestoreReceipt findReceiptFor(
-            VaultEngine engine, RestoreJournal.Entry entry, String stagedPath) {
-        for (VaultEngine.RestoreReceipt existing : engine.listRestoreReceipts()) {
-            if (existing.snapshotId().equals(entry.snapshotId())
-                    && stagedPath.equals(existing.stagedBackupPath())
-                    && existing.worldIds().equals(entry.worldIds())) {
-                return existing;
-            }
-        }
-        return null;
     }
 
     private void offerSettleWithoutReceipt(RestoreJournal.Entry entry, int messageRes) {

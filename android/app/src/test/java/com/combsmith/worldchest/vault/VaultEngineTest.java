@@ -112,6 +112,35 @@ public class VaultEngineTest {
     }
 
     @Test
+    public void findRestoreReceiptReusesRetryAndToleratesNullPathAndCorruptReceipts() throws Exception {
+        File vaultDir = tmp.newFolder("vault-find");
+        VaultEngine engine = new VaultEngine(new FileStorageTarget(vaultDir));
+        engine.recordConsent(true, true, "Parent");
+        List<String> worlds = List.of("-HMER0M9SSU=");
+
+        assertNull(engine.findRestoreReceipt("snap-1", worlds, "/prev/a"));
+
+        VaultEngine.RestoreReceipt first =
+                engine.recordRestoreReceipt("snap-1", "adb", "Pixel", null, worlds, "/prev/a");
+        VaultEngine.RestoreReceipt found = engine.findRestoreReceipt("snap-1", worlds, "/prev/a");
+        assertEquals(first.receiptId(), found.receiptId());
+
+        // A null previous-worlds path never matches an earlier receipt for the same snapshot.
+        assertNull(engine.findRestoreReceipt("snap-1", worlds, null));
+        // A different restore of the same snapshot has a different path.
+        assertNull(engine.findRestoreReceipt("snap-1", worlds, "/prev/b"));
+
+        // A corrupt unrelated receipt neither throws nor blocks recording a new receipt.
+        File corrupt = new File(new File(vaultDir, "receipts"), "rcpt-corrupt.json");
+        Files.write(corrupt.toPath(), "{not json".getBytes(StandardCharsets.UTF_8));
+        assertNull(engine.findRestoreReceipt("snap-1", worlds, "/prev/b"));
+        assertEquals(first.receiptId(), engine.findRestoreReceipt("snap-1", worlds, "/prev/a").receiptId());
+        VaultEngine.RestoreReceipt second =
+                engine.recordRestoreReceipt("snap-1", "adb", "Pixel", null, worlds, "/prev/b");
+        assertEquals(second.receiptId(), engine.findRestoreReceipt("snap-1", worlds, "/prev/b").receiptId());
+    }
+
+    @Test
     public void rfc1321ChecksumMatchesStandardTestVectors() {
         assertEquals("d41d8cd98f00b204e9800998ecf8427e", Rfc1321Checksum.computeHex(new byte[0]));
         assertEquals("900150983cd24fb0d6963f7d28e17f72",

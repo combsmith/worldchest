@@ -674,6 +674,37 @@ public final class VaultEngine {
         return list;
     }
 
+    /**
+     * The receipt already written for one restore, or null. A restore is identified by its
+     * snapshot, world IDs and previous-worlds path. Without a path nothing is unique to the
+     * restore, so no receipt matches. Unreadable receipts are skipped, so a corrupt unrelated
+     * file never blocks recording this restore's receipt.
+     */
+    public RestoreReceipt findRestoreReceipt(
+            String snapshotId, List<String> worldIds, String stagedBackupPath) {
+        requireConsent();
+        if (stagedBackupPath == null) {
+            return null;
+        }
+        for (String name : storage.listChildren("receipts")) {
+            if (name.startsWith(".") || !name.endsWith(".json")) {
+                continue;
+            }
+            RestoreReceipt existing;
+            try {
+                existing = readReceiptFile(name);
+            } catch (RuntimeException skipped) {
+                continue;
+            }
+            if (existing.snapshotId().equals(snapshotId)
+                    && stagedBackupPath.equals(existing.stagedBackupPath())
+                    && existing.worldIds().equals(worldIds)) {
+                return existing;
+            }
+        }
+        return null;
+    }
+
     public RestoreReceipt confirmWorldsLoaded(String receiptId, List<String> verifiedWorldIds) {
         requireConsent();
         String safeId = validateId(receiptId, "receipt_id");
