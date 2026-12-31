@@ -28,6 +28,7 @@
     <string name="restore_unsettled">The last restore isn\'t settled yet. Turn on Wireless debugging and tap Connect &amp; Run Doctor, then settle it before opening Minecraft.</string>
     <string name="restore_receipt_title">The restore finished, but its receipt wasn\'t saved</string>
     <string name="restore_receipt_message">The worlds were restored and checked on this device. The receipt could not be written to the backup folder. You can try again later, or continue without a receipt for this restore.</string>
+    <string name="restore_receipt_other_folder_message">The worlds were restored and checked on this device. The restore was started for a different backup folder, or no backup folder is selected. Select the original backup folder in Step 2 and connect again to record its receipt, or continue without a receipt for this restore.</string>
     <string name="restore_receipt_skip">Continue without receipt</string>
     <string name="restore_receipt_later">Try later</string>
     <string name="restore_confirm">Replace worlds</string>

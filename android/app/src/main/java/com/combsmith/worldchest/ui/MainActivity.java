@@ -615,6 +615,11 @@ public class MainActivity extends AppCompatActivity {
             VaultEngine engine = requireVault();
             engine.requireConsent();
             WorldChestAdbManager.DeviceDoctorResult doc = requireLiveDoctor();
+            // The confirmation dialog can outlive a restore that stopped partway meanwhile.
+            if (!settleLastRestore()) {
+                appendLogAsync("Backup not started, because the last restore isn't settled.");
+                return;
+            }
             staging = newStagingDir("backup");
             WorldChestAdbManager manager = WorldChestAdbManager.getInstance(this);
             manager.stopMinecraft();
@@ -836,7 +841,7 @@ public class MainActivity extends AppCompatActivity {
             appendLogAsync("Worlds were restored from " + entry.snapshotId()
                     + ", but the receipt could not be saved: " + exc.getMessage()
                     + " Previous worlds: " + stagedPath);
-            offerSettleWithoutReceipt(entry);
+            offerSettleWithoutReceipt(entry, R.string.restore_receipt_message);
             return false;
         }
         lastReceiptId = receipt.receiptId();
@@ -849,13 +854,13 @@ public class MainActivity extends AppCompatActivity {
         return true;
     }
 
-    private void offerSettleWithoutReceipt(RestoreJournal.Entry entry) {
+    private void offerSettleWithoutReceipt(RestoreJournal.Entry entry, int messageRes) {
         if (!RECOVERY_DIALOG_OPEN.compareAndSet(false, true)) {
             return;
         }
         runOnUiThread(() -> showRecoveryDialog(new AlertDialog.Builder(this)
                 .setTitle(R.string.restore_receipt_title)
-                .setMessage(R.string.restore_receipt_message)
+                .setMessage(messageRes)
                 .setPositiveButton(R.string.restore_receipt_skip, (dialog, which) -> executor.execute(() -> {
                     try {
                         if (restoreRecovery().settle(entry)) {
@@ -932,11 +937,12 @@ public class MainActivity extends AppCompatActivity {
     private boolean finishUnheardRestore(RestoreRecovery.Result last) {
         RestoreJournal.Entry entry = last.entry();
         VaultEngine engine = vaultEngine;
-        if (engine == null || (!entry.vaultId().isEmpty()
-                && !entry.vaultId().equals(engine.storage().getDisplayLabel()))) {
-            appendLogAsync("The last restore was started for a different backup folder. "
-                    + "Choose that folder again to record its receipt, or continue without one.");
-            offerSettleWithoutReceipt(entry);
+        if (!ReceiptFolder.accepts(entry.vaultId(),
+                engine == null ? null : engine.storage().getDisplayLabel())) {
+            appendLogAsync("The last restore was started for a different backup folder, "
+                    + "or no backup folder is selected. Select the original folder in Step 2 "
+                    + "and connect again to record its receipt, or continue without one.");
+            offerSettleWithoutReceipt(entry, R.string.restore_receipt_other_folder_message);
             return false;
         }
         return finishRestore(requireVault(), entry, last.stagedPath());
