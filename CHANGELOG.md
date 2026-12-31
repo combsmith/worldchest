@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-31
+
+Easier setup, world pictures, and safer restores in the Android app.
+
 ### Added
 - **World pictures:** the Android app lists scanned worlds with their Minecraft picture, name, last-played date and size, and shows the same when choosing a world to export.
 - **Launch Minecraft:** a button opens the game, for checking worlds after a restore.
@@ -24,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - **Saved consent stays visible:** reopening the Android app shows the saved parent consent in Step 1 instead of an empty form.
 - **Interrupted Android restores:** if the connection drops or the app closes during a restore, WorldChest finds out how it ended at the next connection. It records a restore that finished, and offers to put the previous worlds back if it stopped partway. Until then it won't back up, restore again or open Minecraft.
+- **Lost connections during a restore:** the message says contact was lost and what is known about the worlds, whichever step it happened in.
 - **Failed Android restores:** the previous worlds can no longer end up inside the new `games` folder when Minecraft recreates it during a rollback.
 - **Stalled ADB reads:** a timeout is always reported as one, even while the stream is still closing.
 

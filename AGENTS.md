@@ -21,7 +21,7 @@ consult them before implementing changes, per the org `AGENTS.md` BMAD rules.
 ## Architecture
 
 - **Stack:** `STACK=backend-python` (Python 3.12+, zero external runtime dependencies).
-- **Storage model:** local-first, parent-owned vault for `v0.3.0` (no CombSmith cloud storage of minor data).
+- **Storage model:** local-first, parent-owned vault for `v0.4.0` (no CombSmith cloud storage of minor data).
 - **Android mobile companion (`android/`):** standalone pure Java 17 + Groovy Gradle `9.9.4` app (`com.combsmith.worldchest`, `minSdk 30`, `targetSdk 36`, zero `.kt`/`.kts`, zero `gradle-wrapper.jar`) embedding `libadb-android:3.1.1` (`Apache-2.0`; transitive `LGPL-3.0` `spake2-android:2.2.1` tracked under `#57`) and user-selected SAF `StorageTarget` vaults matching Python `v1` schemas byte-for-byte.
 - **Package layout (`src/worldchest/`):** hexagonal architecture separating pure domain logic from I/O adapters:
   - `src/worldchest/domain/` — world metadata, Include/Skip filtering, `level.dat` compatibility & 6-flag clutter checks, library readiness audit (`audit.py`), snapshot diff (`diff.py`), and invariants
